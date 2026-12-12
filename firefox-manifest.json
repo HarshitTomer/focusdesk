@@ -1,0 +1,21 @@
+{
+  "manifest_version": 2,
+  "name": "Focusdesk Companion",
+  "description": "Apply local focus rules and report the active domain to your laptop.",
+  "version": "1.0.0",
+  "permissions": [
+    "tabs",
+    "nativeMessaging",
+    "alarms"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "focusdesk@local.invalid"
+    }
+  }
+}

@@ -1,0 +1,27 @@
+[Unit]
+Description=Focusdesk local timed hostname block
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/lib/focusdesk/guard.py @UID@
+ExecStopPost=/usr/bin/python3 -I /usr/local/lib/focusdesk/guard.py clean
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=focusdesk
+RuntimeDirectoryMode=0755
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=full
+StateDirectory=focusdesk
+StateDirectoryMode=0700
+ReadWritePaths=/etc/hosts
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

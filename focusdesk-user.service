@@ -1,0 +1,12 @@
+[Unit]
+Description=Focusdesk COSMIC timer and activity tracker
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+
+[Service]
+ExecStart=/usr/local/bin/focusdesk daemon
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

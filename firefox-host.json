@@ -1,0 +1,9 @@
+{
+  "name": "org.focusdesk.local",
+  "description": "Local Focusdesk session",
+  "path": "/usr/local/lib/focusdesk/native.py",
+  "type": "stdio",
+  "allowed_extensions": [
+    "focusdesk@local.invalid"
+  ]
+}
