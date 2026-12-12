@@ -37,22 +37,23 @@ from core import (
 )
 from cosmic import Desktop
 
-Gtk = Gdk = GLib = cairo = None
+gi = Gtk = Gdk = GLib = cairo = None
 APP_CSS = DashboardWindow = overlay = None
 
 
 def _ensure_gui():
-    global Gtk, Gdk, GLib, cairo, APP_CSS, DashboardWindow, overlay
+    global gi, Gtk, Gdk, GLib, cairo, APP_CSS, DashboardWindow, overlay
     if Gtk is not None:
         return
     import cairo as _cairo
-    import gi
+    import gi as _gi
 
-    gi.require_version('Gtk', '3.0')
-    gi.require_version('Gdk', '3.0')
+    _gi.require_version('Gtk', '3.0')
+    _gi.require_version('Gdk', '3.0')
     from gi.repository import Gtk as _Gtk, Gdk as _Gdk, GLib as _GLib
     from ui import APP_CSS as _APP_CSS, DashboardWindow as _DashboardWindow, overlay as _overlay
 
+    gi = _gi
     cairo = _cairo
     Gtk, Gdk, GLib = _Gtk, _Gdk, _GLib
     APP_CSS, DashboardWindow, overlay = _APP_CSS, _DashboardWindow, _overlay
@@ -905,6 +906,19 @@ def _print_status():
 
 def _send_daemon_cmd(cmd):
     sock_path = RUN / 'command'
+    if not sock_path.exists() and cmd == 'dashboard':
+        try:
+            subprocess.run(
+                ['systemctl', '--user', 'start', 'focusdesk.service'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            deadline = time.time() + 3.0
+            while not sock_path.exists() and time.time() < deadline:
+                time.sleep(0.1)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     if not sock_path.exists():
         print(
             'Focusdesk daemon is not running. Start it with: systemctl --user start focusdesk.service',

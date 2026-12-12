@@ -124,6 +124,13 @@ class AppIntegrationTests(unittest.TestCase):
         pngs = list(self.run.glob('*.png'))
         self.assertLessEqual(len(pngs), 2)
 
+    def test_panel_initializes_tray_without_name_error(self):
+        self.app.panel()
+        self.assertIsNotNone(self.app.tray)
+        self.assertIsNotNone(self.app.pause_menu_item)
+        self.app.icon('focus', 120)
+        self.assertEqual(len(list(self.run.glob('*.png'))), 1)
+
     def test_sampling_drift_and_cli_park(self):
         self.app.start(overrides={'task': 'Deep work', 'minutes': 25, 'profile': 'research'}, sync=True)
         base = time.time()
