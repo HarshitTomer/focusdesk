@@ -133,6 +133,40 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(len(exported['sessions']), 2)
         self.assertIn('Foreground activity', core.report(self.db, days=1))
 
+    def test_parking_lot_subtasks_events_and_rhythm(self):
+        pid = core.add_park_item(self.db, '  Check Moodle deadline  ', source='browser')
+        self.assertIsNotNone(pid)
+        items = core.list_park_items(self.db)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['text'], 'Check Moodle deadline')
+        self.assertEqual(items[0]['source'], 'browser')
+        core.toggle_park_item(self.db, pid)
+        self.assertEqual(core.list_park_items(self.db, include_done=False), [])
+        core.delete_park_item(self.db, pid)
+        self.assertEqual(core.list_park_items(self.db, include_done=True), [])
+
+        sid1 = core.add_subtask(self.db, 'ML Homework', 'Check tensor shape')
+        sid2 = core.add_subtask(self.db, 'ML Homework', 'Plot loss curve')
+        steps = core.list_subtasks(self.db, task='ML Homework')
+        self.assertEqual([s['title'] for s in steps], ['Check tensor shape', 'Plot loss curve'])
+        core.toggle_subtask(self.db, sid1)
+        open_steps = core.list_subtasks(self.db, task='ML Homework', only_open=True)
+        self.assertEqual([s['id'] for s in open_steps], [sid2])
+        core.clear_done_subtasks(self.db, task='ML Homework')
+        self.assertEqual(len(core.list_subtasks(self.db, task='ML Homework')), 1)
+        core.delete_subtask(self.db, sid2)
+
+        core.record_event(self.db, 'redirect', 'browser')
+        core.record_event(self.db, 'minimize', 'discord')
+        m = core.metrics(self.db, days=1)
+        self.assertEqual(m['redirects_count'], 1)
+        self.assertEqual(m['minimized_count'], 1)
+        self.assertEqual(m['parked_count'], 1)
+        self.assertEqual(m['saves_count'], 3)
+
+        rhythm = core.seven_day_rhythm(self.db)
+        self.assertEqual(len(rhythm), 7)
+
 
 if __name__ == '__main__':
     unittest.main()

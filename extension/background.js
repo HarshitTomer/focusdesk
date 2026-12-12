@@ -1,5 +1,5 @@
 const api = globalThis.browser || chrome;
-let port, policy = {}, retry, timer, lastSampleAt = 0;
+let port, policy = {}, retry, timer, lastSampleAt = 0, sessionRedirects = 0, lastSessionKey = '';
 const family = /Firefox\//.test(navigator.userAgent) ? 'firefox' : 'chromium';
 const extensionPage = api.runtime.getURL('blocked.html');
 
@@ -29,9 +29,25 @@ function blocked(host) {
   return false;
 }
 
+function policySnapshot() {
+  return Object.assign({}, policy, {redirect_count: sessionRedirects});
+}
+
+function broadcastPolicy() {
+  try {
+    const result = api.runtime.sendMessage({type: 'policyUpdated', policy: policySnapshot()});
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+  } catch {}
+}
+
 async function checkTab(tab) {
   if (!tab || !tab.url) return;
   if (blocked(hostname(tab.url))) {
+    sessionRedirects += 1;
+    if (port) {
+      try { port.postMessage({family, blocked_hit: true}); } catch {}
+    }
+    broadcastPolicy();
     // Preserve the back button. Never put the previous URL in a log or query.
     try { await api.tabs.update(tab.id, {url: extensionPage}); } catch {}
   }
@@ -47,19 +63,18 @@ async function sample() {
   } catch {}
 }
 
-function broadcastPolicy() {
-  try {
-    const result = api.runtime.sendMessage({type: 'policyUpdated', policy});
-    if (result && typeof result.catch === 'function') result.catch(() => {});
-  } catch {}
-}
-
 function connect() {
   if (port) return;
   port = api.runtime.connectNative('org.focusdesk.local');
   port.onMessage.addListener(async state => {
-    const changed = JSON.stringify(state) !== JSON.stringify(policy);
-    policy = state || {};
+    const next = state || {};
+    const sessionKey = (next.profile || '') + ':' + (next.task || '');
+    if (next.profile === 'off' || sessionKey !== lastSessionKey) {
+      if (next.profile === 'off' || lastSessionKey) sessionRedirects = 0;
+      lastSessionKey = next.profile === 'off' ? '' : sessionKey;
+    }
+    const changed = JSON.stringify(next) !== JSON.stringify(policy);
+    policy = next;
     if (changed) broadcastPolicy();
     if (changed && policy.end) {
       const tabs = await api.tabs.query({});
@@ -79,7 +94,17 @@ function connect() {
 
 api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === 'getPolicy') {
-    sendResponse(policy);
+    sendResponse(policySnapshot());
+  } else if (msg && msg.type === 'parkThought') {
+    const text = String(msg.text || '').trim().slice(0, 240);
+    if (port && text) {
+      try {
+        port.postMessage({family, park: text});
+        sendResponse({ok: true});
+        return false;
+      } catch {}
+    }
+    sendResponse({ok: false});
   }
   return false;
 });

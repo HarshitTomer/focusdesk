@@ -1,0 +1,164 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import core
+import desk
+
+
+class FakeTray:
+    def __init__(self):
+        self.icons = []
+        self.labels = []
+
+    def set_icon_full(self, icon, desc):
+        self.icons.append((icon, desc))
+
+    def set_label(self, label, guide):
+        self.labels.append((label, guide))
+
+
+class FakeDesktop:
+    def __init__(self):
+        self.ready = True
+        self.can_minimize = True
+        self.idle = False
+        self.app = 'com.system76.CosmicTerm'
+        self.minimized_count = 0
+
+    def capabilities(self):
+        return {
+            'connected': True,
+            'toplevel_info': True,
+            'toplevel_manager': True,
+            'idle_notifier': True,
+            'can_minimize': self.can_minimize,
+            'ready': self.ready,
+            'windows': 1,
+            'active_app': self.app,
+        }
+
+    def minimize(self):
+        self.minimized_count += 1
+        return True
+
+
+class AppIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.conf = self.root / 'conf'
+        self.data = self.root / 'data'
+        self.run = self.root / 'run'
+        self.guard_end = 0
+
+        def fake_guard(op='status', minutes=None):
+            if op == 'start':
+                self.guard_end = int(time.time()) + minutes * 60
+            elif op == 'extend':
+                self.guard_end += minutes * 60
+            elif op == 'stop':
+                self.guard_end = 0
+            return {'end': self.guard_end, 'domains': ['youtube.com'] if self.guard_end else []}
+
+        self.app = desk.App(
+            conf_dir=self.conf,
+            data_dir=self.data,
+            run_dir=self.run,
+            guard_fn=fake_guard,
+            enable_tray=False,
+            enable_desktop=False,
+            enable_timer=False,
+        )
+        self.app.desktop = FakeDesktop()
+        self.app.tray = FakeTray()
+
+    def tearDown(self):
+        self.app.cmd.close()
+        self.app.lock.close()
+        self.app.db.close()
+        self.tmp.cleanup()
+
+    def test_session_lifecycle_subtask_sync_and_inbox(self):
+        self.app.add_step('Build solver', 'Check matrix shapes')
+        self.app.start(overrides={'task': 'Build solver', 'minutes': 25, 'profile': 'research'}, sync=True)
+        self.assertEqual(self.app.state['phase'], 'focus')
+        web = json.loads((self.run / 'web.json').read_text())
+        self.assertEqual(web['next_step'], 'Check matrix shapes')
+        self.assertEqual(web['task'], 'Build solver')
+
+        old_end = self.app.state['end']
+        self.app.extend_focus(5)
+        self.assertEqual(self.app.state['end'], old_end + 300)
+
+        # Simulate native host dropping browser inbox events
+        (self.run / 'inbox-1.json').write_text(json.dumps({'kind': 'redirect', 'text': '', 'at': time.time()}))
+        (self.run / 'inbox-2.json').write_text(json.dumps({'kind': 'park', 'text': 'Check email later', 'at': time.time()}))
+        self.app.drain_inbox()
+        self.assertEqual(self.app.state['redirects'], 1)
+        parked = core.list_park_items(self.app.db)
+        self.assertEqual(parked[0]['text'], 'Check email later')
+
+        self.app.finish_early()
+        self.assertEqual(self.app.state['phase'], 'break')
+        sessions = core.recent_sessions(self.app.db)
+        self.assertEqual(sessions[0]['status'], 'completed')
+
+        self.app.extend()
+        self.assertEqual(self.app.state['phase'], 'focus')
+        self.assertTrue(self.app.state['extended'])
+
+        self.app.stop()
+        self.assertEqual(self.app.state, {})
+        sessions = core.recent_sessions(self.app.db)
+        self.assertEqual(sessions[0]['status'], 'stopped')
+
+    def test_icon_rotation_does_not_leak_pngs(self):
+        for sec in range(1500, 1485, -1):
+            self.app.icon('focus', sec)
+        pngs = list(self.run.glob('*.png'))
+        self.assertLessEqual(len(pngs), 2)
+
+    def test_sampling_drift_and_cli_park(self):
+        self.app.start(overrides={'task': 'Deep work', 'minutes': 25, 'profile': 'research'}, sync=True)
+        base = time.time()
+        self.app.last_sample = base - 6
+        self.app.sample(base)
+        rows = self.app.db.execute('SELECT app FROM activity').fetchall()
+        self.assertEqual(rows[0][0], 'com.system76.CosmicTerm')
+
+        # Simulate rapid context switching (>= 7 switches inside 120s)
+        for i, name in enumerate(['firefox', 'code', 'discord', 'kitty', 'evince', 'obsidian', 'slack']):
+            self.app._check_drift(base + i * 5, name, '')
+        self.assertGreater(self.app._last_drift_toast, 0)
+
+        # CLI `focusdesk park` sends command over UNIX socket or falls back cleanly
+        env = dict(
+            os.environ,
+            XDG_CONFIG_HOME=str(self.root / 'cli_conf'),
+            XDG_DATA_HOME=str(self.root / 'cli_data'),
+            XDG_RUNTIME_DIR=str(self.root / 'cli_run'),
+        )
+        res = subprocess.run(
+            [sys.executable, 'desk.py', 'park', 'Review lecture slides'],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(res.returncode, 0)
+        cli_db = core.setup(
+            data_dir=Path(env['XDG_DATA_HOME']) / 'focusdesk',
+            conf_dir=Path(env['XDG_CONFIG_HOME']) / 'focusdesk',
+            run_dir=Path(env['XDG_RUNTIME_DIR']) / 'focusdesk',
+        )
+        self.assertEqual(core.list_park_items(cli_db)[0]['text'], 'Review lecture slides')
+        cli_db.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

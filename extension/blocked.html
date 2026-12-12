@@ -2,13 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Focusdesk — Stay on Task</title>
+  <title>Focusdesk — Back to Flow</title>
   <style>
     :root {
-      --bg: #111d1a;
-      --card: #182824;
+      --bg: #101b18;
+      --card: #172723;
       --border: #2a463e;
       --accent: #2eb886;
+      --amber: #d99b43;
       --text: #ebf4ea;
       --muted: #9cb5ab;
     }
@@ -20,25 +21,31 @@
       align-items: center;
       justify-content: center;
       padding: 24px;
-      background: radial-gradient(circle at top right, #1d352e, var(--bg) 60%);
+      background: radial-gradient(circle at top right, #1d352e, var(--bg) 62%);
       color: var(--text);
       font-family: system-ui, -apple-system, sans-serif;
     }
     .card {
       width: 100%;
-      max-width: 560px;
+      max-width: 600px;
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 16px;
-      padding: 32px;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+      padding: 30px;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.38);
     }
     .top {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 12px;
-      margin-bottom: 18px;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
     }
     .badge {
       display: inline-block;
@@ -49,24 +56,28 @@
       color: #7ee4be;
       font-size: 13px;
       font-weight: 600;
-      letter-spacing: 0.02em;
+    }
+    .badge.shield {
+      background: rgba(217, 155, 67, 0.14);
+      border-color: rgba(217, 155, 67, 0.4);
+      color: #ffd394;
     }
     .timer {
       font-family: ui-monospace, monospace;
-      font-size: 28px;
+      font-size: 30px;
       font-weight: 700;
       color: var(--text);
     }
     h1 {
-      margin: 0 0 10px;
-      font-size: 26px;
+      margin: 0 0 12px;
+      font-size: 25px;
       line-height: 1.25;
     }
     .goal {
-      margin: 0 0 16px;
+      margin: 0 0 12px;
       padding: 14px 16px;
       border-radius: 10px;
-      background: rgba(17, 29, 26, 0.7);
+      background: rgba(16, 27, 24, 0.78);
       border-left: 3px solid var(--accent);
       font-size: 16px;
       line-height: 1.45;
@@ -79,16 +90,81 @@
       color: var(--muted);
       margin-bottom: 4px;
     }
-    .desc {
-      margin: 0 0 20px;
-      color: var(--muted);
+    .step-box {
+      margin: 0 0 14px;
+      padding: 10px 14px;
+      border-radius: 9px;
+      background: rgba(46, 184, 134, 0.1);
+      border: 1px solid rgba(46, 184, 134, 0.25);
       font-size: 14px;
-      line-height: 1.5;
+      color: #d6f7e8;
+    }
+    .breath-wrap {
+      margin: 14px 0 16px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: #12201c;
+      border: 1px solid #243e37;
+    }
+    .breath-text {
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    .breath-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: #0b1412;
+      overflow: hidden;
+    }
+    .breath-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), #7ee4be);
+      transition: width 0.25s linear;
+    }
+    .park-box {
+      margin-top: 14px;
+      padding: 14px;
+      border-radius: 10px;
+      background: #13211d;
+      border: 1px solid var(--border);
+    }
+    .park-title {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    .park-row {
+      display: flex;
+      gap: 8px;
+    }
+    input[type="text"] {
+      flex: 1;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0e1815;
+      color: var(--text);
+      font-size: 14px;
+    }
+    input[type="text"]:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .park-status {
+      margin-top: 8px;
+      font-size: 13px;
+      color: #7ee4be;
+      min-height: 18px;
     }
     .allowed {
       display: none;
-      margin-top: 18px;
-      padding-top: 16px;
+      margin-top: 16px;
+      padding-top: 14px;
       border-top: 1px solid var(--border);
     }
     .allowed-title {
@@ -96,7 +172,7 @@
       text-transform: uppercase;
       letter-spacing: 0.06em;
       color: var(--muted);
-      margin-bottom: 10px;
+      margin-bottom: 8px;
     }
     .chips {
       display: flex;
@@ -120,14 +196,14 @@
     .actions {
       display: flex;
       gap: 10px;
-      margin-top: 18px;
+      margin-top: 16px;
     }
     button {
       cursor: pointer;
       border: 1px solid var(--border);
       background: #20352f;
       color: var(--text);
-      padding: 9px 16px;
+      padding: 9px 15px;
       border-radius: 8px;
       font-size: 14px;
       font-weight: 600;
@@ -143,15 +219,33 @@
 <body>
   <main class="card">
     <div class="top">
-      <span id="badge" class="badge">Focus session</span>
+      <div class="badges">
+        <span id="badge" class="badge">Focus session</span>
+        <span id="shield-badge" class="badge shield hidden">Caught #1</span>
+      </div>
       <span id="timer" class="timer">--:--</span>
     </div>
-    <h1 id="heading">Back to your task.</h1>
+    <h1 id="heading">Pause — impulse caught.</h1>
     <div id="goal-box" class="goal hidden">
       <span class="goal-label">Current focus goal</span>
       <span id="goal-text"></span>
     </div>
-    <p id="desc" class="desc">This site is paused during your focus block so you can protect deep work.</p>
+    <div id="step-box" class="step-box hidden">
+      <span class="goal-label">Next tiny step</span>
+      <span id="step-text"></span>
+    </div>
+    <div id="breath-wrap" class="breath-wrap">
+      <div id="breath-text" class="breath-text">Take one slow breath (10s). Urges fade quickly when you don't feed the tab switch.</div>
+      <div class="breath-track"><div id="breath-fill" class="breath-fill"></div></div>
+    </div>
+    <div id="park-box" class="park-box">
+      <div class="park-title">Wanted to look something up? Park the thought so your brain lets it go</div>
+      <form id="park-form" class="park-row">
+        <input id="park-input" type="text" maxlength="240" placeholder="e.g. Check Moodle deadline or look up Rust trait…">
+        <button type="submit" class="primary">Park thought</button>
+      </form>
+      <div id="park-status" class="park-status"></div>
+    </div>
     <div id="allowed-box" class="allowed">
       <div class="allowed-title">Allowed sites in Closed work</div>
       <div id="allowed-chips" class="chips"></div>

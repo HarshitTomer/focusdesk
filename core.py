@@ -18,6 +18,11 @@ BASE = {
     'minutes': 25,
     'break_minutes': 5,
     'idle_minutes': 3,
+    'daily_goal_minutes': 120,
+    'stop_cooldown_seconds': 8,
+    'halfway_nudge': True,
+    'winddown_nudge': True,
+    'drift_alerts': True,
     'task': 'Advance my current research task',
     'blocked_apps': ['discord', 'com.discordapp.Discord', 'steam'],
     'allowed_apps': [
@@ -105,6 +110,13 @@ def config(conf_dir=None):
         raise ValueError('Check the profile and durations in settings.json')
     if type(c.get('idle_minutes', 3)) is not int or not 1 <= c.get('idle_minutes', 3) <= 30:
         raise ValueError('Idle minutes must be between 1 and 30')
+    if type(c.get('daily_goal_minutes', 120)) is not int or not 15 <= c.get('daily_goal_minutes', 120) <= 600:
+        raise ValueError('Daily goal minutes must be between 15 and 600')
+    if type(c.get('stop_cooldown_seconds', 8)) is not int or not 0 <= c.get('stop_cooldown_seconds', 8) <= 30:
+        raise ValueError('Stop cooldown seconds must be between 0 and 30')
+    for flag in ('halfway_nudge', 'winddown_nudge', 'drift_alerts'):
+        if not isinstance(c.get(flag, True), bool):
+            raise ValueError('Expected boolean for ' + flag)
     for k in ('blocked_apps', 'allowed_apps', 'blocked_sites', 'allowed_sites', 'excluded_sites'):
         if not isinstance(c[k], list) or not all(isinstance(s, str) and s.strip() for s in c[k]):
             raise ValueError('Expected a list of names in ' + k)
@@ -154,6 +166,26 @@ def setup(data_dir=None, conf_dir=None, run_dir=None):
         );
         CREATE INDEX IF NOT EXISTS sessions_start ON sessions(start);
         CREATE TABLE IF NOT EXISTS slots (key TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS parking_lot (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created INTEGER,
+            text TEXT,
+            source TEXT DEFAULT 'desktop',
+            done INTEGER DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS subtasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created INTEGER,
+            task TEXT,
+            title TEXT,
+            done INTEGER DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS events (
+            stamp INTEGER,
+            kind TEXT,
+            detail TEXT DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS events_time ON events(stamp);
         """
     )
     cols = {row[1] for row in db.execute('PRAGMA table_info(sessions)').fetchall()}
@@ -327,6 +359,7 @@ def metrics(db, days=7, now_ts=None):
         "SELECT strftime('%H', start, 'unixepoch', 'localtime'), count(*) FROM sessions WHERE start >= ? AND outcome = 'Reached target' GROUP BY 1 HAVING count(*) >= 2 ORDER BY 2 DESC LIMIT 1",
         (since,),
     ).fetchone()
+    ev = event_counts(db, since)
     return {
         'days': days,
         'since': since,
@@ -341,7 +374,115 @@ def metrics(db, days=7, now_ts=None):
         'sites': sites,
         'drained_count': drained,
         'best_hour': wins,
+        'saves_count': ev['total_saves'],
+        'redirects_count': ev['redirect'],
+        'minimized_count': ev['minimize'],
+        'parked_count': ev['park'],
     }
+
+
+def record_event(db, kind, detail='', now_ts=None):
+    db.execute('INSERT INTO events(stamp, kind, detail) VALUES(?,?,?)', (int(now_ts if now_ts is not None else time.time()), kind, detail))
+    db.commit()
+
+
+def event_counts(db, since_ts):
+    rows = db.execute('SELECT kind, count(*) FROM events WHERE stamp >= ? GROUP BY kind', (since_ts,)).fetchall()
+    counts = {'redirect': 0, 'minimize': 0, 'park': 0}
+    for kind, cnt in rows:
+        counts[kind] = cnt
+    counts['total_saves'] = counts['redirect'] + counts['minimize'] + counts['park']
+    return counts
+
+
+def add_park_item(db, text, source='desktop', now_ts=None):
+    cleaned = ' '.join((text or '').split())[:240]
+    if not cleaned:
+        return None
+    ts = int(now_ts if now_ts is not None else time.time())
+    cur = db.execute('INSERT INTO parking_lot(created, text, source, done) VALUES(?,?,?,0)', (ts, cleaned, source))
+    record_event(db, 'park', source, now_ts=ts)
+    return cur.lastrowid
+
+
+def list_park_items(db, include_done=False, limit=30):
+    q = 'SELECT id, created, text, source, done FROM parking_lot'
+    if not include_done:
+        q += ' WHERE done = 0'
+    q += ' ORDER BY done ASC, id DESC LIMIT ?'
+    rows = db.execute(q, (limit,)).fetchall()
+    return [{'id': r[0], 'created': r[1], 'text': r[2], 'source': r[3], 'done': bool(r[4])} for r in rows]
+
+
+def toggle_park_item(db, item_id):
+    db.execute('UPDATE parking_lot SET done = CASE WHEN done = 0 THEN 1 ELSE 0 END WHERE id = ?', (item_id,))
+    db.commit()
+
+
+def delete_park_item(db, item_id):
+    db.execute('DELETE FROM parking_lot WHERE id = ?', (item_id,))
+    db.commit()
+
+
+def add_subtask(db, task, title, now_ts=None):
+    cleaned = ' '.join((title or '').split())[:160]
+    if not cleaned:
+        return None
+    ts = int(now_ts if now_ts is not None else time.time())
+    cur = db.execute('INSERT INTO subtasks(created, task, title, done) VALUES(?,?,?,0)', (ts, task or '', cleaned))
+    db.commit()
+    return cur.lastrowid
+
+
+def list_subtasks(db, task='', only_open=False):
+    clauses, params = [], []
+    if task:
+        clauses.append('task = ?')
+        params.append(task)
+    if only_open:
+        clauses.append('done = 0')
+    where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
+    rows = db.execute(f'SELECT id, created, task, title, done FROM subtasks{where} ORDER BY done ASC, id ASC', params).fetchall()
+    return [{'id': r[0], 'created': r[1], 'task': r[2], 'title': r[3], 'done': bool(r[4])} for r in rows]
+
+
+def toggle_subtask(db, subtask_id):
+    db.execute('UPDATE subtasks SET done = CASE WHEN done = 0 THEN 1 ELSE 0 END WHERE id = ?', (subtask_id,))
+    db.commit()
+
+
+def delete_subtask(db, subtask_id):
+    db.execute('DELETE FROM subtasks WHERE id = ?', (subtask_id,))
+    db.commit()
+
+
+def clear_done_subtasks(db, task=''):
+    if task:
+        db.execute('DELETE FROM subtasks WHERE task = ? AND done = 1', (task,))
+    else:
+        db.execute('DELETE FROM subtasks WHERE done = 1')
+    db.commit()
+
+
+def seven_day_rhythm(db, today=None):
+    ref = today or dt.date.today()
+    out = []
+    for offset in range(6, -1, -1):
+        d = ref - dt.timedelta(days=offset)
+        start, end = _day_bounds(d)
+        rows = db.execute(
+            "SELECT start, finish, status FROM sessions WHERE start >= ? AND start < ?",
+            (start, end),
+        ).fetchall()
+        sec = 0
+        done_cnt = 0
+        for s_ts, f_ts, status in rows:
+            if f_ts and f_ts > s_ts:
+                sec += f_ts - s_ts
+            if status == 'completed' or (not status and (f_ts or 0) - s_ts >= 60):
+                done_cnt += 1
+        out.append({'date': d, 'label': d.strftime('%a'), 'focus_seconds': sec, 'sessions': done_cnt})
+    return out
 
 
 def recent_sessions(db, limit=15):

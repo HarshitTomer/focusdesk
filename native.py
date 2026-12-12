@@ -1,7 +1,8 @@
 #!/usr/bin/python3
-"""Browser native messaging host. Receives foreground hostnames only."""
+"""Browser native messaging host. Receives foreground hostnames and park/redirect events only."""
 import json
 import os
+from pathlib import Path
 import re
 import select
 import struct
@@ -22,6 +23,8 @@ def build_policy(state, now=None):
         'allowed_sites': state.get('allowed_sites', []),
         'end': state.get('end', 0) if active else 0,
         'task': state.get('task', '') if active else '',
+        'next_step': state.get('next_step', '') if active else '',
+        'carry_note': state.get('carry_note', '') if active else '',
     }
 
 
@@ -30,6 +33,27 @@ def sanitize_host(host, excluded_sites=(), paused=False):
     if paused or not HOST_RE.fullmatch(host) or domain_match(host, excluded_sites):
         return ''
     return host
+
+
+def write_inbox(run_dir, kind, text=''):
+    run_path = Path(run_dir)
+    run_path.mkdir(parents=True, exist_ok=True)
+    cleaned = ' '.join(str(text or '').split())[:240]
+    if kind == 'park' and not cleaned:
+        return None
+    dest = run_path / f'inbox-{os.getpid()}-{time.time_ns()}.json'
+    write(dest, {'kind': kind, 'text': cleaned, 'at': time.time()})
+    return dest
+
+
+def handle_message(msg, state, entry_path, run_dir=RUN):
+    if msg.get('blocked_hit'):
+        write_inbox(run_dir, 'redirect')
+    if 'park' in msg:
+        write_inbox(run_dir, 'park', msg.get('park', ''))
+    if 'host' in msg:
+        host = sanitize_host(msg.get('host', ''), state.get('excluded_sites', []), state.get('paused', False))
+        write(entry_path, {'host': host, 'at': time.time(), 'family': str(msg.get('family', ''))[:16]})
 
 
 def main():
@@ -48,7 +72,7 @@ def main():
             if len(head) != 4:
                 break
             size = struct.unpack('=I', head)[0]
-            if size > 2048:
+            if size > 4096:
                 break
             data = b''
             while len(data) < size:
@@ -57,8 +81,7 @@ def main():
                     return
                 data += chunk
             msg = json.loads(data)
-            host = sanitize_host(msg.get('host', ''), state.get('excluded_sites', []), state.get('paused', False))
-            write(entry, {'host': host, 'at': time.time(), 'family': str(msg.get('family', ''))[:16]})
+            handle_message(msg, state, entry, run_dir=RUN)
             # Send policy on a steady cadence even during tab changes.
             time.sleep(0.15)
     finally:

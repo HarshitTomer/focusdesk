@@ -1,5 +1,6 @@
 """GTK3 dashboard, rule editors, and anchored overlays for Focusdesk."""
 import datetime as dt
+import time
 import gi
 
 gi.require_version('Gtk', '3.0')
@@ -9,16 +10,20 @@ from gi.repository import Gtk, GLib, Gdk, Gio
 from core import (
     CONF,
     completed_sessions_today,
+    event_counts,
     export_history,
     format_duration,
     friendly_app,
     guard,
     latest_idle_stretch,
     latest_note_for_task,
+    list_park_items,
+    list_subtasks,
     matches,
     metrics,
     recent_sessions,
     relabel_idle_stretch,
+    seven_day_rhythm,
     slot_identifier,
     system_domains,
     task_suggestions,
@@ -303,6 +308,7 @@ class DashboardWindow(Gtk.Window):
         self.selected_profile = app.cfg['profile']
         self._last_mode = None
         self._last_task_text = ''
+        self._stop_cooldown_until = 0.0
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         root.set_border_width(14)
@@ -359,6 +365,15 @@ class DashboardWindow(Gtk.Window):
     def _build_focus_tab(self):
         scroll, box = self._scrolled_tab()
 
+        # 0. Daily Momentum Strip
+        mom_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        mom_card.get_style_context().add_class('fd-card')
+        self.momentum_label = Gtk.Label(xalign=0, wrap=True)
+        mom_card.pack_start(self.momentum_label, False, False, 0)
+        self.momentum_progress = Gtk.ProgressBar()
+        mom_card.pack_start(self.momentum_progress, False, False, 0)
+        box.pack_start(mom_card, False, False, 0)
+
         # 1. Ready Hero Box
         self.ready_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.ready_box.get_style_context().add_class('fd-hero-ready')
@@ -369,7 +384,7 @@ class DashboardWindow(Gtk.Window):
         self.ready_box.pack_start(ready_head, False, False, 0)
 
         self.goal_entry = Gtk.Entry(text=self.app.cfg['task'], placeholder_text='What is your focus goal?')
-        self.goal_entry.connect('changed', lambda *_: self._refresh_carry_preview())
+        self.goal_entry.connect('changed', lambda *_: (self._refresh_carry_preview(), self._refresh_steps()))
         self.ready_box.pack_start(self.goal_entry, False, False, 0)
 
         self.recent_goals_box = Gtk.Box(spacing=6)
@@ -380,11 +395,11 @@ class DashboardWindow(Gtk.Window):
         self.ready_box.pack_start(self.ready_note_label, False, False, 0)
 
         # Duration presets + custom spin
-        dur_row = Gtk.Box(spacing=8)
+        dur_row = Gtk.Box(spacing=6)
         dur_row.pack_start(Gtk.Label(label='Duration:', xalign=0), False, False, 0)
         self.preset_btns = {}
-        for mins in (15, 25, 50, 90):
-            btn = make_button(f'{mins}m', lambda m=mins: self._set_duration(m), 'fd-pill')
+        for mins, caption in ((10, '10m Starter'), (25, '25m'), (45, '45m'), (50, '50m'), (90, '90m')):
+            btn = make_button(caption, lambda m=mins: self._set_duration(m), 'fd-pill')
             self.preset_btns[mins] = btn
             dur_row.pack_start(btn, False, False, 0)
         self.minutes_spin = Gtk.SpinButton.new_with_range(1, 120, 1)
@@ -463,8 +478,19 @@ class DashboardWindow(Gtk.Window):
         active_btns = Gtk.Box(spacing=8)
         active_btns.pack_start(make_button('+5 min', lambda: self.app.extend_focus(5)), False, False, 0)
         active_btns.pack_start(make_button('Finish & Log', self.app.finish_early, 'suggested-action'), True, True, 0)
-        active_btns.pack_end(make_button('Emergency Stop', self.app.stop, 'destructive-action'), False, False, 0)
+        self.stop_btn = make_button('Emergency Stop', self._request_stop, 'destructive-action')
+        active_btns.pack_end(self.stop_btn, False, False, 0)
         self.active_box.pack_start(active_btns, False, False, 0)
+
+        self.stop_cooldown_box = Gtk.Box(spacing=8)
+        self.stop_cooldown_box.get_style_context().add_class('fd-row')
+        self.stop_cooldown_label = Gtk.Label(label='Pause — take a breath before releasing.', xalign=0, wrap=True)
+        self.stop_cooldown_box.pack_start(self.stop_cooldown_label, True, True, 0)
+        self.stop_keep_btn = make_button('Keep Focusing', self._cancel_stop, 'suggested-action')
+        self.stop_cooldown_box.pack_end(self.stop_keep_btn, False, False, 0)
+        self.stop_confirm_btn = make_button('Confirm Release', self._confirm_stop, 'destructive-action')
+        self.stop_cooldown_box.pack_end(self.stop_confirm_btn, False, False, 0)
+        self.active_box.pack_start(self.stop_cooldown_box, False, False, 0)
 
         # 3. Break Hero Box
         self.break_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -517,7 +543,43 @@ class DashboardWindow(Gtk.Window):
         break_btns.pack_end(make_button('End Break', self.app.skip_break), False, False, 0)
         self.break_box.pack_start(break_btns, False, False, 0)
 
-        # 4. Today summary card
+        # 4. Tiny Steps Checklist (anti-overwhelm micro-steps)
+        steps_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        steps_card.get_style_context().add_class('fd-card')
+        steps_top = Gtk.Box(spacing=8)
+        self.steps_heading = Gtk.Label(label='Tiny next steps', xalign=0)
+        self.steps_heading.get_style_context().add_class('fd-section')
+        steps_top.pack_start(self.steps_heading, True, True, 0)
+        self.steps_clear_btn = make_button('Clear done', self._clear_done_steps, 'fd-mini')
+        steps_top.pack_end(self.steps_clear_btn, False, False, 0)
+        steps_card.pack_start(steps_top, False, False, 0)
+        self.steps_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        steps_card.pack_start(self.steps_list_box, False, False, 0)
+        step_add_row = Gtk.Box(spacing=6)
+        self.step_entry = Gtk.Entry(placeholder_text='Break goal into a tiny 5-min step…')
+        self.step_entry.connect('activate', lambda *_: self._add_step())
+        step_add_row.pack_start(self.step_entry, True, True, 0)
+        step_add_row.pack_end(make_button('+ Step', self._add_step, 'fd-mini'), False, False, 0)
+        steps_card.pack_start(step_add_row, False, False, 0)
+        box.pack_start(steps_card, False, False, 0)
+
+        # 5. Thought Parking Lot (ADHD brain dump)
+        park_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        park_card.get_style_context().add_class('fd-card')
+        park_head = Gtk.Label(label='Thought Parking Lot (dump side-quests without switching tabs)', xalign=0, wrap=True)
+        park_head.get_style_context().add_class('fd-section')
+        park_card.pack_start(park_head, False, False, 0)
+        park_add_row = Gtk.Box(spacing=6)
+        self.park_entry = Gtk.Entry(placeholder_text='Capture idea / reminder / search for later…')
+        self.park_entry.connect('activate', lambda *_: self._add_park())
+        park_add_row.pack_start(self.park_entry, True, True, 0)
+        park_add_row.pack_end(make_button('Park', self._add_park, 'fd-mini'), False, False, 0)
+        park_card.pack_start(park_add_row, False, False, 0)
+        self.park_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        park_card.pack_start(self.park_list_box, False, False, 0)
+        box.pack_start(park_card, False, False, 0)
+
+        # 6. Today summary card
         today_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         today_card.get_style_context().add_class('fd-card')
         today_head = Gtk.Label(label='Today at a glance', xalign=0)
@@ -584,14 +646,44 @@ class DashboardWindow(Gtk.Window):
         box.pack_start(sched_card, False, False, 0)
 
         # Preferences footer
-        adv_card = Gtk.Box(spacing=10)
+        adv_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         adv_card.get_style_context().add_class('fd-card')
-        adv_card.pack_start(Gtk.Label(label='Idle detection (minutes):', xalign=0), False, False, 0)
+        adv_head = Gtk.Label(label='Focus Psychology, Nudges & Defaults', xalign=0)
+        adv_head.get_style_context().add_class('fd-section')
+        adv_card.pack_start(adv_head, False, False, 0)
+
+        num_row = Gtk.Box(spacing=10)
+        num_row.pack_start(Gtk.Label(label='Idle (min):', xalign=0), False, False, 0)
         self.idle_spin = Gtk.SpinButton.new_with_range(1, 30, 1)
         self.idle_spin.set_value(self.app.cfg.get('idle_minutes', 3))
-        adv_card.pack_start(self.idle_spin, False, False, 0)
-        adv_card.pack_start(make_button('Apply Idle Setting', self._save_idle_minutes), False, False, 0)
-        adv_card.pack_end(make_button('Open settings.json', self._open_settings_json), False, False, 0)
+        num_row.pack_start(self.idle_spin, False, False, 0)
+
+        num_row.pack_start(Gtk.Label(label='Daily goal (min):', xalign=0), False, False, 0)
+        self.daily_goal_spin = Gtk.SpinButton.new_with_range(15, 600, 15)
+        self.daily_goal_spin.set_value(self.app.cfg.get('daily_goal_minutes', 120))
+        num_row.pack_start(self.daily_goal_spin, False, False, 0)
+
+        num_row.pack_start(Gtk.Label(label='Stop cool-down (s):', xalign=0), False, False, 0)
+        self.cooldown_spin = Gtk.SpinButton.new_with_range(0, 30, 1)
+        self.cooldown_spin.set_value(self.app.cfg.get('stop_cooldown_seconds', 8))
+        num_row.pack_start(self.cooldown_spin, False, False, 0)
+        adv_card.pack_start(num_row, False, False, 0)
+
+        nudge_row = Gtk.Box(spacing=10)
+        self.halfway_chk = Gtk.CheckButton(label='Halfway checkpoint')
+        self.halfway_chk.set_active(self.app.cfg.get('halfway_nudge', True))
+        self.winddown_chk = Gtk.CheckButton(label='5m wind-down')
+        self.winddown_chk.set_active(self.app.cfg.get('winddown_nudge', True))
+        self.drift_chk = Gtk.CheckButton(label='Rapid-switching drift alerts')
+        self.drift_chk.set_active(self.app.cfg.get('drift_alerts', True))
+        for chk in (self.halfway_chk, self.winddown_chk, self.drift_chk):
+            nudge_row.pack_start(chk, False, False, 0)
+        adv_card.pack_start(nudge_row, False, False, 0)
+
+        btn_row = Gtk.Box(spacing=8)
+        btn_row.pack_start(make_button('Save Behavior Settings', self._save_behavior_settings, 'suggested-action'), False, False, 0)
+        btn_row.pack_end(make_button('Open settings.json', self._open_settings_json), False, False, 0)
+        adv_card.pack_start(btn_row, False, False, 0)
         box.pack_start(adv_card, False, False, 0)
 
         return scroll
@@ -614,6 +706,7 @@ class DashboardWindow(Gtk.Window):
         for key, title in (
             ('focus', 'Focus Time'),
             ('sessions', 'Sessions Done'),
+            ('saves', 'Impulses Caught'),
             ('active', 'Active Screen'),
             ('paper', 'Paper / Idle'),
         ):
@@ -628,6 +721,10 @@ class DashboardWindow(Gtk.Window):
             self.kpi_labels[key] = val
             kpi_grid.pack_start(card, True, True, 0)
         box.pack_start(kpi_grid, False, False, 0)
+
+        self.rhythm_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.rhythm_card.get_style_context().add_class('fd-card')
+        box.pack_start(self.rhythm_card, False, False, 0)
 
         self.coaching_label = Gtk.Label(xalign=0, wrap=True)
         self.coaching_label.get_style_context().add_class('fd-note-box')
@@ -698,8 +795,11 @@ class DashboardWindow(Gtk.Window):
 
     def refresh_all(self):
         self._refresh_header()
+        self._refresh_momentum()
         self._refresh_hero_static()
         self._refresh_hero_dynamic()
+        self._refresh_steps()
+        self._refresh_parking()
         self._refresh_today_card()
         page = self.notebook.get_current_page()
         if page == 1:
@@ -779,6 +879,9 @@ class DashboardWindow(Gtk.Window):
                 )
             if self._last_mode != 'focus':
                 self.active_note_entry.set_text('')
+                self._stop_cooldown_until = 0.0
+            self.stop_cooldown_box.set_visible(self._stop_cooldown_until > 0)
+            self.stop_btn.set_visible(self._stop_cooldown_until == 0)
         elif phase == 'break':
             task = self.app.state.get('task', self.app.cfg['task'])
             self.break_task_heading.set_text(f'Reflect on: {task}')
@@ -799,6 +902,14 @@ class DashboardWindow(Gtk.Window):
             self.active_progress.set_fraction(min(1.0, max(0.0, (now - start) / total)))
             end_str = dt.datetime.fromtimestamp(end).strftime('%H:%M') if end else '—'
             self.active_end_label.set_text(f'Ends at {end_str}')
+            if self._stop_cooldown_until > 0:
+                wait = max(0, int(self._stop_cooldown_until - time.time() + 0.99))
+                if wait > 0:
+                    self.stop_cooldown_label.set_text(f'Take a slow breath — impulse check ({wait}s)')
+                    self.stop_confirm_btn.set_sensitive(False)
+                else:
+                    self.stop_cooldown_label.set_text('Still want to end early? Release rules below.')
+                    self.stop_confirm_btn.set_sensitive(True)
         elif phase == 'break':
             end = self.app.state.get('end', 0)
             total = max(1, self.app.state.get('break_total', self.app.cfg['break_minutes'] * 60))
@@ -873,6 +984,128 @@ class DashboardWindow(Gtk.Window):
         self.selected_profile = profile
         self._sync_ready_pills()
 
+    def _request_stop(self):
+        cooldown = self.app.cfg.get('stop_cooldown_seconds', 8)
+        if cooldown <= 0:
+            self.app.stop()
+            return
+        self._stop_cooldown_until = time.time() + cooldown
+        self.stop_btn.set_visible(False)
+        self.stop_cooldown_box.set_visible(True)
+        self._refresh_hero_dynamic()
+
+    def _cancel_stop(self):
+        self._stop_cooldown_until = 0.0
+        self.stop_cooldown_box.set_visible(False)
+        self.stop_btn.set_visible(True)
+
+    def _confirm_stop(self):
+        self._stop_cooldown_until = 0.0
+        self.app.stop()
+
+    def _current_task_name(self):
+        if self.app.state.get('phase') in ('focus', 'break'):
+            return self.app.state.get('task', self.app.cfg['task'])
+        return self.goal_entry.get_text().strip() or self.app.cfg['task']
+
+    def _refresh_momentum(self):
+        count, secs = completed_sessions_today(self.app.db)
+        goal_sec = max(60, self.app.cfg.get('daily_goal_minutes', 120) * 60)
+        today_start = int(dt.datetime.combine(dt.date.today(), dt.time.min).timestamp())
+        saves = event_counts(self.app.db, today_start)['total_saves']
+        pct = min(100, int(round((secs / goal_sec) * 100)))
+        self.momentum_label.set_text(
+            f"Today's momentum: {format_duration(secs)} / {self.app.cfg.get('daily_goal_minutes', 120)}m ({pct}%)  ·  {count} blocks  ·  {saves} impulses caught"
+        )
+        self.momentum_progress.set_fraction(min(1.0, secs / goal_sec))
+
+    def _refresh_steps(self):
+        task = self._current_task_name()
+        items = list_subtasks(self.app.db, task=task)
+        done_cnt = sum(1 for x in items if x['done'])
+        self.steps_heading.set_text(
+            f'Tiny next steps ({done_cnt}/{len(items)})' if items else 'Tiny next steps (beat task paralysis)'
+        )
+        self.steps_clear_btn.set_sensitive(done_cnt > 0)
+        clear_children(self.steps_list_box)
+        if not items:
+            hint = Gtk.Label(label='Break your goal into 1–3 tiny concrete steps (e.g. "Open script & check shape").', xalign=0, wrap=True)
+            hint.get_style_context().add_class('fd-muted')
+            self.steps_list_box.pack_start(hint, False, False, 0)
+        else:
+            for item in items:
+                row = Gtk.Box(spacing=6)
+                row.get_style_context().add_class('fd-row')
+                chk = Gtk.CheckButton(label=item['title'])
+                chk.set_active(item['done'])
+                chk.connect('toggled', lambda _w, sid=item['id']: self.app.toggle_step(sid))
+                row.pack_start(chk, True, True, 0)
+                row.pack_end(
+                    make_button('×', lambda sid=item['id']: self.app.delete_step(sid), 'fd-mini'),
+                    False,
+                    False,
+                    0,
+                )
+                self.steps_list_box.pack_start(row, False, False, 0)
+        self.steps_list_box.show_all()
+
+    def _add_step(self):
+        title = self.step_entry.get_text().strip()
+        if not title:
+            return
+        self.app.add_step(self._current_task_name(), title)
+        self.step_entry.set_text('')
+
+    def _clear_done_steps(self):
+        self.app.clear_done_steps(self._current_task_name())
+
+    def _refresh_parking(self):
+        items = list_park_items(self.app.db, include_done=False, limit=12)
+        clear_children(self.park_list_box)
+        if not items:
+            hint = Gtk.Label(label='Parking lot clear — dump sudden ideas or lookups here instead of opening a tab.', xalign=0, wrap=True)
+            hint.get_style_context().add_class('fd-muted')
+            self.park_list_box.pack_start(hint, False, False, 0)
+        else:
+            for item in items:
+                row = Gtk.Box(spacing=6)
+                row.get_style_context().add_class('fd-row')
+                src = f"[{item['source']}] " if item['source'] != 'desktop' else ''
+                lbl = Gtk.Label(label=src + item['text'], xalign=0, wrap=True)
+                row.pack_start(lbl, True, True, 0)
+                if self.app.state.get('phase', 'ready') == 'ready':
+                    row.pack_end(
+                        make_button('Use Goal', lambda it=item: self._use_park_as_goal(it), 'fd-mini'),
+                        False,
+                        False,
+                        0,
+                    )
+                row.pack_end(
+                    make_button('Done', lambda iid=item['id']: self.app.toggle_park(iid), 'fd-mini'),
+                    False,
+                    False,
+                    0,
+                )
+                row.pack_end(
+                    make_button('×', lambda iid=item['id']: self.app.delete_park(iid), 'fd-mini'),
+                    False,
+                    False,
+                    0,
+                )
+                self.park_list_box.pack_start(row, False, False, 0)
+        self.park_list_box.show_all()
+
+    def _add_park(self):
+        text = self.park_entry.get_text().strip()
+        if not text:
+            return
+        self.app.park_thought(text, source='desktop')
+        self.park_entry.set_text('')
+
+    def _use_park_as_goal(self, item):
+        self.goal_entry.set_text(item['text'])
+        self.app.toggle_park(item['id'])
+
     def _on_start_clicked(self):
         task = self.goal_entry.get_text().strip() or self.app.cfg['task']
         minutes = self.minutes_spin.get_value_as_int()
@@ -941,6 +1174,12 @@ class DashboardWindow(Gtk.Window):
                     False,
                     0,
                 )
+                self.today_slot_box.pack_end(
+                    make_button('Start now', lambda k=key, s=slot: (self.app.skip(k), self.app.start(s)), 'fd-mini'),
+                    False,
+                    False,
+                    0,
+                )
         self.today_slot_box.show_all()
 
     # ------------------------------------------------------------------
@@ -1003,6 +1242,11 @@ class DashboardWindow(Gtk.Window):
             self.schedule_list_box.pack_start(row, False, False, 0)
         self.schedule_list_box.show_all()
         self.idle_spin.set_value(self.app.cfg.get('idle_minutes', 3))
+        self.daily_goal_spin.set_value(self.app.cfg.get('daily_goal_minutes', 120))
+        self.cooldown_spin.set_value(self.app.cfg.get('stop_cooldown_seconds', 8))
+        self.halfway_chk.set_active(self.app.cfg.get('halfway_nudge', True))
+        self.winddown_chk.set_active(self.app.cfg.get('winddown_nudge', True))
+        self.drift_chk.set_active(self.app.cfg.get('drift_alerts', True))
 
     def _make_rule_editor(self, key, title, subtitle, placeholder):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -1089,10 +1333,27 @@ class DashboardWindow(Gtk.Window):
 
         self.app.update_config(tog)
 
-    def _save_idle_minutes(self):
-        val = self.idle_spin.get_value_as_int()
-        self.app.update_config(lambda d: d.update(idle_minutes=val))
-        self.app.reconnect_desktop()
+    def _save_behavior_settings(self):
+        idle_val = self.idle_spin.get_value_as_int()
+        goal_val = self.daily_goal_spin.get_value_as_int()
+        cool_val = self.cooldown_spin.get_value_as_int()
+        half = self.halfway_chk.get_active()
+        wind = self.winddown_chk.get_active()
+        drift = self.drift_chk.get_active()
+        old_idle = self.app.cfg.get('idle_minutes', 3)
+        self.app.update_config(
+            lambda d: d.update(
+                idle_minutes=idle_val,
+                daily_goal_minutes=goal_val,
+                stop_cooldown_seconds=cool_val,
+                halfway_nudge=half,
+                winddown_nudge=wind,
+                drift_alerts=drift,
+            )
+        )
+        if idle_val != old_idle:
+            self.app.reconnect_desktop()
+        overlay('Settings saved', 'Updated focus behavior and nudge preferences.', duration=4)
 
     def _open_settings_json(self):
         editor = Gio.AppInfo.get_default_for_type('text/plain', False)
@@ -1119,10 +1380,34 @@ class DashboardWindow(Gtk.Window):
         data = metrics(self.app.db, days=self.insights_days)
         self.kpi_labels['focus'].set_text(format_duration(data['focus_seconds']))
         self.kpi_labels['sessions'].set_text(f"{data['completed_sessions']} / {data['total_sessions']}")
+        self.kpi_labels['saves'].set_text(str(data['saves_count']))
         self.kpi_labels['active'].set_text(format_duration(data['active_seconds']))
         self.kpi_labels['paper'].set_text(
             f"{format_duration(data['paper_seconds'])} / {format_duration(data['idle_seconds'])}"
         )
+
+        # 7-Day Focus Rhythm (non-punitive consistency bars)
+        clear_children(self.rhythm_card)
+        rhythm_head = Gtk.Label(label='7-day focus rhythm (consistency without punitive streak resets)', xalign=0)
+        rhythm_head.get_style_context().add_class('fd-section')
+        self.rhythm_card.pack_start(rhythm_head, False, False, 0)
+        rhythm = seven_day_rhythm(self.app.db)
+        goal_sec = max(60, self.app.cfg.get('daily_goal_minutes', 120) * 60)
+        rhythm_grid = Gtk.Box(spacing=8, homogeneous=True)
+        for day_info in rhythm:
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            col.get_style_context().add_class('fd-row')
+            col.pack_start(Gtk.Label(label=day_info['label'], xalign=0.5), False, False, 0)
+            bar = Gtk.ProgressBar()
+            bar.set_fraction(min(1.0, day_info['focus_seconds'] / goal_sec))
+            col.pack_start(bar, False, False, 0)
+            dur = format_duration(day_info['focus_seconds']) if day_info['focus_seconds'] else '0m'
+            sub = Gtk.Label(label=f"{dur} ({day_info['sessions']})", xalign=0.5)
+            sub.get_style_context().add_class('fd-muted')
+            col.pack_start(sub, False, False, 0)
+            rhythm_grid.pack_start(col, True, True, 0)
+        self.rhythm_card.pack_start(rhythm_grid, False, False, 0)
+        self.rhythm_card.show_all()
 
         notes = []
         if data['best_hour']:

@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,12 +16,14 @@ gi.require_version('Gdk', '3.0')
 from gi.repository import Gtk
 
 import core
+import desk
 import ui
 
 
-class DummyDesktop:
+class FakeDesktop:
     ready = True
     can_minimize = True
+    idle = False
     app = 'com.system76.CosmicTerm'
 
     def capabilities(self):
@@ -36,29 +39,6 @@ class DummyDesktop:
         }
 
 
-class DummyApp:
-    def __init__(self, tmp_path):
-        self.db = core.setup(
-            data_dir=tmp_path / 'data',
-            conf_dir=tmp_path / 'conf',
-            run_dir=tmp_path / 'run',
-        )
-        self.cfg = core.config(tmp_path / 'conf')
-        self.state = {}
-        self.settings = {'paused': False}
-        self.desktop = DummyDesktop()
-        self.cosmic_error = ''
-
-    def clients(self):
-        return [{'family': 'chromium', 'host': 'arxiv.org', 'at': time.time()}]
-
-    def slot_key(self, day, slot):
-        return day.isoformat() + '/' + core.slot_identifier(slot)
-
-    def __getattr__(self, _name):
-        return lambda *a, **kw: None
-
-
 class UiSmokeTests(unittest.TestCase):
     def test_css_loads_cleanly(self):
         provider = Gtk.CssProvider()
@@ -66,6 +46,20 @@ class UiSmokeTests(unittest.TestCase):
         provider.connect('parsing-error', lambda _p, _sec, err: errors.append(err.message))
         provider.load_from_data(ui.APP_CSS)
         self.assertEqual(errors, [])
+
+    def test_extension_html_js_ids_and_delimiters(self):
+        html = Path('extension/blocked.html').read_text()
+        blocked_js = Path('extension/blocked.js').read_text()
+        bg_js = Path('extension/background.js').read_text()
+
+        html_ids = set(re.findall(r'id="([^"]+)"', html))
+        for ref_id in re.findall(r"getElementById\('([^']+)'\)", blocked_js):
+            self.assertIn(ref_id, html_ids)
+
+        for js_src in (blocked_js, bg_js):
+            self.assertEqual(js_src.count('{'), js_src.count('}'))
+            self.assertEqual(js_src.count('('), js_src.count(')'))
+            self.assertEqual(js_src.count('['), js_src.count(']'))
 
     def test_cli_help_status_and_unknown(self):
         res = subprocess.run([sys.executable, 'desk.py', '--help'], capture_output=True, text=True)
@@ -100,13 +94,33 @@ class UiSmokeTests(unittest.TestCase):
             self.assertIn('focus (02:05)', up.stdout)
             self.assertIn('Write tests', up.stdout)
 
-    def test_dashboard_window_builds_if_display_available(self):
+    def test_dashboard_interactive_callbacks_and_tabs(self):
         ok, _ = Gtk.init_check([])
         if not ok:
             self.skipTest('No graphical display available')
         with tempfile.TemporaryDirectory() as tmp:
-            app = DummyApp(Path(tmp))
-            now = int(time.time())
+            root = Path(tmp)
+            guard_end = [0]
+
+            def fake_guard(op='status', minutes=None):
+                if op == 'start':
+                    guard_end[0] = int(time.time()) + minutes * 60
+                elif op == 'extend':
+                    guard_end[0] += minutes * 60
+                elif op == 'stop':
+                    guard_end[0] = 0
+                return {'end': guard_end[0], 'domains': ['youtube.com'] if guard_end[0] else []}
+
+            app = desk.App(
+                conf_dir=root / 'conf',
+                data_dir=root / 'data',
+                run_dir=root / 'run',
+                guard_fn=fake_guard,
+                enable_tray=False,
+                enable_desktop=False,
+                enable_timer=False,
+            )
+            app.desktop = FakeDesktop()
             today_base = int(dt.datetime.combine(dt.date.today(), dt.time(9, 0)).timestamp())
             app.db.executemany(
                 'INSERT INTO activity VALUES (?,?,?,?)',
@@ -122,43 +136,80 @@ class UiSmokeTests(unittest.TestCase):
             )
             app.db.commit()
 
-            win = ui.DashboardWindow(app)
-            win._set_duration(50)
+            app.dashboard()
+            win = app.window
+
+            # Ready tab interactions: duration, profile, subtasks, parking lot
+            win._set_duration(10)
             win._set_profile('closed')
             win.refresh_all()
-            self.assertEqual(win.selected_minutes, 50)
+            self.assertEqual(win.selected_minutes, 10)
             self.assertEqual(win.selected_profile, 'closed')
+
+            win.step_entry.set_text('Verify tensor dims')
+            win._add_step()
+            self.assertEqual(len(core.list_subtasks(app.db, task=win._current_task_name())), 1)
+
+            win.park_entry.set_text('Check CS747 syllabus')
+            win._add_park()
+            parked = core.list_park_items(app.db)
+            self.assertEqual(parked[0]['text'], 'Check CS747 syllabus')
+            win._use_park_as_goal(parked[0])
+            self.assertEqual(win.goal_entry.get_text(), 'Check CS747 syllabus')
+
+            # Rules & Schedule callbacks
+            win._set_profile('research')
+            app.modify_list_rule('blocked_sites', 'reddit.com', remove=False)
+            self.assertIn('reddit.com', app.cfg['blocked_sites'])
+            win.sched_time_entry.set_text('14:30')
+            win.sched_task_entry.set_text('Afternoon sprint')
+            win._add_schedule_slot()
+            self.assertEqual(len(app.cfg['schedule']), 2)
+            win._toggle_schedule_slot(1)
+            self.assertFalse(app.cfg['schedule'][1]['enabled'])
+            win._remove_schedule_slot(1)
+            self.assertEqual(len(app.cfg['schedule']), 1)
+
+            win.daily_goal_spin.set_value(180)
+            win.cooldown_spin.set_value(5)
+            win._save_behavior_settings()
+            self.assertEqual(app.cfg['daily_goal_minutes'], 180)
+            self.assertEqual(app.cfg['stop_cooldown_seconds'], 5)
+
+            # Focus lifecycle & stop cooldown circuit breaker
+            app.start(overrides={'task': 'Check CS747 syllabus', 'minutes': 10, 'profile': 'research'}, sync=True)
+            win.active_note_entry.set_text('Finished problem 1')
+            win._save_active_note()
+            self.assertEqual(app.state['carry_note'], 'Finished problem 1')
+
+            win._request_stop()
+            self.assertGreater(win._stop_cooldown_until, 0)
+            win.tick_update()
+            win._cancel_stop()
+            self.assertEqual(win._stop_cooldown_until, 0)
+            win._confirm_stop()
+            self.assertEqual(app.state, {})
+
+            # Break + reflection
+            app.start(overrides={'task': 'Write proof', 'minutes': 25, 'profile': 'research'}, sync=True)
+            app.finish_early()
+            win.break_note.set_text('Continue Lemma 2')
+            win._save_break_reflection()
+            self.assertEqual(core.recent_sessions(app.db)[0]['note'], 'Continue Lemma 2')
+
+            # Switch across all tabs and exercise Timeline paper relabel
             for idx in range(win.notebook.get_n_pages()):
                 win.notebook.set_current_page(idx)
                 win.refresh_all()
-
-            app.state = {
-                'phase': 'focus',
-                'start': now - 60,
-                'end': now + 1440,
-                'profile': 'research',
-                'domains': ['youtube.com'],
-                'task': 'Draft intro',
-                'carry_note': 'Add chart',
-            }
-            win.refresh_all()
-            win.tick_update()
-
-            app.state = {
-                'phase': 'break',
-                'start': now - 1500,
-                'end': now + 300,
-                'break_total': 300,
-                'long_break': True,
-                'task': 'Draft intro',
-                'extended': False,
-            }
-            win.refresh_all()
-            win.tick_update()
+            win._toggle_tl_grouped()
+            win._mark_latest_paper()
+            self.assertGreater(core.metrics(app.db, days=1)['paper_seconds'], 0)
 
             toast = ui.overlay('Test toast', 'Body text', [('Action', lambda: None)], duration=1)
             toast.destroy()
             win.destroy()
+            app.cmd.close()
+            app.lock.close()
             app.db.close()
 
 
