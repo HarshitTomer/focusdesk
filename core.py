@@ -1,116 +1,543 @@
 import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
 import socket
 import sqlite3
-import time
 import tempfile
+import time
 
-RUN = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/'+str(os.getuid()))) / 'focusdesk'
-CONF = Path(os.environ.get('XDG_CONFIG_HOME', Path.home()/'.config')) / 'focusdesk'
-DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home()/'.local/share')) / 'focusdesk'
-BASE = {'profile':'research', 'minutes':25, 'break_minutes':5, 'task':'Advance my current research task',
-        'blocked_apps':['discord','com.discordapp.Discord','steam'], 'allowed_apps':['com.system76.CosmicTerm','org.gnome.Evince','code','firefox','google-chrome','chromium','brave-browser'],
-        'allowed_sites':['arxiv.org','iitb.ac.in','github.com','overleaf.com'], 'excluded_sites':[],
-        'schedule':[{'days':[0,1,2,3,4],'time':'09:30','task':'Advance my current research task','profile':'research'}]}
+RUN = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid()))) / 'focusdesk'
+CONF = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'focusdesk'
+DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'focusdesk'
+SYSTEM_DOMAINS = Path('/etc/focusdesk/domains')
+
+BASE = {
+    'profile': 'research',
+    'minutes': 25,
+    'break_minutes': 5,
+    'idle_minutes': 3,
+    'task': 'Advance my current research task',
+    'blocked_apps': ['discord', 'com.discordapp.Discord', 'steam'],
+    'allowed_apps': [
+        'com.system76.CosmicTerm',
+        'org.gnome.Evince',
+        'code',
+        'firefox',
+        'google-chrome',
+        'chromium',
+        'brave-browser',
+    ],
+    'blocked_sites': [],
+    'allowed_sites': ['arxiv.org', 'iitb.ac.in', 'github.com', 'overleaf.com'],
+    'excluded_sites': [],
+    'schedule': [
+        {
+            'days': [0, 1, 2, 3, 4],
+            'time': '09:30',
+            'task': 'Advance my current research task',
+            'profile': 'research',
+            'enabled': True,
+        }
+    ],
+}
+
+APP_LABELS = {
+    'com.system76.CosmicTerm': 'COSMIC Terminal',
+    'com.system76.CosmicEdit': 'COSMIC Editor',
+    'com.system76.CosmicFiles': 'COSMIC Files',
+    'com.system76.CosmicSettings': 'COSMIC Settings',
+    'com.system76.CosmicStore': 'COSMIC Store',
+    'org.gnome.Evince': 'Evince PDF',
+    'org.gnome.Nautilus': 'Files',
+    'org.gnome.Terminal': 'GNOME Terminal',
+    'com.discordapp.Discord': 'Discord',
+    'discord': 'Discord',
+    'steam': 'Steam',
+    'code': 'VS Code',
+    'code-oss': 'VS Code',
+    'firefox': 'Firefox',
+    'org.mozilla.firefox': 'Firefox',
+    'google-chrome': 'Google Chrome',
+    'chromium': 'Chromium',
+    'chromium-browser': 'Chromium',
+    'brave-browser': 'Brave',
+    'vivaldi-stable': 'Vivaldi',
+    'microsoft-edge': 'Edge',
+    'slack': 'Slack',
+    'obsidian': 'Obsidian',
+    'alacritty': 'Alacritty',
+    'kitty': 'Kitty',
+    'org.wezfurlong.wezterm': 'WezTerm',
+    'org.kde.okular': 'Okular',
+    'libreoffice-writer': 'LibreOffice Writer',
+    'libreoffice-calc': 'LibreOffice Calc',
+    'zotero': 'Zotero',
+}
+
 
 def write(path, obj):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     try:
-        with os.fdopen(fd,'w') as f:
-            json.dump(obj,f,indent=2)
-        os.replace(tmp,path)
+        with os.fdopen(fd, 'w') as f:
+            json.dump(obj, f, indent=2)
+        os.replace(tmp, path)
     finally:
         Path(tmp).unlink(missing_ok=True)
 
+
 def read(path, default):
     try:
-        return json.loads(path.read_text())
+        return json.loads(Path(path).read_text())
     except FileNotFoundError:
         return default
 
-def config():
-    c = BASE | read(CONF/'settings.json', {})
-    if c['profile'] not in ('research','closed') or any(type(c[k]) is not int or not 1<=c[k]<=120 for k in ('minutes','break_minutes')):
+
+def config(conf_dir=None):
+    target = Path(conf_dir) if conf_dir is not None else CONF
+    c = BASE | read(target / 'settings.json', {})
+    if c['profile'] not in ('research', 'closed') or any(
+        type(c[k]) is not int or not 1 <= c[k] <= 120 for k in ('minutes', 'break_minutes')
+    ):
         raise ValueError('Check the profile and durations in settings.json')
-    for k in ('blocked_apps','allowed_apps','allowed_sites','excluded_sites'):
-        if not isinstance(c[k],list) or not all(isinstance(s,str) and s for s in c[k]):
-            raise ValueError('Expected a list of names in '+k)
-    if not isinstance(c['task'],str) or not isinstance(c['schedule'],list):
+    if type(c.get('idle_minutes', 3)) is not int or not 1 <= c.get('idle_minutes', 3) <= 30:
+        raise ValueError('Idle minutes must be between 1 and 30')
+    for k in ('blocked_apps', 'allowed_apps', 'blocked_sites', 'allowed_sites', 'excluded_sites'):
+        if not isinstance(c[k], list) or not all(isinstance(s, str) and s.strip() for s in c[k]):
+            raise ValueError('Expected a list of names in ' + k)
+    if not isinstance(c['task'], str) or not isinstance(c['schedule'], list):
         raise ValueError('Check the task and schedule fields')
+    normalized_schedule = []
     for slot in c['schedule']:
-        if not isinstance(slot,dict) or not isinstance(slot.get('task',''),str) or not isinstance(slot.get('days'),list):
+        if not isinstance(slot, dict) or not isinstance(slot.get('task', ''), str) or not isinstance(slot.get('days'), list):
             raise ValueError('Invalid schedule entry')
         dt.time.fromisoformat(slot['time'])
-        if slot.get('profile',c['profile']) not in ('research','closed') or not all(type(x) is int and 0<=x<7 for x in slot['days']):
+        if slot.get('profile', c['profile']) not in ('research', 'closed') or not all(
+            type(x) is int and 0 <= x < 7 for x in slot['days']
+        ):
             raise ValueError('Invalid schedule')
+        if not isinstance(slot.get('enabled', True), bool):
+            raise ValueError('Invalid schedule enabled flag')
+        entry = dict(slot)
+        entry.setdefault('enabled', True)
+        normalized_schedule.append(entry)
+    c['schedule'] = normalized_schedule
     return c
 
-def setup():
-    for path in (RUN,CONF,DATA):
-        path.mkdir(parents=True,exist_ok=True, mode=0o700)
-    if not (CONF/'settings.json').exists():
-        write(CONF/'settings.json', BASE)
-    db = sqlite3.connect(DATA/'history.sqlite')
-    db.executescript("""
-    CREATE TABLE IF NOT EXISTS activity (stamp INTEGER, seconds INTEGER, app TEXT, domain TEXT);
-    CREATE INDEX IF NOT EXISTS activity_time ON activity(stamp);
-    CREATE TABLE IF NOT EXISTS sessions (start INTEGER PRIMARY KEY, finish INTEGER, task TEXT, profile TEXT, outcome TEXT DEFAULT '', note TEXT DEFAULT '', fatigue INTEGER);
-    CREATE TABLE IF NOT EXISTS slots (key TEXT PRIMARY KEY);
-    """)
+
+def setup(data_dir=None, conf_dir=None, run_dir=None):
+    run_target = Path(run_dir) if run_dir is not None else RUN
+    conf_target = Path(conf_dir) if conf_dir is not None else CONF
+    data_target = Path(data_dir) if data_dir is not None else DATA
+    for path in (run_target, conf_target, data_target):
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not (conf_target / 'settings.json').exists():
+        write(conf_target / 'settings.json', BASE)
+    db = sqlite3.connect(data_target / 'history.sqlite')
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS activity (stamp INTEGER, seconds INTEGER, app TEXT, domain TEXT);
+        CREATE INDEX IF NOT EXISTS activity_time ON activity(stamp);
+        CREATE TABLE IF NOT EXISTS sessions (
+            start INTEGER PRIMARY KEY,
+            finish INTEGER,
+            task TEXT,
+            profile TEXT,
+            outcome TEXT DEFAULT '',
+            note TEXT DEFAULT '',
+            fatigue INTEGER,
+            planned_minutes INTEGER DEFAULT 0,
+            status TEXT DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS sessions_start ON sessions(start);
+        CREATE TABLE IF NOT EXISTS slots (key TEXT PRIMARY KEY);
+        """
+    )
+    cols = {row[1] for row in db.execute('PRAGMA table_info(sessions)').fetchall()}
+    if 'planned_minutes' not in cols:
+        db.execute('ALTER TABLE sessions ADD COLUMN planned_minutes INTEGER DEFAULT 0')
+    if 'status' not in cols:
+        db.execute("ALTER TABLE sessions ADD COLUMN status TEXT DEFAULT ''")
+    db.commit()
     return db
 
-def guard(op='status', minutes=None):
+
+def guard(op='status', minutes=None, socket_path='/run/focusdesk/control'):
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(2)
-        conn.connect('/run/focusdesk/control')
-        conn.sendall(json.dumps({'op':op,'minutes':minutes}).encode()+b'\n')
-        answer=json.load(conn.makefile('r'))
+        conn.connect(str(socket_path))
+        conn.sendall(json.dumps({'op': op, 'minutes': minutes}).encode() + b'\n')
+        answer = json.load(conn.makefile('r'))
     if 'error' in answer:
         raise ValueError(answer['error'])
     return answer
 
+
 def due(slot, now, offset):
+    if not slot.get('enabled', True):
+        return False
     t = dt.time.fromisoformat(slot['time'])
     when = now + dt.timedelta(minutes=offset)
-    return when.weekday() in slot['days'] and (t.hour,t.minute)==(when.hour,when.minute)
+    return when.weekday() in slot['days'] and (t.hour, t.minute) == (when.hour, when.minute)
+
+
+def slot_identifier(slot):
+    payload = json.dumps(
+        {
+            'days': sorted(slot.get('days', [])),
+            'time': slot.get('time', ''),
+            'profile': slot.get('profile', ''),
+            'task': slot.get('task', ''),
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha1(payload.encode()).hexdigest()[:10]
+
 
 def matches(name, collection):
-    return name.casefold() in {s.casefold() for s in collection}
+    return name.casefold() in {s.strip().casefold() for s in collection if s.strip()}
+
 
 def domain_match(host, names):
-    return any(host==s or host.endswith('.'+s) for s in names)
+    host = host.strip().lower()
+    if not host:
+        return False
+    for raw in names:
+        s = raw.strip().lower()
+        if s and (host == s or host.endswith('.' + s)):
+            return True
+    return False
+
+
+def system_domains(path=SYSTEM_DOMAINS):
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError:
+        return []
+    return [s.strip().lower() for s in lines if s.strip() and not s.lstrip().startswith('#')]
+
+
+def friendly_app(app_id):
+    if not app_id:
+        return 'Unknown'
+    if app_id in ('Idle', 'Paper / whiteboard'):
+        return app_id
+    lowered = app_id.lower()
+    for key, label in APP_LABELS.items():
+        if key.lower() == lowered:
+            return label
+    if '.' in app_id:
+        tail = app_id.rsplit('.', 1)[-1]
+        if tail:
+            return tail
+    return app_id
+
+
+def format_duration(seconds):
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f'{seconds}s'
+    mins, secs = divmod(seconds, 60)
+    hours, mins = divmod(mins, 60)
+    if hours:
+        return f'{hours}h {mins:02d}m'
+    if mins < 10 and secs:
+        return f'{mins}m {secs:02d}s'
+    return f'{mins}m'
+
+
+def _day_bounds(day_date=None):
+    target = day_date or dt.date.today()
+    start_dt = dt.datetime.combine(target, dt.time.min)
+    end_dt = start_dt + dt.timedelta(days=1)
+    return int(start_dt.timestamp()), int(end_dt.timestamp())
+
+
+def completed_sessions_today(db):
+    start, end = _day_bounds()
+    row = db.execute(
+        """
+        SELECT count(*), coalesce(sum(max(0, coalesce(finish, start) - start)), 0)
+        FROM sessions
+        WHERE start >= ? AND start < ?
+          AND (status = 'completed' OR (status = '' AND coalesce(finish, start) - start >= 60))
+        """,
+        (start, end),
+    ).fetchone()
+    return (row[0] or 0, row[1] or 0)
+
+
+def metrics(db, days=7, now_ts=None):
+    now = int(now_ts if now_ts is not None else time.time())
+    if days == 1:
+        since = _day_bounds(dt.datetime.fromtimestamp(now).date())[0]
+    else:
+        since = now - days * 86400
+    apps = db.execute(
+        "SELECT app, sum(seconds) FROM activity WHERE stamp >= ? AND app != 'Idle' GROUP BY app ORDER BY 2 DESC LIMIT 10",
+        (since,),
+    ).fetchall()
+    sites = db.execute(
+        "SELECT domain, sum(seconds) FROM activity WHERE stamp >= ? AND domain != '' GROUP BY domain ORDER BY 2 DESC LIMIT 10",
+        (since,),
+    ).fetchall()
+    active_seconds = (
+        db.execute(
+            "SELECT coalesce(sum(seconds), 0) FROM activity WHERE stamp >= ? AND app != 'Idle'",
+            (since,),
+        ).fetchone()[0]
+        or 0
+    )
+    idle_seconds = (
+        db.execute(
+            "SELECT coalesce(sum(seconds), 0) FROM activity WHERE stamp >= ? AND app = 'Idle'",
+            (since,),
+        ).fetchone()[0]
+        or 0
+    )
+    paper_seconds = (
+        db.execute(
+            "SELECT coalesce(sum(seconds), 0) FROM activity WHERE stamp >= ? AND app = 'Paper / whiteboard'",
+            (since,),
+        ).fetchone()[0]
+        or 0
+    )
+    sess_rows = db.execute(
+        'SELECT start, finish, status FROM sessions WHERE start >= ? ORDER BY start DESC',
+        (since,),
+    ).fetchall()
+    focus_seconds = 0
+    completed = 0
+    stopped = 0
+    for start, finish, status in sess_rows:
+        end_ts = min(finish or now, now)
+        if end_ts > start:
+            focus_seconds += end_ts - start
+        if status == 'stopped':
+            stopped += 1
+        elif status == 'completed' or (not status and (finish or 0) - start >= 60):
+            completed += 1
+    drained = (
+        db.execute('SELECT count(*) FROM sessions WHERE start >= ? AND fatigue = 3', (since,)).fetchone()[0] or 0
+    )
+    wins = db.execute(
+        "SELECT strftime('%H', start, 'unixepoch', 'localtime'), count(*) FROM sessions WHERE start >= ? AND outcome = 'Reached target' GROUP BY 1 HAVING count(*) >= 2 ORDER BY 2 DESC LIMIT 1",
+        (since,),
+    ).fetchone()
+    return {
+        'days': days,
+        'since': since,
+        'focus_seconds': focus_seconds,
+        'completed_sessions': completed,
+        'stopped_sessions': stopped,
+        'total_sessions': len(sess_rows),
+        'active_seconds': active_seconds,
+        'idle_seconds': idle_seconds,
+        'paper_seconds': paper_seconds,
+        'apps': apps,
+        'sites': sites,
+        'drained_count': drained,
+        'best_hour': wins,
+    }
+
+
+def recent_sessions(db, limit=15):
+    rows = db.execute(
+        'SELECT start, finish, task, profile, outcome, note, fatigue, planned_minutes, status FROM sessions ORDER BY start DESC LIMIT ?',
+        (limit,),
+    ).fetchall()
+    items = []
+    for start, finish, task, profile, outcome, note, fatigue, planned_minutes, status in rows:
+        dur = max(0, (finish or start) - start)
+        inferred_status = status or ('completed' if dur >= 60 else 'stopped')
+        items.append(
+            {
+                'start': start,
+                'finish': finish or start,
+                'duration_sec': dur,
+                'task': task or '',
+                'profile': profile or 'research',
+                'outcome': outcome or '',
+                'note': note or '',
+                'fatigue': fatigue or 0,
+                'planned_minutes': planned_minutes or 0,
+                'status': inferred_status,
+            }
+        )
+    return items
+
+
+def latest_note_for_task(db, task, before_ts=None):
+    if not task:
+        return ''
+    if before_ts is None:
+        row = db.execute(
+            "SELECT note FROM sessions WHERE task = ? AND note != '' ORDER BY start DESC LIMIT 1",
+            (task,),
+        ).fetchone()
+    else:
+        row = db.execute(
+            "SELECT note FROM sessions WHERE start < ? AND task = ? AND note != '' ORDER BY start DESC LIMIT 1",
+            (before_ts, task),
+        ).fetchone()
+    return row[0] if row else ''
+
+
+def task_suggestions(db, limit=8):
+    rows = db.execute(
+        "SELECT task, max(start) as latest FROM sessions WHERE task != '' GROUP BY task ORDER BY latest DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def timeline_blocks(db, day_date=None, grouped=True, min_blip_seconds=15):
+    start, end = _day_bounds(day_date)
+    rows = db.execute(
+        'SELECT stamp, seconds, app, domain FROM activity WHERE stamp >= ? AND stamp < ? ORDER BY stamp',
+        (start, end),
+    ).fetchall()
+    spans = []
+    for stamp, sec, app, site in rows:
+        if spans and spans[-1]['app'] == app and spans[-1]['domain'] == site and abs(spans[-1]['end'] - stamp) <= 2:
+            spans[-1]['end'] = stamp + sec
+            spans[-1]['seconds'] += sec
+        else:
+            spans.append({'start': stamp, 'end': stamp + sec, 'seconds': sec, 'app': app, 'domain': site})
+    if not grouped or len(spans) < 3:
+        return list(reversed(spans))
+    # Collapse brief solitary switches (< min_blip_seconds) sandwiched by identical app+domain.
+    smoothed = []
+    i = 0
+    while i < len(spans):
+        cur = dict(spans[i])
+        if (
+            smoothed
+            and i + 1 < len(spans)
+            and cur['seconds'] < min_blip_seconds
+            and cur['app'] != 'Idle'
+            and smoothed[-1]['app'] == spans[i + 1]['app']
+            and smoothed[-1]['domain'] == spans[i + 1]['domain']
+            and abs(cur['start'] - smoothed[-1]['end']) <= 2
+            and abs(spans[i + 1]['start'] - cur['end']) <= 2
+        ):
+            nxt = spans[i + 1]
+            smoothed[-1]['end'] = nxt['end']
+            smoothed[-1]['seconds'] += cur['seconds'] + nxt['seconds']
+            i += 2
+            continue
+        if (
+            smoothed
+            and smoothed[-1]['app'] == cur['app']
+            and smoothed[-1]['domain'] == cur['domain']
+            and abs(cur['start'] - smoothed[-1]['end']) <= 2
+        ):
+            smoothed[-1]['end'] = cur['end']
+            smoothed[-1]['seconds'] += cur['seconds']
+        else:
+            smoothed.append(cur)
+        i += 1
+    return list(reversed(smoothed))
+
+
+def latest_idle_stretch(db, day_date=None):
+    start, end = _day_bounds(day_date)
+    rows = db.execute(
+        'SELECT rowid, stamp, seconds, app FROM activity WHERE stamp >= ? AND stamp < ? ORDER BY stamp DESC',
+        (start, end),
+    ).fetchall()
+    selected = []
+    next_start = None
+    stretch_end = None
+    total_sec = 0
+    for rowid, stamp, seconds, app in rows:
+        if not selected and app != 'Idle':
+            continue
+        if app != 'Idle' or (next_start is not None and next_start - stamp - seconds > 2):
+            break
+        if stretch_end is None:
+            stretch_end = stamp + seconds
+        selected.append(rowid)
+        next_start = stamp
+        total_sec += seconds
+    if not selected:
+        return None
+    return {
+        'rowids': selected,
+        'start': next_start,
+        'end': stretch_end,
+        'seconds': total_sec,
+    }
+
+
+def relabel_idle_stretch(db, rowids, label='Paper / whiteboard'):
+    if not rowids:
+        return 0
+    db.executemany('UPDATE activity SET app = ? WHERE rowid = ?', [(label, rid) for rid in rowids])
+    db.commit()
+    return len(rowids)
+
+
+def export_history(db, dest_path):
+    sessions = recent_sessions(db, limit=10000)
+    activity_rows = db.execute(
+        'SELECT stamp, seconds, app, domain FROM activity ORDER BY stamp DESC LIMIT 50000'
+    ).fetchall()
+    payload = {
+        'exported_at': dt.datetime.now().isoformat(timespec='seconds'),
+        'sessions': sessions,
+        'activity': [
+            {'stamp': s, 'seconds': sec, 'app': a, 'domain': d} for s, sec, a, d in activity_rows
+        ],
+    }
+    write(dest_path, payload)
+    return dest_path
+
 
 def report(db, days=7):
-    since=int(time.time())-days*86400
-    apps=db.execute('SELECT app,sum(seconds) FROM activity WHERE stamp>=? GROUP BY app ORDER BY 2 DESC LIMIT 8',(since,)).fetchall()
-    sites=db.execute("SELECT domain,sum(seconds) FROM activity WHERE stamp>=? AND domain!='' GROUP BY domain ORDER BY 2 DESC LIMIT 8",(since,)).fetchall()
-    results=db.execute('SELECT task,outcome,note FROM sessions WHERE start>=? ORDER BY start DESC LIMIT 8',(since,)).fetchall()
-    def rows(rows):
-        return '\n'.join(f'{a}   {s//60}m {s%60:02d}s' for a,s in rows) or 'No samples yet'
-    text='Foreground activity\n'+rows(apps)+'\n\nSites within browser time\n'+rows(sites)+'\n\nRecent sessions\n'
-    text+='\n'.join(' · '.join(x for x in r if x) for r in results) or 'No sessions yet'
-    energy=db.execute("SELECT count(*) FROM sessions WHERE start>=? AND fatigue=3",(since,)).fetchone()[0]
-    if energy:
-        text+=f'\nSessions marked drained: {energy}. Consider a longer break if this keeps recurring.'
-    if days>=7 and sites:
-        text+=f'\n\nReview\nDoes time on {sites[0][0]} support your current goal?'
-    wins=db.execute("SELECT strftime('%H',start,'unixepoch','localtime'),count(*) FROM sessions WHERE start>=? AND outcome='Reached target' GROUP BY 1 HAVING count(*)>=3 ORDER BY 2 DESC LIMIT 1",(since,)).fetchone()
-    if wins:
-        text+=f'\nYou marked {wins[1]} targets reached in sessions starting around {wins[0]}:00. Try protecting that hour again.'
+    data = metrics(db, days=days)
+    def fmt_rows(rows, is_app=False):
+        if not rows:
+            return 'No samples yet'
+        return '\n'.join(f'{friendly_app(a) if is_app else a}   {format_duration(s)}' for a, s in rows[:8])
+
+    sess = recent_sessions(db, limit=8)
+    sess_lines = []
+    for s in sess:
+        if s['start'] < data['since']:
+            continue
+        when = dt.datetime.fromtimestamp(s['start']).strftime('%b %d %H:%M')
+        parts = [when, format_duration(s['duration_sec']), s['task'] or 'Untitled']
+        if s['outcome']:
+            parts.append(s['outcome'])
+        if s['note']:
+            parts.append(s['note'])
+        sess_lines.append(' · '.join(parts))
+
+    text = 'Foreground activity\n' + fmt_rows(data['apps'], is_app=True)
+    text += '\n\nSites within browser time\n' + fmt_rows(data['sites'])
+    text += '\n\nRecent sessions\n' + ('\n'.join(sess_lines) or 'No sessions yet')
+    if data['drained_count']:
+        text += f"\nSessions marked drained: {data['drained_count']}. Consider a longer break if this keeps recurring."
+    if days >= 7 and data['sites']:
+        text += f"\n\nReview\nDoes time on {data['sites'][0][0]} support your current goal?"
+    if data['best_hour']:
+        hour, count = data['best_hour']
+        text += f'\nYou marked {count} targets reached in sessions starting around {hour}:00. Try protecting that hour again.'
     return text
 
+
 def timeline(db):
-    start=int(dt.datetime.now().replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
-    rows=db.execute('SELECT stamp,seconds,app,domain FROM activity WHERE stamp>=? ORDER BY stamp',(start,))
-    spans=[]
-    for stamp,sec,app,site in rows:
-        label=app+(' · '+site if site else '')
-        if spans and spans[-1][2]==label and abs(spans[-1][1]-stamp)<=2:
-            spans[-1][1]=stamp+sec
-        else:
-            spans.append([stamp,stamp+sec,label])
+    blocks = timeline_blocks(db, grouped=False)
+    if not blocks:
+        return 'Your timeline will appear as you use the laptop.'
     def clock(ts):
         return dt.datetime.fromtimestamp(ts).strftime('%H:%M')
-    return '\n'.join(f'{clock(a)}–{clock(b)}   {label}' for a,b,label in reversed(spans)) or 'Your timeline will appear as you use the laptop.'
+    lines = []
+    for b in blocks:
+        label = friendly_app(b['app']) + (' · ' + b['domain'] if b['domain'] else '')
+        lines.append(f"{clock(b['start'])}–{clock(b['end'])}   {label}")
+    return '\n'.join(lines)

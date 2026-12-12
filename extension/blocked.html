@@ -1,1 +1,165 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><title>Focus session</title><style>body{background:#152623;color:#e7f2e6;font:20px system-ui;max-width:32em;margin:20vh auto;padding:2rem}h1{font-size:2em}</style><h1>Back to your task.</h1><p>This site is blocked during your focus session. Your remaining time is in the COSMIC panel.</p></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Focusdesk — Stay on Task</title>
+  <style>
+    :root {
+      --bg: #111d1a;
+      --card: #182824;
+      --border: #2a463e;
+      --accent: #2eb886;
+      --text: #ebf4ea;
+      --muted: #9cb5ab;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: radial-gradient(circle at top right, #1d352e, var(--bg) 60%);
+      color: var(--text);
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 560px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 32px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+    }
+    .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(46, 184, 134, 0.16);
+      border: 1px solid rgba(46, 184, 134, 0.4);
+      color: #7ee4be;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+    .timer {
+      font-family: ui-monospace, monospace;
+      font-size: 28px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 26px;
+      line-height: 1.25;
+    }
+    .goal {
+      margin: 0 0 16px;
+      padding: 14px 16px;
+      border-radius: 10px;
+      background: rgba(17, 29, 26, 0.7);
+      border-left: 3px solid var(--accent);
+      font-size: 16px;
+      line-height: 1.45;
+    }
+    .goal-label {
+      display: block;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .desc {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .allowed {
+      display: none;
+      margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+    .allowed-title {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .chip {
+      display: inline-block;
+      padding: 6px 12px;
+      border-radius: 8px;
+      background: #20352f;
+      border: 1px solid var(--border);
+      color: var(--text);
+      text-decoration: none;
+      font-size: 13px;
+    }
+    .chip:hover {
+      border-color: var(--accent);
+      background: #254038;
+    }
+    .actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 18px;
+    }
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: #20352f;
+      color: var(--text);
+      padding: 9px 16px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #0b1914;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="top">
+      <span id="badge" class="badge">Focus session</span>
+      <span id="timer" class="timer">--:--</span>
+    </div>
+    <h1 id="heading">Back to your task.</h1>
+    <div id="goal-box" class="goal hidden">
+      <span class="goal-label">Current focus goal</span>
+      <span id="goal-text"></span>
+    </div>
+    <p id="desc" class="desc">This site is paused during your focus block so you can protect deep work.</p>
+    <div id="allowed-box" class="allowed">
+      <div class="allowed-title">Allowed sites in Closed work</div>
+      <div id="allowed-chips" class="chips"></div>
+    </div>
+    <div class="actions">
+      <button id="back-btn" type="button" class="hidden primary">Go back</button>
+    </div>
+  </main>
+  <script src="blocked.js"></script>
+</body>
+</html>

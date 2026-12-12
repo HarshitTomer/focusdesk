@@ -1,0 +1,138 @@
+import datetime as dt
+import json
+import sqlite3
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import core
+
+
+class CoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.conf = self.root / 'conf'
+        self.data = self.root / 'data'
+        self.run = self.root / 'run'
+        self.db = core.setup(data_dir=self.data, conf_dir=self.conf, run_dir=self.run)
+
+    def tearDown(self):
+        self.db.close()
+        self.tmp.cleanup()
+
+    def test_config_defaults_and_validation(self):
+        cfg = core.config(self.conf)
+        self.assertEqual(cfg['profile'], 'research')
+        self.assertEqual(cfg['idle_minutes'], 3)
+        self.assertEqual(cfg['blocked_sites'], [])
+        self.assertTrue(cfg['schedule'][0]['enabled'])
+
+        bad = dict(cfg, idle_minutes=0)
+        core.write(self.conf / 'settings.json', bad)
+        with self.assertRaises(ValueError):
+            core.config(self.conf)
+
+        bad_sites = dict(cfg, blocked_sites=[''])
+        core.write(self.conf / 'settings.json', bad_sites)
+        with self.assertRaises(ValueError):
+            core.config(self.conf)
+
+    def test_legacy_sqlite_migration(self):
+        legacy_dir = self.root / 'legacy_data'
+        legacy_dir.mkdir()
+        legacy_db = sqlite3.connect(legacy_dir / 'history.sqlite')
+        legacy_db.executescript(
+            """
+            CREATE TABLE activity (stamp INTEGER, seconds INTEGER, app TEXT, domain TEXT);
+            CREATE TABLE sessions (start INTEGER PRIMARY KEY, finish INTEGER, task TEXT, profile TEXT, outcome TEXT DEFAULT '', note TEXT DEFAULT '', fatigue INTEGER);
+            CREATE TABLE slots (key TEXT PRIMARY KEY);
+            INSERT INTO sessions(start, finish, task, profile, outcome, note, fatigue) VALUES (1000, 2500, 'Old task', 'research', 'Made progress', 'Check log', 1);
+            """
+        )
+        legacy_db.close()
+
+        migrated = core.setup(data_dir=legacy_dir, conf_dir=self.conf, run_dir=self.run)
+        cols = {r[1] for r in migrated.execute('PRAGMA table_info(sessions)').fetchall()}
+        self.assertIn('planned_minutes', cols)
+        self.assertIn('status', cols)
+        rows = core.recent_sessions(migrated)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['task'], 'Old task')
+        self.assertEqual(rows[0]['status'], 'completed')
+        migrated.close()
+
+    def test_matching_and_formatting(self):
+        self.assertTrue(core.matches('Code', ['code', 'firefox']))
+        self.assertFalse(core.matches('steam', ['code']))
+        self.assertTrue(core.domain_match('Sub.YouTube.com', ['youtube.com']))
+        self.assertFalse(core.domain_match('notyoutube.com', ['youtube.com']))
+        self.assertEqual(core.friendly_app('com.system76.CosmicTerm'), 'COSMIC Terminal')
+        self.assertEqual(core.friendly_app('org.kde.kate'), 'kate')
+        self.assertEqual(core.format_duration(45), '45s')
+        self.assertEqual(core.format_duration(3900), '1h 05m')
+
+    def test_due_and_stable_slot_identifier(self):
+        slot = {'days': [0, 2], 'time': '09:30', 'profile': 'research', 'task': 'Write', 'enabled': True}
+        mon_928 = dt.datetime(2026, 12, 7, 9, 28)  # Monday
+        self.assertTrue(core.due(slot, mon_928, 2))
+        self.assertFalse(core.due(slot, mon_928, 0))
+        disabled = dict(slot, enabled=False)
+        self.assertFalse(core.due(disabled, mon_928, 2))
+        self.assertEqual(core.slot_identifier(slot), core.slot_identifier(dict(slot, days=[2, 0])))
+
+    def test_metrics_timeline_and_idle_relabel(self):
+        today = dt.date.today()
+        base = int(dt.datetime.combine(today, dt.time(10, 0)).timestamp())
+        # Activity: 60s code -> 5s blip firefox -> 60s code -> 300s Idle
+        rows = [
+            (base, 60, 'code', ''),
+            (base + 60, 5, 'firefox', 'github.com'),
+            (base + 65, 60, 'code', ''),
+            (base + 125, 180, 'Idle', ''),
+            (base + 305, 120, 'Idle', ''),
+        ]
+        self.db.executemany('INSERT INTO activity VALUES (?,?,?,?)', rows)
+        self.db.execute(
+            "INSERT INTO sessions(start, finish, task, profile, outcome, note, fatigue, planned_minutes, status) VALUES (?,?,?,?,?,?,?,?,?)",
+            (base, base + 1500, 'Build widget', 'research', 'Reached target', 'Wire tests', 1, 25, 'completed'),
+        )
+        self.db.execute(
+            "INSERT INTO sessions(start, finish, task, profile, status) VALUES (?,?,?,?,?)",
+            (base + 2000, base + 2030, 'Aborted', 'research', 'stopped'),
+        )
+        self.db.commit()
+
+        m = core.metrics(self.db, days=1, now_ts=base + 3000)
+        self.assertEqual(m['completed_sessions'], 1)
+        self.assertEqual(m['stopped_sessions'], 1)
+        self.assertEqual(m['focus_seconds'], 1530)
+        self.assertEqual(m['idle_seconds'], 300)
+        self.assertEqual(m['apps'][0], ('code', 120))
+        self.assertEqual(core.latest_note_for_task(self.db, 'Build widget'), 'Wire tests')
+        self.assertIn('Build widget', core.task_suggestions(self.db))
+
+        raw = core.timeline_blocks(self.db, day_date=today, grouped=False)
+        grouped = core.timeline_blocks(self.db, day_date=today, grouped=True)
+        self.assertEqual(len(raw), 4)
+        self.assertEqual(len(grouped), 2)
+        self.assertEqual(grouped[1]['seconds'], 125)
+
+        stretch = core.latest_idle_stretch(self.db, day_date=today)
+        self.assertIsNotNone(stretch)
+        self.assertEqual(stretch['seconds'], 300)
+        core.relabel_idle_stretch(self.db, stretch['rowids'])
+        m2 = core.metrics(self.db, days=1, now_ts=base + 3000)
+        self.assertEqual(m2['paper_seconds'], 300)
+        self.assertEqual(m2['idle_seconds'], 0)
+
+        out = self.root / 'export.json'
+        core.export_history(self.db, out)
+        exported = json.loads(out.read_text())
+        self.assertEqual(len(exported['sessions']), 2)
+        self.assertIn('Foreground activity', core.report(self.db, days=1))
+
+
+if __name__ == '__main__':
+    unittest.main()
