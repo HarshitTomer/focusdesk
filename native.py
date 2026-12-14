@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Browser native messaging host. Receives foreground hostnames and park/redirect events only."""
+"""Browser native messaging host. Receives foreground hostnames, thought capture, redirects and action requests."""
 import json
 import os
 from pathlib import Path
@@ -18,6 +18,7 @@ def build_policy(state, now=None):
     active = state.get('end', 0) > now and state.get('profile') in ('research', 'closed')
     return {
         'profile': state['profile'] if active else 'off',
+        'session': state.get('session', '') if active else '',
         'domains': state.get('domains', []) if active else [],
         'blocked_sites': state.get('blocked_sites', []) if active else [],
         'allowed_sites': state.get('allowed_sites', []),
@@ -49,8 +50,12 @@ def write_inbox(run_dir, kind, text=''):
 def handle_message(msg, state, entry_path, run_dir=RUN):
     if msg.get('blocked_hit'):
         write_inbox(run_dir, 'redirect')
+    if msg.get('smaller') and msg['smaller'] == state.get('session'):
+        write_inbox(run_dir, 'smaller', msg['smaller'])
     if 'park' in msg:
-        write_inbox(run_dir, 'park', msg.get('park', ''))
+        saved = write_inbox(run_dir, 'park', msg.get('park', ''))
+        if saved and msg.get('request'):
+            return str(msg['request'])[:80]
     if 'host' in msg:
         host = sanitize_host(msg.get('host', ''), state.get('excluded_sites', []), state.get('paused', False))
         write(entry_path, {'host': host, 'at': time.time(), 'family': str(msg.get('family', ''))[:16]})
@@ -60,12 +65,17 @@ def main():
     os.umask(0o077)
     RUN.mkdir(parents=True, exist_ok=True)
     entry = RUN / ('browser-' + str(os.getpid()))
+    receipt = None
     try:
         while True:
             state = read(RUN / 'web.json', {})
-            packet = json.dumps(build_policy(state)).encode()
+            packet = json.dumps({'receipt': receipt} if receipt else build_policy(state)).encode()
+            ack = bool(receipt)
+            receipt = None
             sys.stdout.buffer.write(struct.pack('=I', len(packet)) + packet)
             sys.stdout.buffer.flush()
+            if ack:
+                continue
             if not select.select([sys.stdin], [], [], 2)[0]:
                 continue
             head = os.read(0, 4)
@@ -81,7 +91,7 @@ def main():
                     return
                 data += chunk
             msg = json.loads(data)
-            handle_message(msg, state, entry, run_dir=RUN)
+            receipt = handle_message(msg, state, entry, run_dir=RUN)
             # Send policy on a steady cadence even during tab changes.
             time.sleep(0.15)
     finally:

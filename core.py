@@ -8,6 +8,8 @@ import sqlite3
 import tempfile
 import time
 
+import worklog
+
 RUN = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid()))) / 'focusdesk'
 CONF = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'focusdesk'
 DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'focusdesk'
@@ -20,9 +22,9 @@ BASE = {
     'idle_minutes': 3,
     'daily_goal_minutes': 120,
     'stop_cooldown_seconds': 8,
-    'halfway_nudge': True,
-    'winddown_nudge': True,
-    'drift_alerts': True,
+    'halfway_nudge': False,
+    'winddown_nudge': False,
+    'drift_alerts': False,
     'task': 'Advance my current research task',
     'blocked_apps': ['discord', 'com.discordapp.Discord', 'steam'],
     'allowed_apps': [
@@ -133,6 +135,10 @@ def config(conf_dir=None):
             raise ValueError('Invalid schedule')
         if not isinstance(slot.get('enabled', True), bool):
             raise ValueError('Invalid schedule enabled flag')
+        if not isinstance(slot.get('automatic', True), bool) or not all(
+            isinstance(slot.get(field, ''), str) for field in ('action', 'resource')
+        ):
+            raise ValueError('Invalid schedule behavior or first action')
         entry = dict(slot)
         entry.setdefault('enabled', True)
         normalized_schedule.append(entry)
@@ -193,6 +199,7 @@ def setup(data_dir=None, conf_dir=None, run_dir=None):
         db.execute('ALTER TABLE sessions ADD COLUMN planned_minutes INTEGER DEFAULT 0')
     if 'status' not in cols:
         db.execute("ALTER TABLE sessions ADD COLUMN status TEXT DEFAULT ''")
+    worklog.migrate(db)
     db.commit()
     return db
 
@@ -356,7 +363,7 @@ def metrics(db, days=7, now_ts=None):
         db.execute('SELECT count(*) FROM sessions WHERE start >= ? AND fatigue = 3', (since,)).fetchone()[0] or 0
     )
     wins = db.execute(
-        "SELECT strftime('%H', start, 'unixepoch', 'localtime'), count(*) FROM sessions WHERE start >= ? AND outcome = 'Reached target' GROUP BY 1 HAVING count(*) >= 2 ORDER BY 2 DESC LIMIT 1",
+        "SELECT strftime('%H', start, 'unixepoch', 'localtime'), count(*) FROM sessions WHERE start >= ? AND outcome IN ('Reached target','Done') GROUP BY 1 HAVING count(*) >= 2 ORDER BY 2 DESC LIMIT 1",
         (since,),
     ).fetchone()
     ev = event_counts(db, since)
@@ -424,18 +431,18 @@ def delete_park_item(db, item_id):
     db.commit()
 
 
-def add_subtask(db, task, title, now_ts=None):
+def add_subtask(db, task, title, now_ts=None, work_id=None):
     cleaned = ' '.join((title or '').split())[:160]
     if not cleaned:
         return None
     ts = int(now_ts if now_ts is not None else time.time())
-    cur = db.execute('INSERT INTO subtasks(created, task, title, done) VALUES(?,?,?,0)', (ts, task or '', cleaned))
+    cur = db.execute('INSERT INTO subtasks(created, task, title, done, work_id) VALUES(?,?,?,0,?)', (ts, task or '', cleaned, work_id))
     db.commit()
     return cur.lastrowid
 
 
-def list_subtasks(db, task='', only_open=False):
-    clauses, params = [], []
+def list_subtasks(db, task='', only_open=False, work_id=None):
+    clauses, params = ['work_id IS ?'], [work_id]
     if task:
         clauses.append('task = ?')
         params.append(task)
@@ -456,11 +463,11 @@ def delete_subtask(db, subtask_id):
     db.commit()
 
 
-def clear_done_subtasks(db, task=''):
+def clear_done_subtasks(db, task='', work_id=None):
     if task:
-        db.execute('DELETE FROM subtasks WHERE task = ? AND done = 1', (task,))
+        db.execute('DELETE FROM subtasks WHERE task = ? AND done = 1 AND work_id IS ?', (task, work_id))
     else:
-        db.execute('DELETE FROM subtasks WHERE done = 1')
+        db.execute('DELETE FROM subtasks WHERE done = 1 AND work_id IS ?', (work_id,))
     db.commit()
 
 
@@ -487,11 +494,11 @@ def seven_day_rhythm(db, today=None):
 
 def recent_sessions(db, limit=15):
     rows = db.execute(
-        'SELECT start, finish, task, profile, outcome, note, fatigue, planned_minutes, status FROM sessions ORDER BY start DESC LIMIT ?',
+        'SELECT start, finish, task, profile, outcome, note, fatigue, planned_minutes, status, work_id, result FROM sessions ORDER BY start DESC LIMIT ?',
         (limit,),
     ).fetchall()
     items = []
-    for start, finish, task, profile, outcome, note, fatigue, planned_minutes, status in rows:
+    for start, finish, task, profile, outcome, note, fatigue, planned_minutes, status, work_id, result in rows:
         dur = max(0, (finish or start) - start)
         inferred_status = status or ('completed' if dur >= 60 else 'stopped')
         items.append(
@@ -506,6 +513,8 @@ def recent_sessions(db, limit=15):
                 'fatigue': fatigue or 0,
                 'planned_minutes': planned_minutes or 0,
                 'status': inferred_status,
+                'work_id': work_id,
+                'result': result or '',
             }
         )
     return items
@@ -630,6 +639,11 @@ def export_history(db, dest_path):
     payload = {
         'exported_at': dt.datetime.now().isoformat(timespec='seconds'),
         'sessions': sessions,
+        'work_items': worklog.list_work(db),
+        'appointments': worklog.rows(db, 'SELECT * FROM appointments ORDER BY planned'),
+        'events': worklog.rows(db, 'SELECT * FROM events ORDER BY stamp'),
+        'steps': worklog.rows(db, 'SELECT * FROM subtasks ORDER BY id'),
+        'saved_thoughts': worklog.rows(db, 'SELECT * FROM parking_lot ORDER BY id'),
         'activity': [
             {'stamp': s, 'seconds': sec, 'app': a, 'domain': d} for s, sec, a, d in activity_rows
         ],

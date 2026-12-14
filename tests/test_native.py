@@ -34,6 +34,18 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(expired['next_step'], '')
         self.assertEqual(expired['allowed_sites'], ['arxiv.org'])
 
+    def test_session_action_and_capture_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = {'session': 'current', 'end': time.time() + 10, 'profile': 'closed'}
+            self.assertEqual(native.build_policy(state)['session'], 'current')
+            self.assertFalse(native.build_policy(state, time.time() + 20)['session'])
+            for session in ('old', 'current'):
+                native.handle_message({'smaller': session}, state, None, tmp)
+            receipt = native.handle_message({'park': 'Later', 'request': 'abc'}, state, None, tmp)
+            self.assertEqual(receipt, 'abc')
+            entries = [json.loads(path.read_text()) for path in Path(tmp).glob('inbox-*')]
+            self.assertCountEqual([e['text'] for e in entries], ['current', 'Later'])
+
     def test_sanitize_host(self):
         self.assertEqual(native.sanitize_host('GitHub.COM', ['reddit.com'], False), 'github.com')
         self.assertEqual(native.sanitize_host('old.reddit.com', ['reddit.com'], False), '')

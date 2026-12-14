@@ -13,9 +13,10 @@ import gi
 
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
-from gi.repository import Gtk
+from gi.repository import Gtk, GLib
 
 import core
+import worklog
 import desk
 import ui
 
@@ -132,7 +133,7 @@ class UiSmokeTests(unittest.TestCase):
             )
             app.db.execute(
                 "INSERT INTO sessions(start, finish, task, profile, outcome, note, fatigue, planned_minutes, status) VALUES (?,?,?,?,?,?,?,?,?)",
-                (today_base, today_base + 1500, 'Draft intro', 'research', 'Made progress', 'Add chart', 2, 25, 'completed'),
+                (today_base - 86400, today_base - 84900, 'Draft intro', 'research', 'Made progress', 'Add chart', 2, 25, 'completed'),
             )
             app.db.commit()
 
@@ -178,6 +179,12 @@ class UiSmokeTests(unittest.TestCase):
 
             # Focus lifecycle & stop cooldown circuit breaker
             app.start(overrides={'task': 'Check CS747 syllabus', 'minutes': 10, 'profile': 'research'}, sync=True)
+            self.assertFalse(win.today_card.get_visible())
+            self.assertFalse(win.park_expand.get_visible())
+            win.started_btn.clicked()
+            self.assertFalse(win.started_btn.get_visible())
+            win.make_smaller()
+            self.assertTrue(win.active_note_entry.get_text())
             win.active_note_entry.set_text('Finished problem 1')
             win._save_active_note()
             self.assertEqual(app.state['carry_note'], 'Finished problem 1')
@@ -193,9 +200,51 @@ class UiSmokeTests(unittest.TestCase):
             # Break + reflection
             app.start(overrides={'task': 'Write proof', 'minutes': 25, 'profile': 'research'}, sync=True)
             app.finish_early()
+            self.assertFalse(win.today_card.get_visible())
+            self.assertFalse(win.active_box.get_visible())
             win.break_note.set_text('Continue Lemma 2')
             win._save_break_reflection()
             self.assertEqual(core.recent_sessions(app.db)[0]['note'], 'Continue Lemma 2')
+
+            self.assertEqual(core.recent_sessions(app.db)[0]['outcome'], '')
+            win.break_result.set_text('Solved base case')
+            win.outcome_buttons['Progress'].clicked()
+            item = worklog.get(app.db, app.state['work_id'])
+            self.assertEqual(item['outcome'], 'Progress')
+            self.assertEqual(item['result'], 'Solved base case')
+            self.assertEqual(item['action'], 'Continue Lemma 2')
+            win.outcome_buttons['Done'].clicked()
+            self.assertFalse(win.continue_btn.get_visible())
+            app.skip_break()
+            self.assertIsNone(win.selected_work)
+            self.assertTrue(win.ready_box.get_visible())
+
+            # Save a one-off plan using the actual dialog.
+            win.goal_entry.set_text('Prepare report')
+            win.first_entry.set_text('Open results')
+            def save_plan():
+                for dialog in Gtk.Window.list_toplevels():
+                    if dialog.get_title() == 'Set up next start':
+                        entries = [w for w in dialog.get_content_area().get_children() if isinstance(w, Gtk.Entry)]
+                        entries[-1].set_text('11:15')
+                        dialog.response(Gtk.ResponseType.OK)
+                        return False
+                return False
+            GLib.idle_add(save_plan)
+            win._plan_ready()
+            planned = worklog.get(app.db, win.selected_work)
+            self.assertEqual(planned['action'], 'Open results')
+            self.assertFalse(worklog.pending_for(app.db, planned['id'])['automatic'])
+            win._set_profile('research')
+            win._on_start_clicked(10)
+            while app.starting:
+                Gtk.main_iteration_do(False)
+            self.assertEqual(app.state['work_id'], planned['id'])
+            self.assertIsNone(worklog.pending_for(app.db, planned['id']))
+            self.assertTrue(win.emergency_btn.get_visible())
+            win.emergency_btn.clicked()
+            self.assertEqual(guard_end[0], 0)
+            self.assertFalse(app.state)
 
             # Switch across all tabs and exercise Timeline paper relabel
             for idx in range(win.notebook.get_n_pages()):

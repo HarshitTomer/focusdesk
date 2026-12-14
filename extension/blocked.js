@@ -1,145 +1,61 @@
 const api = globalThis.browser || chrome;
-let currentPolicy = {};
-const openedAt = Date.now();
-
-const badgeEl = document.getElementById('badge');
-const shieldBadgeEl = document.getElementById('shield-badge');
-const timerEl = document.getElementById('timer');
-const headingEl = document.getElementById('heading');
-const goalBoxEl = document.getElementById('goal-box');
-const goalTextEl = document.getElementById('goal-text');
-const stepBoxEl = document.getElementById('step-box');
-const stepTextEl = document.getElementById('step-text');
-const breathWrapEl = document.getElementById('breath-wrap');
-const breathTextEl = document.getElementById('breath-text');
-const breathFillEl = document.getElementById('breath-fill');
-const parkBoxEl = document.getElementById('park-box');
-const parkFormEl = document.getElementById('park-form');
-const parkInputEl = document.getElementById('park-input');
-const parkStatusEl = document.getElementById('park-status');
-const allowedBoxEl = document.getElementById('allowed-box');
-const allowedChipsEl = document.getElementById('allowed-chips');
-const backBtn = document.getElementById('back-btn');
-
-backBtn.addEventListener('click', () => {
-  history.back();
-});
-
-function sendMessage(payload, cb) {
-  try {
-    if (globalThis.browser && typeof globalThis.browser.runtime.sendMessage === 'function') {
-      globalThis.browser.runtime.sendMessage(payload).then(res => cb && cb(res)).catch(() => cb && cb(null));
-    } else {
-      api.runtime.sendMessage(payload, response => {
-        void api.runtime.lastError;
-        if (cb) cb(response || null);
-      });
-    }
-  } catch {
-    if (cb) cb(null);
+const byId = id => document.getElementById(id);
+let state = {};
+function send(type, data, callback) {
+  const payload = {type, session: state.session, ...data};
+  if (globalThis.browser) {
+    browser.runtime.sendMessage(payload).then(callback, () => callback(null));
+  } else {
+    chrome.runtime.sendMessage(payload, response => {
+      void chrome.runtime.lastError;
+      callback(response);
+    });
   }
 }
-
-parkFormEl.addEventListener('submit', e => {
-  e.preventDefault();
-  const text = parkInputEl.value.trim();
-  if (!text) return;
-  sendMessage({type: 'parkThought', text}, res => {
-    if (res && res.ok) {
-      parkInputEl.value = '';
-      parkStatusEl.textContent = 'Parked to Focusdesk. Close this tab and return to your next tiny step.';
-    } else {
-      parkStatusEl.textContent = 'Could not reach Focusdesk right now.';
-    }
+function render() {
+  const seconds = Math.max(0, Math.ceil((state.end || 0) - Date.now() / 1000));
+  const live = seconds > 0;
+  const mode = state.profile === 'closed' ? 'Closed work' : 'Research';
+  byId('label').textContent = live ? 'Focusdesk  ·  ' + mode : 'Focusdesk';
+  byId('timer').textContent = live ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
+  byId('goal').textContent = !state.connected ? 'Browser connection unavailable.' :
+    live ? (state.next_step && state.task || 'This site is paused.') : 'Protection has ended.';
+  byId('step').textContent = live ? state.next_step || state.task || 'Return to work' : 'Ready when you are';
+  byId('park').hidden = !live && !byId('thought').value;
+  byId('smaller').hidden = !live || !state.connected || !state.repeated;
+  byId('exception').hidden = !live || !state.review;
+  byId('review').textContent = 'Only ' + state.review + ' in this browser until the session ends. Permanent rules stay unchanged.';
+}
+function refresh() {
+  send('getPolicy', {}, next => {
+    if (state.session !== next?.session || state.review !== next?.review) byId('exception').open = false;
+    state = next || {};
+    render();
   });
+}
+byId('park').onsubmit = event => {
+  event.preventDefault();
+  const input = byId('thought');
+  const text = input.value;
+  if (!text.trim() || input.readOnly) return;
+  input.readOnly = true;
+  send('parkThought', {text}, result => {
+    input.readOnly = false;
+    if (result?.ok) input.value = '';
+    byId('status').textContent = result?.ok ? 'Saved for later.' : 'Could not confirm saving. Copy your thought or try again.';
+  });
+};
+byId('back').onclick = () => send('return', {}, result => {
+  if (!result?.ok) byId('status').textContent = 'Switch to your work window or open your pinned document in Focusdesk.';
 });
-
-function formatClock(sec) {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
-}
-
-function updateBreath() {
-  const elapsed = (Date.now() - openedAt) / 1000;
-  const pct = Math.min(100, Math.round((elapsed / 10) * 100));
-  breathFillEl.style.width = pct + '%';
-  if (elapsed >= 10) {
-    breathTextEl.textContent = '10s impulse reset complete — close this tab or jump right back to your tiny step.';
-  }
-}
-
-function render(policy) {
-  currentPolicy = policy || {};
-  const now = Date.now() / 1000;
-  const active = Boolean(currentPolicy.end && currentPolicy.end > now && currentPolicy.profile && currentPolicy.profile !== 'off');
-
-  const count = Number(currentPolicy.redirect_count || 0);
-  if (active && count > 0) {
-    shieldBadgeEl.textContent = 'Impulse caught #' + count;
-    shieldBadgeEl.classList.remove('hidden');
-  } else {
-    shieldBadgeEl.classList.add('hidden');
-  }
-
-  if (!active) {
-    badgeEl.textContent = 'Focus complete';
-    timerEl.textContent = '00:00';
-    headingEl.textContent = 'Session complete.';
-    breathWrapEl.classList.add('hidden');
-    parkBoxEl.classList.add('hidden');
-    backBtn.classList.remove('hidden');
-  } else {
-    badgeEl.textContent = currentPolicy.profile === 'closed' ? 'Closed work mode' : 'Research mode';
-    timerEl.textContent = formatClock(currentPolicy.end - now);
-    headingEl.textContent = 'Impulse caught — protect your flow.';
-    breathWrapEl.classList.remove('hidden');
-    parkBoxEl.classList.remove('hidden');
-    backBtn.classList.add('hidden');
-    updateBreath();
-  }
-
-  if (currentPolicy.task) {
-    goalTextEl.textContent = currentPolicy.task;
-    goalBoxEl.classList.remove('hidden');
-  } else {
-    goalBoxEl.classList.add('hidden');
-  }
-
-  const nextStep = currentPolicy.next_step || currentPolicy.carry_note || '';
-  if (active && nextStep) {
-    stepTextEl.textContent = nextStep;
-    stepBoxEl.classList.remove('hidden');
-  } else {
-    stepBoxEl.classList.add('hidden');
-  }
-
-  allowedChipsEl.textContent = '';
-  const sites = Array.isArray(currentPolicy.allowed_sites) ? currentPolicy.allowed_sites : [];
-  if (active && currentPolicy.profile === 'closed' && sites.length) {
-    allowedBoxEl.style.display = 'block';
-    for (const raw of sites) {
-      const host = String(raw || '').trim().toLowerCase();
-      if (!/^[a-z0-9.-]+$/.test(host)) continue;
-      const link = document.createElement('a');
-      link.className = 'chip';
-      link.href = 'https://' + host + '/';
-      link.textContent = host;
-      allowedChipsEl.appendChild(link);
-    }
-  } else {
-    allowedBoxEl.style.display = 'none';
-  }
-}
-
+byId('smaller').onclick = () => send('smaller', {}, result => {
+  byId('status').textContent = result?.ok ? 'Edit your next action in Focusdesk.' : 'Open Focusdesk to edit the next action.';
+});
+byId('allow').onclick = () => send('allow', {host: state.review}, result => {
+  if (!result?.ok) byId('status').textContent = 'This exception is unavailable. Check the current rules in Focusdesk.';
+});
 api.runtime.onMessage.addListener(msg => {
-  if (msg && msg.type === 'policyUpdated') {
-    render(msg.policy);
-  }
+  if (msg.type === 'policyUpdated') refresh();
 });
-
-sendMessage({type: 'getPolicy'}, res => {
-  if (res) render(res);
-});
-setInterval(() => render(currentPolicy), 500);
+refresh();
+setInterval(render, 1000);

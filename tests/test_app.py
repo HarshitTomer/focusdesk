@@ -8,6 +8,9 @@ import unittest
 from pathlib import Path
 
 import core
+import worklog
+import datetime as dt
+from unittest.mock import patch
 import desk
 
 
@@ -118,6 +121,87 @@ class AppIntegrationTests(unittest.TestCase):
         sessions = core.recent_sessions(self.app.db)
         self.assertEqual(sessions[0]['status'], 'stopped')
 
+    def test_cue_actions_same_title_and_private_logs(self):
+        self.app.start(overrides={'task': 'Plot', 'action': 'Load data', 'resource': '/tmp/private'}, sync=True)
+        first = self.app.state['work_id']
+        self.app.add_step('Plot', 'Compare results')
+        self.assertEqual(self.app.cue(), 'Load data')
+        self.app.advance()
+        web = json.loads((self.run / 'web.json').read_text())
+        self.assertEqual(web['next_step'], 'Compare results')
+        self.app.finish_early()
+        self.assertEqual(worklog.get(self.app.db, first)['outcome'], '')
+        self.app.update_session(self.app.state['start'], result='private notes', outcome='Progress')
+        self.app.skip_break()
+        self.app.start(overrides={'task': 'Plot'}, sync=True)
+        self.assertNotEqual(self.app.state['work_id'], first)
+        self.assertEqual(self.app.cue(), 'Plot')
+        self.assertEqual(len(core.recent_sessions(self.app.db)), 2)
+        self.assertNotIn('private', (self.run / 'web.json').read_text())
+        self.assertIsNone(worklog.get(self.app.db, first)['first_work'])
+
+    def test_break_continue_preserves_work_and_previous_attempt(self):
+        self.app.start(slot={'task': 'Scheduled task'}, sync=True)
+        wid = self.app.state['work_id']
+        self.app.finish_early()
+        self.app.update_session(self.app.state['start'], outcome='Progress', note='Check units', result='Plot saved')
+        self.app.cfg['task'] = 'Another task'
+        self.app.cfg['profile'] = 'closed'
+        with patch.object(desk.GLib, 'idle_add', side_effect=lambda f: f()):
+            self.app.start_after_break()
+        self.assertEqual(self.app.state['work_id'], wid)
+        self.assertEqual(self.app.state['profile'], 'research')
+        self.assertEqual(self.app.cue(), 'Check units')
+        self.app.finish_early()
+        self.app.update_session(self.app.state['start'], outcome="Didn't start")
+        self.assertEqual(core.recent_sessions(self.app.db)[1]['result'], 'Plot saved')
+        self.assertEqual(worklog.get(self.app.db, wid)['result'], 'Plot saved')
+        self.assertEqual(worklog.list_work(self.app.db)[0]['timers'], 2)
+
+    @patch('desk.locked', return_value=False)
+    def test_schedule_skip_snooze_and_missed(self, lock):
+        now = dt.datetime.now().replace(second=0, microsecond=0)
+        slot = dict(days=[now.weekday()], time=now.strftime('%H:%M'), task='One')
+        self.app.cfg['schedule'] = [slot]
+        key = self.app.slot_key(now.date(), slot)
+        self.app.schedule_action(key, 'skipped', slot)
+        with patch.object(self.app, 'start') as start:
+            self.app.schedule(now, 1)
+            start.assert_not_called()
+        self.assertEqual(worklog.list_work(self.app.db)[0]['decision'], 'skipped')
+        self.assertEqual(worklog.list_work(self.app.db)[0]['outcome'], '')
+        item = worklog.create(self.app.db, 'Two', 'research')
+        other = worklog.book(self.app.db, item, int(now.timestamp()), True)
+        self.app.desktop.idle = True
+        self.app.schedule(now + dt.timedelta(seconds=10), 1)
+        self.assertEqual(worklog.appointment(self.app.db, other)['decision'], 'missed')
+        self.app.desktop.idle = False
+        with patch.object(self.app, '_offer') as offer, patch.object(self.app, 'start') as start:
+            self.app.schedule(now + dt.timedelta(seconds=20), 1)
+            self.app.schedule(now + dt.timedelta(seconds=30), 1)
+            offer.assert_called_once()
+            start.assert_not_called()
+        with patch('desk.time.time', return_value=now.timestamp()):
+            self.app.schedule_action(other, 'snoozed')
+        with patch.object(self.app, 'start') as start:
+            self.app.schedule(now + dt.timedelta(minutes=10), 1)
+            start.assert_called_once_with({'work_id': item, 'appointment': other})
+        self.assertEqual(len(worklog.list_work(self.app.db)), 2)
+
+    @patch('desk.locked', return_value=False)
+    def test_reminder_only_and_no_automatic_late_start(self, lock):
+        now = dt.datetime.now().replace(second=0, microsecond=0)
+        self.app.cfg['schedule'] = []
+        wid = worklog.create(self.app.db, 'Lab', 'research')
+        key = worklog.book(self.app.db, wid, int(now.timestamp()), False)
+        with patch.object(self.app, 'start') as start, patch.object(self.app, '_offer') as offer:
+            self.app.schedule(now, 1)
+            self.assertEqual(worklog.appointment(self.app.db, key)['decision'], 'offered')
+            worklog.book(self.app.db, wid, int(now.timestamp()) + 120, True)
+            self.app.schedule(now + dt.timedelta(minutes=30), 1800)
+            self.assertEqual(offer.call_count, 2)
+            start.assert_not_called()
+
     def test_icon_rotation_does_not_leak_pngs(self):
         for sec in range(1500, 1485, -1):
             self.app.icon('focus', sec)
@@ -139,7 +223,11 @@ class AppIntegrationTests(unittest.TestCase):
         rows = self.app.db.execute('SELECT app FROM activity').fetchall()
         self.assertEqual(rows[0][0], 'com.system76.CosmicTerm')
 
-        # Simulate rapid context switching (>= 7 switches inside 120s)
+        for i in range(10):
+            self.app._check_drift(base + i, ('firefox', 'code')[i % 2], '')
+        self.assertEqual(self.app._last_drift_toast, 0)
+        self.app.cfg['drift_alerts'] = True
+        # Explicit opt-in keeps the rapid-switching reminder available.
         for i, name in enumerate(['firefox', 'code', 'discord', 'kitty', 'evince', 'obsidian', 'slack']):
             self.app._check_drift(base + i * 5, name, '')
         self.assertGreater(self.app._last_drift_toast, 0)

@@ -1,6 +1,8 @@
 # Focusdesk for Pop!_OS COSMIC
 
-A local focus timer with a COSMIC panel countdown, timed hostname blocks, app minimization, recurring sessions, and a private activity timeline. The desktop account controls it. No internet connection is needed after installation.
+Plan one result, protect time for it, and record what changed. Focusdesk connects a COSMIC panel timer, browser and app restrictions, recurring reminders, and a local work log. It runs offline. Opening a pinned web link uses your browser as usual.
+
+**Upgrading** — End active timers first. Run `bash install.sh` from this branch, then reload the extension in each browser. Existing settings and session history are retained. The first launch adds work records to the local database. Past sessions stay in session history without assigning them guessed results.
 
 ## Set up on your laptop
 
@@ -10,26 +12,38 @@ A local focus timer with a COSMIC panel countdown, timed hostname blocks, app mi
 4. Open **Focusdesk** from the app launcher. Check the **Setup & Health** tab with your browser open to verify COSMIC Wayland protocols, the guard socket, and browser connections. Add **Status Area** to the COSMIC top panel if you normally hide it. During sessions, the panel icon shows minutes on top and seconds below (green for focus, blue for break).
 5. Try a one-minute session before starting your normal schedule. Set duration to `1` in the **Focus** tab and start a session with a YouTube tab open. Confirm the tab switches to the focus block page showing your current goal and live timer, ordinary research tabs stay usable, and the hostname resolves normally after expiry.
 
-## Profiles, rules, and scheduling
+## One work session
 
-Use the **Focus** tab to track today's momentum goal, break your task into **Tiny next steps** (also shown on blocked browser tabs), capture sudden distractions in the **Thought Parking Lot** (from the dashboard, `focusdesk park "..."`, or directly inside a blocked browser tab), pick quick presets (`10m Starter`, `25m`, `45m`, `50m`, `90m`, or custom `1–120m`), and choose **Research** or **Closed work** before starting. During focus, you can extend by `+5 min`, jot down a next-step note, mark **Finish & Log**, or trigger **Emergency Stop** (protected by a configurable cool-down breath check). Optional halfway, 5-minute wind-down, post-break restart, and rapid context-switching drift nudges help counter time blindness without locking you out.
+1. In **Focus**, name a result such as “Save a comparison plot.” Optionally enter a first action such as “Load run 12.” Expand the duration row to change the timer, break or protection profile. Use **Just 10 min** for a short start without changing your usual duration.
+2. Choose **Plan ahead** to save a first action and optionally pin an existing absolute document path, folder or HTTP(S) link. Enter a local time for the next occurrence today or tomorrow, or leave it blank for manual use. The default for a new plan is reminder only. Automatic protection is opt-in. **Open work** launches the pinned resource only when clicked.
+3. When real work begins, **I’ve started** records the first confirmed start for this item. This is optional. **Make it smaller** offers an editable local suggestion. **Step done** retires the action and shows the next unfinished checklist step. **Save for later** captures a thought from the desktop or a blocked tab. Review the list outside focus.
+4. Choose **Finish and log** for a break. One click records **Done**, **Progress**, **Blocked** or **Didn't start**. Skipping leaves that attempt unreported. You can add a result or next action, continue the same work or set up the next start. Every fourth completed timer gives a longer break. Ending the timer alone never marks the work Done.
+5. **Today** groups timers by work item. Use **Continue** to resume an existing item and **Log work** for work without a timer, including paper or whiteboard work. Edit results under Today or Insights.
 
-Use **Rules & Schedule** to manage lists directly in the UI without editing JSON (though `~/.config/focusdesk/settings.json` remains supported and hot-reloads):
-- **Research** applies the root-owned system hostnames in `/etc/focusdesk/domains` (initially YouTube-related names; edit with `sudoedit /etc/focusdesk/domains`), browser-level `blocked_sites` (immediate tab redirection in connected browsers), and minimizes foreground windows matching `blocked_apps`.
-- **Closed work** restricts HTTP(S) sites in connected browsers to `allowed_sites` (with clickable quick links on the focus block page), and minimizes foreground windows outside `allowed_apps`. You can add the currently observed foreground app with one click in **Rules & Schedule** or directly from top apps/sites in **Insights**.
+**Pause tracking** stops foreground activity sampling. Timers and restrictions continue, and explicit saves, sessions and restriction events are still recorded. **End early** has a configurable delay. **Emergency Stop** releases protection immediately without a reflection form.
 
-Recurring slots support per-weekday toggles, 24-hour `HH:MM` start times, profile, task, and enable/disable state. Scheduled starts give a 45-second toast two minutes ahead with **Start now**, **Snooze 10m**, and **Skip today**. Every fourth completed session that day offers a 3× longer break.
+## Protection and schedules
 
-## Insights, timeline, and coaching
+Use **Rules & Schedule** or edit `~/.config/focusdesk/settings.json`. Settings reload automatically.
 
-Everything stays local on your laptop in `~/.local/share/focusdesk/history.sqlite`.
-- **Insights** displays Today / 7-day / 30-day summaries (focus time, completed vs total sessions, active desktop time, paper/idle time), horizontal breakdowns for top apps and websites with 1-click rule toggles, coaching hints, JSON export, and editable session logs (outcome, energy, and next-step note).
-- **Timeline** supports Today/Yesterday views, toggles between **Grouped blocks** (merging micro-switches) and **Detailed stream**, and previews the latest idle stretch before relabeling it via **Mark as Paper / Whiteboard**.
+- **Research** applies the system hostnames in `/etc/focusdesk/domains` (initially YouTube-related names, editable via `sudoedit /etc/focusdesk/domains`), redirects browser-level `blocked_sites` and minimizes `blocked_apps`.
+- **Closed work** requires browser and COSMIC window access. It permits `allowed_sites` and `allowed_apps`. On a blocked page, **Need this site for work?** lets you review an exact hostname and open its HTTPS homepage. The exception applies in that extension instance until the session ends or the extension restarts. It never overrides system domains or changes permanent settings.
+- **Return to work** switches to the last eligible work tab in that window when available. If it is gone or blocked, the page suggests switching windows. The extension keeps only tab IDs and blocked hostnames in memory for this purpose. The pinned resource and result notes stay on the desktop.
+- Recurring slots support weekdays, local `HH:MM`, profile, task, first action, pinned resource and automatic or reminder-only behavior. Existing slots without `automatic` retain automatic protection. The heads-up offers start, snooze or skip. Snoozes survive restarts. Missed starts prompt once when available instead of imposing a late timer.
+- Halfway, wind-down and rapid-switch alerts default to off on fresh setups. Existing saved preferences are respected. Turn off these options in **Rules & Schedule** for quiet research.
+
+## Review and privacy
+
+**Insights** shows results and the work log for today, seven days or thirty days. The scheduled summary counts unique work items due in the period, including skipped plans. Unknown outcomes remain visible. Median delay uses confirmed starts only, measured from the first due time in the period. Snoozing preserves that time. This is a current progress view. For a deadline-based personal comparison, use the trial in [the product plan](PRODUCT_PLAN.md).
+
+Timer history, app and site breakdowns, editable session logs and energy ratings remain available. **Timeline** groups activity and lets you relabel a recent idle period as paper or whiteboard work.
+
+Data stays in `~/.local/share/focusdesk/history.sqlite`. **Export JSON** includes work records, pinned paths and links, schedules for recorded attempts, thoughts, steps, events, up to 10,000 recent sessions and 50,000 activity samples. Treat it as private. **Delete History** clears these records when no timer or break is active. Recurring schedules, settings and processed slot keys are preserved.
 
 ## Recovery, verification, and removal
 
 - **Release now:** use **Emergency Stop** in the dashboard/panel or run `focusdesk release`. The root guard service independently releases its owned `/etc/hosts` entries at expiry or when stopped.
 - **Admin recovery:** `sudo systemctl stop focusdesk-guard.service`. Its cleanup removes only Focusdesk-tagged hosts lines. If needed, run `sudo /usr/bin/python3 -I /usr/local/lib/focusdesk/guard.py clean` and restart with `sudo systemctl start focusdesk-guard.service`.
 - **Diagnostics:** check the **Setup & Health** tab, or run `focusdesk status`, `systemctl --user status focusdesk`, `systemctl status focusdesk-guard`, and `journalctl --user -u focusdesk -b`.
-- **Tests:** run `python3 -m unittest discover -s tests -v`.
+- **Tests:** run `python3 -m unittest discover -s tests -v` in a graphical session. Browser logic tests use JavaScriptCore 6.0 when available and simulate extension APIs.
 - **Uninstall:** run `bash uninstall.sh` from the repository folder. Remove the browser extension and keyboard shortcut in their settings. Personal history and settings are retained until deleted.

@@ -9,6 +9,8 @@ import sys
 import time
 from pathlib import Path
 
+import worklog
+
 from core import (
     BASE,
     CONF,
@@ -24,7 +26,6 @@ from core import (
     due,
     friendly_app,
     guard,
-    latest_note_for_task,
     list_subtasks,
     matches,
     read,
@@ -97,6 +98,7 @@ class App:
         self.last_sample = time.time()
         self.last_tick = time.time()
         self.previous_minute = ''
+        self.starting = False
         self.guard_ok = self.state.get('phase') == 'focus'
         self.last_guard = 0
         self.last_icon = None
@@ -104,7 +106,9 @@ class App:
         self.tray = None
         self.pause_menu_item = None
         self.degraded = False
-        self.snoozed = {}
+        self.resume_id = worklog.resume_candidate(self.db)
+        self._last_missed_check = 0
+        self.cue_menu_item = None
         self._last_minimize_toast = {}
         self._last_ui_sec = 0
         self._last_status_write = 0
@@ -157,10 +161,13 @@ class App:
             'focusdesk', 'appointment-soon', AI.IndicatorCategory.APPLICATION_STATUS
         )
         menu = Gtk.Menu()
+        self.cue_menu_item = Gtk.MenuItem(label=self.cue() or 'Ready')
+        self.cue_menu_item.set_sensitive(False)
+        menu.append(self.cue_menu_item)
         items = [
             ('Open Focusdesk', self.dashboard),
             ('Start focus', self.start),
-            ('10m ADHD Starter', lambda: self.start(overrides={'minutes': 10})),
+            ('Start 10 min', lambda: self.start(overrides={'minutes': 10})),
             ('Emergency stop', self.stop),
         ]
         for caption, fn in items:
@@ -247,14 +254,33 @@ class App:
         self.publish()
         self.refresh_dashboard()
 
+    def cue(self):
+        task = self.state.get('task', '')
+        if not task:
+            return ''
+        if self.state.get('carry_note'):
+            return self.state['carry_note']
+        steps = list_subtasks(self.db, task, only_open=True, work_id=self.state.get('work_id'))
+        return steps[0]['title'] if steps else task
+
+    def advance(self):
+        if self.state.get('carry_note'):
+            if self.state.get('work_id'):
+                self.update_work(self.state['work_id'], action='')
+            else:
+                self.update_session(self.state['start'], note='')
+            return
+        steps = list_subtasks(self.db, self.state['task'], only_open=True, work_id=self.state.get('work_id'))
+        if steps:
+            self.toggle_step(steps[0]['id'])
+
     def publish(self):
         active = self.state.get('phase') == 'focus'
         active_task = self.state.get('task', '') if active else ''
-        next_step = ''
-        if active_task:
-            open_steps = list_subtasks(self.db, task=active_task, only_open=True)
-            if open_steps:
-                next_step = open_steps[0]['title']
+        cue = self.cue()
+        if self.cue_menu_item:
+            self.cue_menu_item.set_label(cue[:65] or 'Ready')
+        next_step = cue if active and cue != active_task else ''
         snap = {
             'profile': self.state['profile'] if active else 'off',
             'end': self.state['end'] if active else 0,
@@ -265,7 +291,7 @@ class App:
             'paused': self.settings.get('paused', False),
             'task': active_task,
             'next_step': next_step,
-            'carry_note': self.state.get('carry_note', '') if active else '',
+            'session': str(self.state.get('start', '')) if active else '',
         }
         write(self.run_dir / 'web.json', snap)
         self._write_status()
@@ -301,19 +327,37 @@ class App:
         return rows
 
     def start(self, slot=None, overrides=None, sync=False):
-        if getattr(self, 'starting', False):
+        if self.starting:
             return
         if self.state.get('phase') == 'focus':
-            overlay('Focus is active', self.state['task'])
+            overlay('Focus is active', self.cue())
             return
+        if self.state.get('phase') == 'break' and self.window:
+            self.window.save_pending_break_notes()
         slot = slot or {}
         overrides = overrides or {}
+        work_id = overrides.get('work_id', slot.get('work_id'))
+        if not slot and 'task' not in overrides and not work_id:
+            work_id = self.state.get('work_id') or self.resume_id
+        work = worklog.get(self.db, work_id)
+        if work_id and (not work or work['outcome'] == 'Done'):
+            self.dashboard()
+            return
+        if work:
+            slot = dict(slot, task=work['task'], profile=work['profile'])
+            pending = worklog.pending_for(self.db, work_id)
+            if pending and not slot.get('appointment'):
+                slot['appointment'] = pending['key']
         profile = overrides.get('profile', slot.get('profile', self.cfg['profile']))
         minutes = overrides.get('minutes', slot.get('minutes', self.cfg['minutes']))
         task = overrides.get('task', slot.get('task', self.cfg['task']))
+        task = task.strip() or 'Focus session'
         if profile == 'closed' and not (
             self.desktop and self.desktop.ready and self.desktop.can_minimize and self.clients()
         ):
+            if slot.get('appointment'):
+                worklog.decide(self.db, slot['appointment'], 'offered')
+                self.refresh_dashboard()
             overlay(
                 'Closed work needs setup',
                 'Connect the browser extension and enable COSMIC window access first (see Setup & Health).',
@@ -327,7 +371,16 @@ class App:
             try:
                 reply = self._guard('start', minutes)
                 now = int(time.time())
-                carry = latest_note_for_task(self.db, task, before_ts=now)
+                # The legacy primary key uses whole seconds. Never replace a prior attempt.
+                while self.db.execute('SELECT 1 FROM sessions WHERE start=?', (now,)).fetchone():
+                    now += 1
+                wid = work_id or worklog.create(self.db, task, profile, action=overrides.get('action', ''),
+                                                resource=overrides.get('resource', ''))
+                if not work_id:
+                    self.db.execute('UPDATE subtasks SET work_id=? WHERE task=? AND work_id IS NULL', (wid, task))
+                worklog.update(self.db, wid, profile=profile)
+                carry = worklog.get(self.db, wid)['action']
+                self.resume_id = wid
                 self.state = dict(
                     phase='focus',
                     start=now,
@@ -335,26 +388,36 @@ class App:
                     profile=profile,
                     domains=reply['domains'],
                     task=task,
+                    work_id=wid,
                     extended=False,
                     carry_note=carry,
                     redirects=0,
                 )
                 self._switch_log.clear()
                 self.db.execute(
-                    "INSERT OR REPLACE INTO sessions(start, finish, task, profile, planned_minutes, status) VALUES(?,?,?,?,?,'active')",
-                    (now, reply['end'], task, profile, minutes),
+                    "INSERT INTO sessions(start, finish, task, profile, planned_minutes, work_id, status) VALUES(?,?,?,?,?,?,'active')",
+                    (now, reply['end'], task, profile, minutes, wid),
                 )
                 self.db.commit()
+                if slot.get('appointment'):
+                    worklog.decide(self.db, slot['appointment'], 'protected')
                 self.guard_ok = True
                 self.save()
                 if not sync:
-                    msg = task + ('\nNext step: ' + carry if carry else '')
+                    msg = task + ('\n' + self.cue() if self.cue() != task else '')
+                    actions = [('Open work', lambda: self.open_resource(wid))] if worklog.get(self.db, wid)['resource'] else []
+                    if not actions:
+                        actions.append(('Show task', self.dashboard))
+                    actions.append(('Make it smaller', lambda: self.simplify(wid)))
                     if not self.clients():
                         msg += '\nBrowser extension offline. Only exact system host rules apply.'
                     if not self.desktop or not self.desktop.can_minimize:
                         msg += '\nApp minimization unavailable.'
-                    overlay('Focus started', msg)
+                    overlay('Protection on', msg, actions, 15)
             except (OSError, ValueError) as e:
+                if slot.get('appointment'):
+                    worklog.decide(self.db, slot['appointment'], 'offered')
+                    self.refresh_dashboard()
                 if not sync:
                     overlay('Focus could not start', str(e))
                 else:
@@ -369,6 +432,25 @@ class App:
             apply()
         else:
             GLib.idle_add(apply)
+
+    def open_resource(self, work_id):
+        from gi.repository import Gio
+        work = worklog.get(self.db, work_id)
+        if not work:
+            return
+        try:
+            uri = worklog.resource_uri(work['resource'])
+            Gio.AppInfo.launch_default_for_uri(uri, None)
+        except (GLib.Error, ValueError, OSError) as exc:
+            def edit():
+                self.dashboard()
+                self.window.edit_work(work_id)
+            overlay('Could not open work', str(exc), [('Edit plan', edit)])
+
+    def simplify(self, work_id):
+        if work_id and self.state.get('work_id') == work_id and self.state.get('phase') == 'focus':
+            self.dashboard()
+            self.window.make_smaller()
 
     def extend_focus(self, minutes=5):
         if self.state.get('phase') != 'focus':
@@ -413,6 +495,7 @@ class App:
                 (int(time.time()), self.state['start']),
             )
             self.db.commit()
+        self.resume_id = None
         self.state = {}
         self._break_ended_at = 0
         self.save()
@@ -448,11 +531,16 @@ class App:
     def extend(self):
         if self.state.get('phase') != 'break' or self.state.get('extended'):
             return
+        item = worklog.get(self.db, self.state.get('work_id'))
+        if item and item['outcome'] == 'Done':
+            return
         try:
             reply = self._guard('start', 5)
         except (OSError, ValueError) as e:
             overlay('Extension unavailable', str(e))
             return
+        if self.window:
+            self.window.save_pending_break_notes()
         self.state.update(phase='focus', end=reply['end'], extended=True, domains=reply['domains'])
         self.db.execute(
             "UPDATE sessions SET finish=?, status='active' WHERE start=?",
@@ -467,10 +555,13 @@ class App:
             self.clear()
 
     def start_after_break(self):
-        if self.state.get('phase') == 'break':
-            self._break_ended_at = 0
-            self.clear()
-        self.start()
+        work_id = self.state.get('work_id') or self.resume_id
+        work = worklog.get(self.db, work_id)
+        if not work or work['outcome'] == 'Done':
+            self.skip_break()
+            self.dashboard()
+            return
+        self.start(overrides={'work_id': work_id})
 
     def toggle_pause(self, paused=None):
         new_val = (not self.settings.get('paused', False)) if paused is None else bool(paused)
@@ -481,23 +572,46 @@ class App:
         self.publish()
         self.refresh_dashboard()
 
-    def update_session(self, start_ts, outcome=None, note=None, fatigue=None):
-        clauses, params = [], []
-        if outcome is not None:
-            clauses.append('outcome=?')
-            params.append(outcome)
-        if note is not None:
-            clauses.append('note=?')
-            params.append(note)
-        if fatigue is not None:
-            clauses.append('fatigue=?')
-            params.append(fatigue)
-        if not clauses:
+    def update_session(self, start_ts, outcome=None, note=None, fatigue=None, result=None):
+        values = {k: v for k, v in dict(outcome=outcome, note=note, fatigue=fatigue, result=result).items()
+                  if v is not None}
+        if not values:
             return
-        params.append(start_ts)
-        self.db.execute(f"UPDATE sessions SET {', '.join(clauses)} WHERE start=?", params)
-        self.db.commit()
+        fields = ', '.join(f'{key}=?' for key in values)
+        with self.db:
+            self.db.execute(f'UPDATE sessions SET {fields} WHERE start=?', (*values.values(), start_ts))
+        row = self.db.execute('SELECT work_id FROM sessions WHERE start=?', (start_ts,)).fetchone()
+        if row and row[0] and start_ts == self.db.execute(
+                'SELECT max(start) FROM sessions WHERE work_id=?', (row[0],)).fetchone()[0]:
+            work = worklog.get(self.db, row[0])
+            updates = {}
+            if outcome is not None:
+                updates['outcome'] = outcome
+            if note is not None:
+                updates['action'] = note
+            if result is not None:
+                updates['result'] = result
+            if updates and work:
+                # An unsuccessful subsequent attempt does not erase earlier progress.
+                if outcome == "Didn't start" and work['outcome'] == 'Progress' and self.db.execute(
+                        "SELECT 1 FROM sessions WHERE work_id=? AND start<? AND outcome='Progress'",
+                        (row[0], start_ts)).fetchone():
+                    updates.pop('outcome')
+                self.update_work(row[0], **updates)
+                return
+        if note is not None and self.state.get('start') == start_ts:
+            self.state['carry_note'] = note
+            self.save()
         self.refresh_dashboard()
+
+    def update_work(self, work_id, **changes):
+        worklog.update(self.db, work_id, **changes)
+        if changes.get('outcome') == 'Done' and self.resume_id == work_id:
+            self.resume_id = None
+            self._break_ended_at = 0
+        if self.state.get('work_id') == work_id and 'action' in changes:
+            self.state['carry_note'] = changes['action']
+        self.save()
 
     def park_thought(self, text, source='desktop'):
         rid = add_park_item(self.db, text, source=source)
@@ -513,8 +627,8 @@ class App:
         delete_park_item(self.db, item_id)
         self.refresh_dashboard()
 
-    def add_step(self, task, title):
-        rid = add_subtask(self.db, task, title)
+    def add_step(self, task, title, work_id=None):
+        rid = add_subtask(self.db, task, title, work_id=work_id or self.state.get('work_id'))
         if rid:
             self.publish()
             self.refresh_dashboard()
@@ -530,8 +644,8 @@ class App:
         self.publish()
         self.refresh_dashboard()
 
-    def clear_done_steps(self, task=''):
-        clear_done_subtasks(self.db, task=task)
+    def clear_done_steps(self, task='', work_id=None):
+        clear_done_subtasks(self.db, task=task, work_id=work_id)
         self.publish()
         self.refresh_dashboard()
 
@@ -571,7 +685,9 @@ class App:
                 at = item.get('at')
                 if kind == 'park' and item.get('text'):
                     add_park_item(self.db, item['text'], source='browser', now_ts=at)
-                    overlay('Thought parked from browser', item['text'], duration=4)
+                    changed = True
+                elif kind == 'smaller' and str(self.state.get('start')) == item.get('text'):
+                    self.simplify(self.state.get('work_id'))
                     changed = True
                 elif kind == 'redirect':
                     record_event(self.db, 'redirect', 'browser', now_ts=at)
@@ -588,6 +704,8 @@ class App:
     def _check_nudges(self, now):
         phase = self.state.get('phase', 'ready')
         if phase == 'focus':
+            if self.settings.get('paused'):
+                return
             start = self.state.get('start', 0)
             end = self.state.get('end', 0)
             total = end - start
@@ -596,7 +714,7 @@ class App:
                     self._halfway_sent_for = start
                     overlay(
                         'Halfway checkpoint',
-                        f"Still locked onto: {self.state.get('task', '')}",
+                        self.cue(),
                         [('Open Focusdesk', self.dashboard)],
                         6,
                     )
@@ -614,8 +732,8 @@ class App:
             if 120 <= elapsed <= 300 and self.desktop and not self.desktop.idle:
                 self._break_ended_at = 0
                 overlay(
-                    'Ready to restart momentum?',
-                    'Breaks can quietly drift. Jump back in with a low-pressure 10m starter?',
+                    'Continue for ten minutes?',
+                    (worklog.get(self.db, self.resume_id) or {}).get('action') or 'Pick up where you left off.',
                     [
                         ('10m Starter', lambda: self.start(overrides={'minutes': 10})),
                         ('Open dashboard', self.dashboard),
@@ -626,7 +744,7 @@ class App:
                 self._break_ended_at = 0
 
     def _check_drift(self, now, app, host):
-        if self.state.get('phase') != 'focus' or not self.cfg.get('drift_alerts', True):
+        if self.state.get('phase') != 'focus' or not self.cfg.get('drift_alerts', False):
             self._switch_log.clear()
             return
         if not app or app == 'Idle' or matches(app, ['focusdesk', 'desk.py', 'org.focusdesk.desktop']):
@@ -641,7 +759,7 @@ class App:
             self._switch_log.clear()
             overlay(
                 'Rapid context switching noticed',
-                'Feeling stuck or scattered? Park side-thoughts in Focusdesk or pick one tiny step.',
+                self.cue(),
                 [('Open Focusdesk', self.dashboard)],
                 10,
             )
@@ -683,52 +801,111 @@ class App:
         ident = slot if isinstance(slot, str) else slot_identifier(slot)
         return day.isoformat() + '/' + ident
 
-    def skip(self, key):
-        self.db.execute('INSERT OR IGNORE INTO slots VALUES(?)', (key,))
-        self.db.commit()
+    def prepare_slot(self, key, slot):
+        existing = worklog.appointment(self.db, key)
+        if existing:
+            return existing
+        planned = dt.datetime.fromisoformat(key.split('/')[0] + 'T' + slot['time'])
+        wid = worklog.create(self.db, slot.get('task') or self.cfg['task'],
+                             slot.get('profile', self.cfg['profile']), 'schedule',
+                             slot.get('action', ''), slot.get('resource', ''))
+        worklog.book(self.db, wid, int(planned.timestamp()), slot.get('automatic', True), key)
+        return worklog.appointment(self.db, key)
 
-    def snooze_slot(self, key, slot, minutes=10):
-        self.skip(key)
-        self.snoozed[key] = (time.time() + minutes * 60, dict(slot))
-        overlay('Session snoozed', f'Reminder scheduled again in {minutes} minutes.', duration=4)
+    def schedule_action(self, key, action, slot=None):
+        appt = self.prepare_slot(key, slot) if slot else worklog.appointment(self.db, key)
+        if not appt or appt['decision'] not in ('planned', 'snoozed', 'missed', 'offered'):
+            return
+        if action == 'snoozed':
+            worklog.decide(self.db, key, action, int(time.time()) + 600)
+        else:
+            worklog.decide(self.db, key, action)
+        self.refresh_dashboard()
+        if action == 'requested':
+            self.start({'work_id': appt['work_id'], 'appointment': key})
+
+    def _offer(self, appt, title, duration=45):
+        key = appt['key']
+        item = worklog.get(self.db, appt['work_id'])
+        message = item['task']
+        if item['action']:
+            message += '\n' + item['action']
+        else:
+            steps = list_subtasks(self.db, item['task'], True, item['id'])
+            if steps:
+                message += '\n' + steps[0]['title']
+        mode = 'Automatic protection' if appt['automatic'] else 'Reminder only'
+        overlay(title, f"{message}\n{mode} · {item['profile']}", [
+            ('Start now', lambda: self.schedule_action(key, 'requested')),
+            ('Snooze 10 min', lambda: self.schedule_action(key, 'snoozed')),
+            ('Skip', lambda: self.schedule_action(key, 'skipped')),
+        ], duration)
 
     def schedule(self, now, gap):
-        now_ts = now.timestamp()
-        for key, (trigger_ts, slot) in list(self.snoozed.items()):
-            if now_ts >= trigger_ts:
-                del self.snoozed[key]
-                if now_ts - trigger_ts < 90 and not self.state.get('phase') and self.desktop and not self.desktop.idle and not locked():
-                    self.start(slot)
-
+        stamp = int(now.timestamp())
         minute = now.strftime('%Y-%m-%d %H:%M')
-        if minute == self.previous_minute:
-            return
+        first_check = not self.previous_minute
+        changed_minute = minute != self.previous_minute
         self.previous_minute = minute
+        if changed_minute:
+            for slot in self.cfg['schedule']:
+                if not slot.get('enabled', True):
+                    continue
+                # Also catch today's slot when waking up across its start time.
+                day = (now + dt.timedelta(minutes=2)).date() if due(slot, now, 2) else now.date()
+                planned = dt.datetime.combine(day, dt.time.fromisoformat(slot['time']))
+                if day.weekday() not in slot['days'] or not (
+                    due(slot, now, 2) or due(slot, now, 0)
+                    or (first_check and planned <= now)
+                    or stamp - gap < planned.timestamp() <= stamp
+                ):
+                    continue
+                key = self.slot_key(day, slot)
+                if not self.db.execute('SELECT 1 FROM slots WHERE key=?', (key,)).fetchone():
+                    self.prepare_slot(key, slot)
 
-        for slot in self.cfg['schedule']:
-            for offset in (2, 0):
-                if not due(slot, now, offset):
+        if not changed_minute and stamp - self._last_missed_check < 5:
+            return
+        self._last_missed_check = stamp
+        pending = worklog.rows(self.db, """SELECT * FROM appointments WHERE
+            decision IN ('planned','snoozed','missed') AND due<=? ORDER BY due DESC""", (stamp + 179,))
+        if not pending:
+            return
+        if not changed_minute and all(a['due'] > stamp for a in pending):
+            return
+        available = bool(self.desktop and not self.desktop.idle and not locked())
+        busy = bool(self.state.get('phase') or self.starting)
+        for appt in pending:
+            key = appt['key']
+            if '/' in key:
+                slot = next((s for s in self.cfg['schedule'] if slot_identifier(s) == key.split('/')[1]
+                             and s.get('enabled', True)), None)
+                if not slot:
+                    worklog.decide(self.db, key, 'cancelled')
                     continue
-                key = self.slot_key((now + dt.timedelta(minutes=offset)).date(), slot)
-                if self.db.execute('SELECT 1 FROM slots WHERE key=?', (key,)).fetchone():
-                    continue
-                if offset:
-                    if not self.state.get('phase'):
-                        overlay(
-                            'Focus in two minutes',
-                            slot.get('task', self.cfg['task']),
-                            [
-                                ('Start now', lambda k=key, s=slot: (self.skip(k), self.start(s))),
-                                ('Snooze 10m', lambda k=key, s=slot: self.snooze_slot(k, s, 10)),
-                                ('Skip today', lambda k=key: self.skip(k)),
-                            ],
-                            45,
-                        )
-                else:
-                    self.skip(key)
-                    if gap < 15 and not self.state.get('phase') and self.desktop and not self.desktop.idle and not locked():
-                        self.start(slot)
-                    break
+                if appt['automatic'] != slot.get('automatic', True):
+                    appt['automatic'] = slot.get('automatic', True)
+                    with self.db:
+                        self.db.execute('UPDATE appointments SET automatic=? WHERE key=?', (appt['automatic'], key))
+            delta = appt['due'] - stamp
+            if delta > 0:
+                if changed_minute and 61 <= delta <= 120 and available and not busy and appt['decision'] == 'planned':
+                    self._offer(appt, 'Focus in two minutes')
+                continue
+            if self.state.get('work_id') == appt['work_id'] and self.state.get('phase') == 'focus':
+                worklog.decide(self.db, key, 'protected')
+                continue
+            if not available or busy:
+                if appt['decision'] != 'missed':
+                    worklog.decide(self.db, key, 'missed')
+                continue
+            if appt['automatic'] and appt['decision'] != 'missed' and gap < 15 and delta > -15:
+                self.schedule_action(key, 'requested')
+            else:
+                worklog.decide(self.db, key, 'offered')
+                self._offer(appt, 'Ready to start?' if delta > -15 else 'Missed start · resume when ready')
+            busy = True
+        self.refresh_dashboard()
 
     def _drain_commands(self):
         while True:
@@ -792,8 +969,12 @@ class App:
         elif phase == 'break' and now >= end:
             self.clear()
             if now - end < 120:
-                self._break_ended_at = now
-                overlay('Break complete', 'Ready for the next step?', [('Start focus', self.start)], 15)
+                item = worklog.get(self.db, self.resume_id)
+                if item:
+                    self._break_ended_at = now
+                    overlay('Break complete', item['action'] or item['task'], [('Continue', self.start_after_break)], 15)
+                else:
+                    overlay('Break complete', 'Ready when you are.', [('Open Focusdesk', self.dashboard)])
 
         if self.state.get('phase') == 'focus' and self.state['profile'] == 'closed':
             missing = not (self.desktop and self.desktop.can_minimize and self.clients())
@@ -840,6 +1021,11 @@ class App:
 
     def clear(self):
         self.unbroken = 0
+        if self.state.get('phase') == 'break':
+            if self.window:
+                self.window.save_pending_break_notes()
+            item = worklog.get(self.db, self.state.get('work_id'))
+            self.resume_id = item['id'] if item and item['outcome'] != 'Done' else None
         self.state = {}
         self.save()
 
