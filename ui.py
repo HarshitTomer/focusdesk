@@ -438,7 +438,13 @@ def palette_items(db, query='', phase=None, extended=False):
         sub_parts = []
         if w.get('due_at'):
             sub_parts.append(academics_ui.due_text(w['due_at']))
-        for p in (course_tag, goal_name if goal_name != w['task'] else '', w.get('outcome') or '', w.get('action') or ''):
+        for p in (
+            course_tag,
+            goal_name if goal_name != w['task'] else '',
+            f"Waiting on · {w['waiting_on']}" if w.get('waiting_on') else '',
+            w.get('outcome') or '',
+            w.get('action') or '',
+        ):
             if p:
                 sub_parts.append(p)
         resource = (w.get('resource') or '').strip()
@@ -2008,19 +2014,23 @@ class DashboardWindow(Gtk.Window):
         area.pack_start(err, False, False, 0)
         dlg.show_all()
         entry.grab_focus()
+        reason = None
         while dlg.run() == Gtk.ResponseType.OK:
-            reason = entry.get_text().strip()
-            if not reason:
+            text = entry.get_text().strip()
+            if not text:
                 err.set_text('Enter what or who you are waiting on.')
                 continue
+            reason = text
+            break
+        dlg.destroy()
+        if reason:
+            self.note_row.hide()
             if self.app.state.get('phase') == 'focus' and self.app.state.get('start'):
                 self.app.update_session(self.app.state['start'], outcome='Blocked')
             self.app.update_work(wid, waiting_on=reason, outcome='Blocked')
             if self.app.state.get('phase') == 'focus':
                 self.app.stop()
             self.feedback('Waiting on saved', f"{item['task'] if item else 'Task'} · {reason}")
-            break
-        dlg.destroy()
 
     def _unblock_work(self, work_id):
         updates = {'waiting_on': ''}

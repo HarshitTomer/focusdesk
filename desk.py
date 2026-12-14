@@ -941,7 +941,7 @@ class App:
         if '/goal-' in key:
             profile += '  ·  10 min'
         actions = [('Start now', lambda: self.schedule_action(key, 'requested'))]
-        if item['resource']:
+        if (item.get('resource') or '').strip():
             def open_and_start():
                 self.open_resource(item['id'])
                 self.schedule_action(key, 'requested')

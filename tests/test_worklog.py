@@ -246,3 +246,47 @@ class WorkLogTests(unittest.TestCase):
         self.assertEqual(worklog.list_waiting(self.db), [])
         up_ids_after = [i['work_id'] for i in worklog.next_up(self.db, now=now, limit=10)]
         self.assertIn(wid_wait, up_ids_after)
+
+        # Assessment prep task with waiting_on does not surface as duplicate raw assessment
+        cid = academics.save_course(self.db, 'OS', code='CS 344', today=now.date())
+        aid = academics.save_assessment(
+            self.db, cid, 'Quiz 2', due_day=now.date().isoformat(), due_time='23:59',
+        )
+        prep_wid = academics.create_prep_task(self.db, aid)
+        worklog.update(self.db, prep_wid, waiting_on='TA clarification')
+        up_after_prep_wait = worklog.next_up(self.db, now=now, limit=10)
+        self.assertFalse(any(i.get('assessment_id') == aid for i in up_after_prep_wait))
+
+        # True legacy schema without waiting_on migrates cleanly and preserves rows
+        import sqlite3
+        legacy = sqlite3.connect(':memory:')
+        self.addCleanup(legacy.close)
+        legacy.executescript("""
+            CREATE TABLE work_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task TEXT NOT NULL,
+                profile TEXT NOT NULL,
+                created INTEGER NOT NULL,
+                updated INTEGER NOT NULL,
+                action TEXT NOT NULL DEFAULT '',
+                resource TEXT NOT NULL DEFAULT '',
+                outcome TEXT NOT NULL DEFAULT '',
+                result TEXT NOT NULL DEFAULT '',
+                first_work INTEGER,
+                source TEXT NOT NULL
+            );
+            CREATE TABLE sessions (start INTEGER PRIMARY KEY, finish INTEGER, task TEXT, profile TEXT,
+                planned_minutes INTEGER DEFAULT 0, status TEXT DEFAULT '', outcome TEXT DEFAULT '',
+                note TEXT DEFAULT '', fatigue INTEGER);
+            CREATE TABLE timer_breaks (session INTEGER PRIMARY KEY, paused INTEGER, resumed INTEGER);
+            CREATE TABLE subtasks (id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT NOT NULL,
+                title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE goals (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
+            CREATE TABLE slots (key TEXT PRIMARY KEY);
+            INSERT INTO work_items (task, profile, created, updated, source)
+            VALUES ('Legacy task', 'research', 100, 100, 'manual');
+        """)
+        worklog.migrate(legacy)
+        legacy_row = worklog.get(legacy, 1)
+        self.assertEqual(legacy_row['task'], 'Legacy task')
+        self.assertEqual(legacy_row['waiting_on'], '')

@@ -457,6 +457,61 @@ class AppIntegrationTests(unittest.TestCase):
             self.assertIn('Snooze 10 min', actions)
             self.assertIn('Skip', actions)
 
+        # shrink_scheduled preserves an existing non-empty action and calls window.focus_smaller
+        wid_existing = worklog.create(app.db, 'Write thesis', 'research', action='Edit section 2', now=now)
+        fake_win = unittest.mock.MagicMock()
+        app.window = fake_win
+        with patch.object(app, '_show_focus') as show_focus:
+            app.shrink_scheduled(wid_existing)
+            show_focus.assert_called_once()
+            fake_win.focus_smaller.assert_called_once_with(wid_existing)
+        self.assertEqual(worklog.get(app.db, wid_existing)['action'], 'Edit section 2')
+        app.window = None
+
+    def test_waiting_unblock_and_break_topic_helpers_headless(self):
+        from types import SimpleNamespace
+        import ui
+
+        app = self.app
+        now = int(time.time())
+        cid = academics.save_course(app.db, 'Networks', code='CS 425', today=dt.date.today())
+        t1 = academics.add_topic(app.db, cid, 'TCP Congestion Control')
+        wid = worklog.create(app.db, 'Study TCP', 'research', course_id=cid, now=now)
+
+        # Marking waiting_on clears resume_id if matching
+        app.resume_id = wid
+        app.update_work(wid, waiting_on='TA office hours', outcome='Blocked')
+        self.assertIsNone(app.resume_id)
+        self.assertEqual([w['id'] for w in worklog.list_waiting(app.db)], [wid])
+
+        # Unblocking via DashboardWindow._unblock_work clears waiting_on and Blocked outcome
+        win = SimpleNamespace(app=app)
+        ui.DashboardWindow._unblock_work(win, wid)
+        item = worklog.get(app.db, wid)
+        self.assertEqual(item['waiting_on'], '')
+        self.assertEqual(item['outcome'], '')
+
+        # Unblocking preserves 'Progress' outcome if item was already in progress
+        wid_prog = worklog.create(app.db, 'Draft lab', 'research', now=now)
+        app.update_work(wid_prog, waiting_on='Partner push', outcome='Progress')
+        ui.DashboardWindow._unblock_work(win, wid_prog)
+        prog_item = worklog.get(app.db, wid_prog)
+        self.assertEqual(prog_item['waiting_on'], '')
+        self.assertEqual(prog_item['outcome'], 'Progress')
+
+        # Break course topic cycle helper updates DB, break_feedback, and refreshes strip
+        feedback_msgs = []
+        refreshed = []
+        break_win = SimpleNamespace(
+            app=app,
+            break_feedback=SimpleNamespace(set_text=lambda txt: feedback_msgs.append(txt)),
+            _refresh_break_topics=lambda: refreshed.append(True),
+        )
+        ui.DashboardWindow._cycle_break_topic(break_win, t1)
+        self.assertEqual(academics.list_topics(app.db, cid)[0]['status'], 'in_class')
+        self.assertEqual(feedback_msgs[-1], 'Topic updated · In class')
+        self.assertEqual(len(refreshed), 1)
+
 
 if __name__ == '__main__':
     unittest.main()
