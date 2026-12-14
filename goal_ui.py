@@ -1,0 +1,293 @@
+"""Goal cards, progress and editing. Timers and manual work use the same work log."""
+import datetime as dt
+import time
+
+from gi.repository import Gtk, Pango
+
+import goals
+import worklog
+from core import format_duration
+
+
+def label(text, style='fd-muted'):
+    widget = Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+    widget.get_style_context().add_class(style)
+    return widget
+
+
+def button(text, callback, style='fd-plain'):
+    widget = Gtk.Button(label=text)
+    widget.get_style_context().add_class(style)
+    widget.connect('clicked', lambda *_: callback())
+    return widget
+
+
+def goal_id(combo):
+    return int(combo.get_active_id() or 0) or None
+
+
+def choices(combo, db, selected):
+    options = [(str(g['id']), g['name']) for g in goals.all_goals(db)
+               if goals.current(g, dt.date.today()) or g['id'] == selected]
+    combo.remove_all()
+    combo.append('0', 'No goal')
+    for gid, name in options:
+        combo.append(gid, name if len(name) <= 26 else name[:25] + '…')
+    if not combo.set_active_id(str(selected or 0)):
+        combo.set_active(0)
+    combo.set_visible(bool(options))
+
+
+def duration(value):
+    return format_duration(value) if value else '0m'
+
+
+def remaining(g):
+    if g['met']:
+        return 'Target met'
+    diff = g['required'] - g['progress']
+    when = 'today' if g['period'] == 'daily' else 'this week'
+    amount = duration(((diff + 59) // 60) * 60) if g['unit'] == 'minutes' else f"{diff} result{'s' if diff != 1 else ''}"
+    return f'{amount} left {when}'
+
+
+def next_goal(reports):
+    candidates = [g for g in reports if g['due'] and not g['met']]
+    return min(candidates, key=lambda g: (g['reminder'] or '24:00', g['period'] != 'daily',
+                                          g['progress'] / g['required']), default=None)
+
+
+class GoalsPage(Gtk.ScrolledWindow):
+    def __init__(self, window):
+        super().__init__()
+        self.win = window
+        self.app = window.app
+        self.db = self.app.db
+        self.last_update = 0
+        self.show_archived = False
+        self.show_templates = False
+        self.expanded = set()
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.box.set_border_width(18)
+        self.add(self.box)
+        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+    def refresh(self):
+        self.last_update = time.time()
+        for child in self.box.get_children():
+            child.destroy()
+        reports = goals.reports(self.db)
+        active = [g for g in reports if g['current']]
+        past = [g for g in reports if not g['current']]
+        top = Gtk.Box(spacing=8)
+        top.pack_start(label('Goals', 'fd-title'), True, True, 0)
+        if past:
+            top.pack_start(button('Active goals' if self.show_archived else f'Past goals  ·  {len(past)}',
+                                  self._toggle_past), False, False, 0)
+        else:
+            self.show_archived = False
+        if active and not self.show_archived:
+            caption = 'Hide templates' if self.show_templates else 'Templates'
+            top.pack_start(button(caption, self._toggle_templates), False, False, 0)
+        top.pack_end(button('+ New goal', self.edit, 'suggested-action'), False, False, 0)
+        self.box.pack_start(top, False, False, 0)
+        if (not active or self.show_templates) and not self.show_archived:
+            intro = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            intro.get_style_context().add_class('fd-card')
+            intro.add(label('What do you want to keep showing up for?', 'fd-section'))
+            intro.add(label('Pick a starting point. Change the name, target and days before saving.'))
+            for title, name, period, unit, target, action in (
+                ('CP practice   ·   30 min daily', 'CP practice', 'daily', 'minutes', 30, 'Open one problem and write a brute-force solution'),
+                ('Semester course   ·   3 hours weekly', '', 'weekly', 'minutes', 180, 'Open the last lecture and solve one example'),
+                ('Daily habit   ·   1 result', '', 'daily', 'results', 1, ''),
+            ):
+                template = dict(name=name, period=period, unit=unit, target=target, action=action)
+                intro.add(button(title, lambda t=template: self.edit(t), 'fd-template'))
+            self.box.pack_start(intro, False, False, 0)
+        if active and not self.show_archived:
+            first = next_goal(active)
+            caption = (f"Up next   ·   {first['name']}   ·   {remaining(first)}" if first else
+                       'No targets left for today. Extra work still counts.')
+            self.box.pack_start(label(caption, 'fd-note-box'), False, False, 0)
+        for g in (past if self.show_archived else active):
+            self.box.pack_start(self.card(g), False, False, 0)
+        self.box.show_all()
+
+    def _toggle_past(self):
+        self.show_archived = not self.show_archived
+        self.refresh()
+
+    def _toggle_templates(self):
+        self.show_templates = not self.show_templates
+        self.refresh()
+
+    def card(self, g):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.get_style_context().add_class('fd-card')
+        top = Gtk.Box(spacing=6)
+        top.pack_start(label(g['name'], 'fd-section'), True, True, 0)
+        top.pack_end(button('Edit', lambda: self.edit(g)), False, False, 0)
+        if g['current']:
+            top.pack_end(button('Log work', lambda: self.win._work_dialog(goal=g)), False, False, 0)
+            if not self.app.state:
+                top.pack_end(button('Start 10 min', lambda: self.win.start_goal(g), 'fd-pill-active'), False, False, 0)
+                if g['unit'] == 'results' and not g['met']:
+                    top.pack_end(button('Mark done', lambda: self.check_in(g), 'suggested-action'), False, False, 0)
+        box.pack_start(top, False, False, 0)
+        daily = g['period'] == 'daily'
+        result_unit = 'result' if g['target'] == 1 else 'results'
+        target = (f"{duration(g['progress'])} of {duration(g['required'])}" if g['unit'] == 'minutes'
+                  else f"{g['progress']} of {g['target']} {result_unit}")
+        status = remaining(g) if g['due'] or g['met'] else 'Rest day'
+        if not g['current']:
+            status = 'Archived' if g['archived'] else 'Ended'
+        schedule = 'Every day' if g['weekdays'] == '0123456' else ' '.join(
+            ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[int(i)] for i in g['weekdays'])
+        if g['reminder']:
+            schedule += ('   ·   Auto ' if g['automatic'] else '   ·   Remind ') + g['reminder']
+        if g['until_day']:
+            schedule += '   ·   Until ' + g['until_day']
+        box.add(label(f"{g['period'].title()}   ·   {target}   ·   {status}      /      {schedule}", 'fd-goal-line'))
+        bar = Gtk.ProgressBar(fraction=min(1, g['progress'] / g['required']))
+        if g['met']:
+            bar.get_style_context().add_class('fd-met')
+        box.add(bar)
+        grid = Gtk.Box(spacing=6, homogeneous=True)
+        for d in g['week_days']:
+            day = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            day.get_style_context().add_class('fd-day')
+            if d['met']:
+                day.get_style_context().add_class('fd-day-met')
+            value = duration(d['seconds']) if g['unit'] == 'minutes' else str(d['done'])
+            day.add(Gtk.Label(label=d['day'].strftime('%a %d')))
+            day.add(Gtk.Label(label=value if d['due'] or d['seconds'] or d['done'] else '–'))
+            day.set_tooltip_text(f"{d['day']}   ·   {duration(d['seconds'])}   ·   {d['done']} done")
+            grid.pack_start(day, True, True, 0)
+        box.add(grid)
+        totals = (f"Today {duration(g['today'])}    ·    Week {duration(g['week'])}    ·    Month {duration(g['month'])}"
+                  f"    ·    All time {duration(g['total'])}    ·    {g['done']} done")
+        if daily and g['current']:
+            due = [d for d in g['week_days'] if d['due']]
+            if due:
+                totals += f"    ·    {sum(d['met'] for d in due)}/{len(due)} days met"
+        totals_label = label(totals)
+        totals_label.set_tooltip_text(f"Timer {duration(g['total'] - g['manual'])}   ·   Manual {duration(g['manual'])}")
+        box.add(totals_label)
+        history = Gtk.Expander(label='History and unfinished work')
+        history.connect('notify::expanded', self._history, g)
+        box.add(history)
+        if g['id'] in self.expanded:
+            history.set_expanded(True)
+        return box
+
+    def check_in(self, goal):
+        appt = goals.pending_today(self.db, goal['id'])
+        if appt:
+            wid = appt['work_id']
+        else:
+            wid = worklog.create(self.db, goal['name'], 'research', source='manual log', goal_id=goal['id'])
+        self.app.update_work(wid, outcome='Done')
+        self.win.feedback('Result saved', 'Edit it in History or Today to add time or notes.')
+
+    def _history(self, expander, _spec, goal):
+        if not expander.get_expanded():
+            self.expanded.discard(goal['id'])
+            if expander.get_child():
+                expander.get_child().destroy()
+            return
+        self.expanded.add(goal['id'])
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        content.add(label(f"All time   ·   Timer {duration(goal['total'] - goal['manual'])}   ·   Manual {duration(goal['manual'])}"))
+        weeks = Gtk.Box(spacing=6, homogeneous=True)
+        for week in goal['weeks']:
+            title = week['start'].strftime('Week of %d %b')
+            column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            column.add(label(title))
+            column.add(label(f"{duration(week['seconds'])}   ·   {week['done']} done", 'fd-goal-line'))
+            weeks.add(column)
+        content.add(weeks)
+        records = worklog.list_work(self.db, goal_id=goal['id'])
+        log = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.win._render_work(log, records[:12], history=True)
+        content.add(log)
+        if len(records) > 12:
+            def show_all():
+                self.win._render_work(log, records, history=True)
+                more.hide()
+            more = button(f'Show all {len(records)} items', show_all)
+            content.add(more)
+        expander.add(content)
+        content.show_all()
+
+    def edit(self, item=None):
+        item = item or {}
+        gid = item.get('id')
+        dlg = Gtk.Dialog(title='Edit goal' if gid else 'New goal', transient_for=self.win, modal=True)
+        dlg.set_default_size(540, 490)
+        if gid:
+            dlg.add_button('Restore' if item['archived'] else 'Archive', 1)
+        dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save goal', Gtk.ResponseType.OK)
+        dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
+        grid = Gtk.Grid(column_spacing=12, row_spacing=10, margin=18)
+        dlg.get_content_area().add(grid)
+
+        def field(row, title, widget):
+            caption = label(title)
+            caption.set_line_wrap(False)
+            grid.attach(caption, 0, row, 1, 1)
+            grid.attach(widget, 1, row, 1, 1)
+            return widget
+
+        name = field(0, 'Goal', Gtk.Entry(text=item.get('name',''), placeholder_text='CP practice, CS 747…', max_length=70))
+        name.set_hexpand(True)
+        action = field(1, 'First step', Gtk.Entry(text=item.get('action',''), placeholder_text='One easy action to start'))
+        line = Gtk.Box(spacing=6)
+        amount = Gtk.SpinButton.new_with_range(1, 10080, 1)
+        amount.set_value(item.get('target', 30))
+        line.add(amount)
+        unit, period = Gtk.ComboBoxText(), Gtk.ComboBoxText()
+        for combo, opts, key in ((unit, [('minutes', 'min'), ('results', 'results')], 'unit'),
+                                 (period, [('daily', 'per day'), ('weekly', 'per week')], 'period')):
+            for code, title in opts:
+                combo.append(code, title)
+            combo.set_active_id(item.get(key, opts[0][0]))
+            line.add(combo)
+        field(2, 'Target', line)
+        days = Gtk.Box(spacing=2, homogeneous=True)
+        for i, day in enumerate(('Mo','Tu','We','Th','Fr','Sa','Su')):
+            btn = Gtk.ToggleButton(label=day, active=str(i) in item.get('weekdays', '0123456'))
+            btn.get_style_context().add_class('fd-mini')
+            days.add(btn)
+        field(3, 'Days', days)
+        reminder = field(4, 'Reminder', Gtk.Entry(text=item.get('reminder',''), placeholder_text='HH:MM  ·  optional'))
+        auto = Gtk.CheckButton(label='Start 10 min of Research automatically', active=bool(item.get('automatic')))
+        grid.attach(auto, 1, 5, 1, 1)
+        end = field(6, 'End date', Gtk.Entry(text=item.get('until_day',''), placeholder_text='YYYY-MM-DD  ·  optional'))
+        hint = label('Mark work Done to count a result.\nReminders stop when you meet the target.')
+        hint.set_line_wrap(False)
+        grid.attach(hint, 0, 7, 2, 1)
+        error = label('')
+        grid.attach(error, 0, 8, 2, 1)
+        dlg.show_all()
+        while True:
+            response = dlg.run()
+            if response == 1 and gid:
+                goals.archive(self.db, gid, not item['archived'])
+                self.show_archived = False
+                break
+            if response != Gtk.ResponseType.OK:
+                dlg.destroy()
+                return
+            try:
+                goals.save(self.db, name.get_text(), period.get_active_id(), unit.get_active_id(),
+                           amount.get_value_as_int(),
+                           ''.join(str(i) for i,b in enumerate(days.get_children()) if b.get_active()),
+                           action.get_text(), reminder.get_text(), auto.get_active(), end.get_text(), gid)
+                self.show_templates = False
+                if not gid:
+                    self.show_archived = False
+                break
+            except ValueError as exc:
+                error.set_text(str(exc))
+        dlg.destroy()
+        self.win.refresh_all()

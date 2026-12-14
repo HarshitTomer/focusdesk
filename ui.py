@@ -10,6 +10,8 @@ import study
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gtk, GLib, Gdk, Gio, Pango
+import goals
+import goal_ui
 
 from core import (
     CONF,
@@ -85,11 +87,18 @@ button.fd-pill, button.fd-mini, button.fd-plain, button.fd-nav-item {
 }
 button.fd-mini { padding: 3px 8px; color: #5955a2; }
 button.fd-nav-item { padding: 4px 16px; font-size: 14px; border-radius: 8px; }
+.fd-goal-line { color: #484675; font-weight: 500; }
+.fd-day { background: #f3f3f9; border-radius: 8px; padding: 7px 1px; }
+.fd-day label { color: #575d77; font-size: 13px; }
+.fd-day-met { background: #dcf5ed; }
+.fd-day-met label { color: #176e59; font-weight: 600; }
+.fd-met progress { background: #1b927c; }
 button.fd-nav-item.fd-current { background: white; color: #4c42ad; border-color: #e1e1ef; box-shadow: 0 1px 2px rgba(50,43,100,0.08); }
 button.fd-pill:hover, button.fd-plain:hover, button.fd-mini:hover, button.fd-nav-item:hover {
     color: #493dac; background: #edeafb;
 }
 button.fd-version { color: #646982; background: #f1f2f7; font-size: 12px; padding: 1px 7px; min-height: 18px; border-radius: 6px; }
+button.fd-template { color: #4f47a1; background: #f5f4ff; border-color: #dedcf7; padding: 10px; }
 button.fd-warn { color: #904809; background: #fff2df; }
 button.fd-pill-active, button:checked { color: #493dac; background: #ebe9ff; border-color: #d5d0ff; }
 button.suggested-action, button.suggested-action label {
@@ -389,6 +398,8 @@ class DashboardWindow(Gtk.Window):
         for page in (self._build_focus_tab, self._build_rules_tab, self._build_insights_tab,
                      self._build_timeline_tab, self._build_setup_tab):
             self.notebook.append_page(page(), None)
+        self.goals_page = goal_ui.GoalsPage(self)
+        self.notebook.append_page(self.goals_page, None)
         self._build_footer(root)
         self.connect('delete-event', lambda *_: self.save_pending_break_notes())
         self.show_all()
@@ -410,7 +421,7 @@ class DashboardWindow(Gtk.Window):
 
         nav = styled(Gtk.Box(spacing=2), 'fd-nav')
         self.nav_buttons = {}
-        for page, title in ((0, 'Focus'), (2, 'Review'), (1, 'Settings')):
+        for page, title in ((0, 'Focus'), (5, 'Goals'), (2, 'Review'), (1, 'Settings')):
             button = make_button(title, lambda p=page: self.notebook.set_current_page(p), 'fd-nav-item')
             nav.pack_start(button, False, False, 0)
             self.nav_buttons[page] = button
@@ -454,7 +465,7 @@ class DashboardWindow(Gtk.Window):
             else:
                 ctx.remove_class('fd-current')
         clear_children(self.subnav)
-        if section == 0:
+        if section in (0, 5):
             self.subnav.hide()
             return
         options = ((2, 'Insights'), (3, 'Timeline')) if section == 2 else (
@@ -571,6 +582,9 @@ class DashboardWindow(Gtk.Window):
         self.quick_btn = make_button('Just 10 min', lambda: self._on_start_clicked(10))
         start_row.pack_start(self.quick_btn, False, False, 0)
         start_row.pack_start(make_button('Plan ahead', self._plan_ready, 'fd-plain'), False, False, 0)
+        self.goal_choice = Gtk.ComboBoxText()
+        self.goal_choice.set_tooltip_text('Count this work toward a long-term goal')
+        start_row.pack_start(self.goal_choice, False, False, 0)
         form.pack_start(start_row, False, False, 0)
 
         # 2. Active Focus Hero Box
@@ -716,6 +730,8 @@ class DashboardWindow(Gtk.Window):
         self.park_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
 
         self.today_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.next_goal = styled(Gtk.Box(spacing=8), 'fd-note-box')
+        self.today_card.pack_start(self.next_goal, False, False, 0)
         self.today_card.set_margin_top(4)
         today_head = Gtk.Box(spacing=8)
         self.today_summary_label = Gtk.Label(label='Today', xalign=0, wrap=True)
@@ -963,18 +979,24 @@ class DashboardWindow(Gtk.Window):
             self._refresh_timeline()
         elif page_num == 4:
             self._refresh_setup()
+        elif page_num == 5:
+            self.goals_page.refresh()
 
     def tick_update(self):
         if self.notebook.get_current_page() == 1:
             self._refresh_open_apps()
         if self.notebook.get_current_page() == 4:
             self._refresh_browser_status()
+        if self.notebook.get_current_page() == 5 and time.time() - self.goals_page.last_update >= 15 and self.app.state:
+            self.goals_page.refresh()
         if self._next_deadline and self._next_deadline <= time.time() and self.notebook.get_current_page() == 2:
             self._refresh_study()
         if self._day != dt.date.today():
             self._day = dt.date.today()
             self.date_label.set_text(self._day.strftime('%A  ·  %d %B').upper())
             self._refresh_today_card()
+            if self.notebook.get_current_page() == 5:
+                self.goals_page.refresh()
         self._refresh_header()
         self._refresh_hero_dynamic()
 
@@ -994,6 +1016,8 @@ class DashboardWindow(Gtk.Window):
             self._refresh_timeline()
         elif page == 4:
             self._refresh_setup()
+        elif page == 5:
+            self.goals_page.refresh()
 
     def _refresh_header(self):
         phase = self.app.state.get('phase', 'ready')
@@ -1056,10 +1080,15 @@ class DashboardWindow(Gtk.Window):
                 self._select_work(worklog.get(self.app.db, self.app.resume_id))
             self._sync_ready_pills()
         elif phase == 'focus':
-            self.active_task_label.set_text(self.app.state.get('task', ''))
+            goal = goals.get(self.app.db, item['goal_id']) if item and item['goal_id'] else None
+            task = self.app.state.get('task', '')
             cue = self.app.cue()
+            context = [goal['name']] if goal else []
+            if task != cue and task not in context:
+                context.append(task)
+            self.active_task_label.set_text('   ·   '.join(context))
             self.active_carry_label.set_text(cue)
-            self.active_task_label.set_visible(cue != self.app.state.get('task'))
+            self.active_task_label.set_visible(bool(context) and context != [cue])
             self.advance_btn.set_visible(bool(self.app.state.get('carry_note') or list_subtasks(
                 self.app.db, self.app.state['task'], True, self.app.state.get('work_id'))))
             self.open_btn.set_visible(bool(item and item['resource']))
@@ -1150,6 +1179,7 @@ class DashboardWindow(Gtk.Window):
             default = ''
         self.goal_entry.set_text(item['task'] if item else default)
         self.selected_work = item['id'] if item else None
+        goal_ui.choices(self.goal_choice, self.app.db, item['goal_id'] if item else None)
         self.first_entry.set_text(item['action'] if item else '')
         self._refresh_steps()
         self._sync_ready_pills()
@@ -1320,13 +1350,28 @@ class DashboardWindow(Gtk.Window):
     def _on_start_clicked(self, minutes=None):
         task = self._current_task_name()
         action = self.first_entry.get_text().strip()
+        gid = goal_ui.goal_id(self.goal_choice)
+        if gid and not self.goal_entry.get_text().strip():
+            goal = goals.get(self.app.db, gid)
+            task, action = goal['name'], action or goal['action']
         if not self.selected_work:
             self.app.update_config(lambda d: d.update(task=task, minutes=self.selected_minutes, profile=self.selected_profile))
         if self.selected_work:
-            self.app.update_work(self.selected_work, action=action)
+            self.app.update_work(self.selected_work, action=action, goal_id=gid)
         self.app.start(overrides={'task': task, 'minutes': minutes or self.selected_minutes,
                                   'profile': self.selected_profile, 'action': action,
-                                  'work_id': self.selected_work})
+                                  'work_id': self.selected_work, 'goal_id': gid})
+
+    def start_goal(self, goal):
+        if self.app.state or self.app.starting:
+            return
+        self.notebook.set_current_page(0)
+        appt = goals.pending_today(self.app.db, goal['id'])
+        if appt:
+            self.app.schedule_action(appt['key'], 'requested')
+            return
+        self.app.start(overrides={'task': goal['name'], 'action': goal['action'],
+                                  'minutes': 10, 'goal_id': goal['id'], 'profile': self.selected_profile})
 
     def _confirm_start(self):
         self.app.update_work(self.app.state['work_id'], first_work=int(time.time()))
@@ -1383,7 +1428,7 @@ class DashboardWindow(Gtk.Window):
         if item:
             self._work_dialog(item)
 
-    def _work_dialog(self, item=None, plan=False):
+    def _work_dialog(self, item=None, plan=False, goal=None):
         title = 'Set up next start' if plan else ('Edit work' if item else 'Log work')
         dlg = Gtk.Dialog(title=title, transient_for=self, modal=True)
         dlg.set_default_size(480, -1)
@@ -1393,18 +1438,37 @@ class DashboardWindow(Gtk.Window):
         area.set_spacing(8)
         area.set_border_width(16)
 
-        def field(label, widget):
+        def field(label, widget, parent=area):
             caption = Gtk.Label(label=label, xalign=0)
             caption.get_style_context().add_class('fd-muted')
-            area.pack_start(caption, False, False, 0)
-            area.pack_start(widget, False, False, 0)
+            parent.pack_start(caption, False, False, 0)
+            parent.pack_start(widget, False, False, 0)
             return widget
 
-        task = field('Intended result', Gtk.Entry(text=item['task'] if item else self._current_task_name() if plan else ''))
+        initial_task = item['task'] if item else self._current_task_name() if plan else goal['name'] if goal else ''
+        task = field('Intended result', Gtk.Entry(text=initial_task))
         task.set_editable(not item)
+        choice = Gtk.ComboBoxText()
+        selected = item['goal_id'] if item else goal['id'] if goal else None
+        if plan and not self.app.state:
+            selected = goal_ui.goal_id(self.goal_choice)
+        goal_ui.choices(choice, self.app.db, selected)
+        if choice.get_visible():
+            field('Long-term goal', choice)
+        manual = not plan and (not item or item['source'] == 'manual log')
+        if manual:
+            line = Gtk.Box(spacing=8)
+            date = Gtk.Entry(text=(item and item['manual_day']) or
+                             (dt.date.fromtimestamp(item['created']) if item else dt.date.today()).isoformat())
+            minutes = Gtk.SpinButton.new_with_range(0, 1440, 1)
+            minutes.set_value(item['manual_minutes'] if item else 0)
+            line.pack_start(date, True, True, 0)
+            line.pack_start(minutes, False, False, 0)
+            line.pack_start(Gtk.Label(label='min'), False, False, 0)
+            field('Date and extra time outside timers', line)
         outcome = Gtk.ComboBoxText()
-        for choice in ('Unknown', *worklog.OUTCOMES):
-            outcome.append_text(choice)
+        for value in ('Unknown', *worklog.OUTCOMES):
+            outcome.append_text(value)
         outcome.set_active(worklog.OUTCOMES.index(item['outcome']) + 1 if item and item['outcome'] else 0)
         if not plan:
             field('Outcome', outcome)
@@ -1412,8 +1476,15 @@ class DashboardWindow(Gtk.Window):
         initial = item['action'] if item else ''
         if plan and not self.app.state:
             initial = self.first_entry.get_text()
-        action = field('Next action', Gtk.Entry(text=initial))
-        pin = field('Pinned work · absolute path or web link', Gtk.Entry(text=item['resource'] if item else ''))
+        extras = area
+        if not plan:
+            fold = Gtk.Expander(label='Next action and pinned work')
+            fold.set_expanded(bool(initial or (item and item['resource'])))
+            extras = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            fold.add(extras)
+            area.pack_start(fold, False, False, 0)
+        action = field('Next action', Gtk.Entry(text=initial), extras)
+        pin = field('Pinned work · absolute path or web link', Gtk.Entry(text=item['resource'] if item else ''), extras)
         if plan:
             when = field('Next occurrence · HH:MM, or leave empty to start manually', Gtk.Entry())
             auto = Gtk.CheckButton(label='Automatically apply protection at that time')
@@ -1428,6 +1499,8 @@ class DashboardWindow(Gtk.Window):
                 error.set_text('Enter an intended result.')
                 continue
             try:
+                if manual:
+                    worklog.validate_log(date.get_text().strip(), minutes.get_value_as_int())
                 if resource and (not item or item['resource'] != resource):
                     worklog.resource_uri(resource)
                 planned = worklog.next_time(when.get_text()) if plan and when.get_text().strip() else None
@@ -1436,7 +1509,9 @@ class DashboardWindow(Gtk.Window):
                 continue
             wid = item['id'] if item else worklog.create(self.app.db, name, self.selected_profile,
                                                          'plan' if plan else 'manual log')
-            updates = dict(action=action.get_text().strip(), resource=resource)
+            updates = dict(action=action.get_text().strip(), resource=resource, goal_id=goal_ui.goal_id(choice))
+            if manual:
+                updates.update(manual_day=date.get_text().strip(), manual_minutes=minutes.get_value_as_int())
             if plan:
                 if not self.app.state:
                     updates['profile'] = self.selected_profile
@@ -1473,6 +1548,15 @@ class DashboardWindow(Gtk.Window):
             label = Gtk.Label(label=f"{status}   ·   {item['task']}", xalign=0, wrap=True, max_width_chars=48)
             text.pack_start(label, False, False, 0)
             lines = []
+            if item.get('goal_name') and item['goal_name'] != item['task']:
+                lines.append('Goal · ' + item['goal_name'])
+            times = []
+            if item['timer_seconds']:
+                times.append(f"{format_duration(item['timer_seconds'])} on timer")
+            if item['manual_minutes']:
+                times.append(f"{item['manual_minutes']} min outside timers")
+            if times:
+                lines.append('   ·   '.join(times))
             if item['result']:
                 lines.append(item['result'])
             if item['action'] and status != 'Done':
@@ -1486,7 +1570,7 @@ class DashboardWindow(Gtk.Window):
                 mode = 'Automatic' if item['automatic'] else 'Reminder'
                 lines.append(f"{date} · {mode} · {item['decision']}")
             if history:
-                stamp = dt.datetime.fromtimestamp(item['updated']).strftime('%d %b')
+                stamp = item['manual_day'] or dt.datetime.fromtimestamp(item['updated']).strftime('%d %b')
                 lines.append(f"{stamp} · {item['timers']} timers · {item['source']}")
                 if item['first_work']:
                     lines.append('Started work · ' + dt.datetime.fromtimestamp(item['first_work']).strftime('%d %b %H:%M'))
@@ -1516,6 +1600,25 @@ class DashboardWindow(Gtk.Window):
             self._on_start_clicked()
 
     def _refresh_today_card(self):
+        gid = goal_ui.goal_id(self.goal_choice)
+        if not self.selected_work and gid:
+            selected = goals.get(self.app.db, gid)
+            if not selected or not goals.current(selected, dt.date.today()):
+                gid = None
+        goal_ui.choices(self.goal_choice, self.app.db, gid)
+        clear_children(self.next_goal)
+        if not self.app.state:
+            reports = goals.reports(self.app.db)
+            suggested = goal_ui.next_goal(reports)
+            if suggested:
+                title = f"{suggested['name']}   ·   {goal_ui.remaining(suggested)}"
+                self.next_goal.pack_start(goal_ui.label(title, 'fd-goal-line'), True, True, 0)
+                self.next_goal.pack_end(make_button('Start 10 min', lambda: self.start_goal(suggested), 'fd-mini'), False, False, 0)
+            elif any(g['due'] for g in reports):
+                self.next_goal.add(goal_ui.label('All of today’s targets met.', 'fd-goal-line'))
+        self.next_goal.set_visible(bool(self.next_goal.get_children()))
+        if self.next_goal.get_visible():
+            self.next_goal.show_all()
         start = int(dt.datetime.combine(dt.date.today(), dt.time.min).timestamp())
         items = worklog.list_work(self.app.db, start, today=dt.date.today().isoformat())
         done = sum(w['outcome'] == 'Done' for w in items)
@@ -2199,7 +2302,7 @@ class DashboardWindow(Gtk.Window):
             buttons=Gtk.ButtonsType.NONE,
             text='Delete saved local activity and session history?',
         )
-        dlg.format_secondary_text('This clears activity, plans, results, study comparisons, events, steps and saved thoughts. Recurring schedules and rules are preserved.')
+        dlg.format_secondary_text('This clears goals and their reminders, activity, plans, results, study comparisons, events, steps and saved thoughts. Other recurring schedules and rules are preserved.')
         dlg.add_buttons('Keep History', Gtk.ResponseType.CANCEL, 'Delete History', Gtk.ResponseType.OK)
         if dlg.run() == Gtk.ResponseType.OK:
             if self.app.state or self.app.starting:

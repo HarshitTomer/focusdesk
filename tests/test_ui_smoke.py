@@ -17,6 +17,7 @@ gi.require_version('Gdk', '3.0')
 from gi.repository import Gtk, GLib
 
 import core
+import goals
 import worklog
 import study
 import desk
@@ -136,6 +137,77 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(stale.returncode, 1)
             self.assertIn('stale', stale.stdout)
             self.assertNotIn('Running:', stale.stdout)
+
+    def test_goal_setup_log_and_timer(self):
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = desk.App(conf_dir=root/'conf', data_dir=root/'data', run_dir=root/'run',
+                           guard_fn=lambda op='status', minutes=0: {'end': int(time.time()) + minutes * 60, 'domains': []},
+                           enable_tray=False, enable_desktop=False, enable_timer=False)
+            self.addCleanup(app.db.close)
+            self.addCleanup(app.lock.close)
+            self.addCleanup(app.cmd.close)
+            self.addCleanup(ui.dismiss_popup)
+            app.desktop = FakeDesktop()
+            app.clients = lambda: [{'family': 'chromium'}]
+            app.dashboard()
+            win = app.window
+            self.addCleanup(win.destroy)
+            win.nav_buttons[5].clicked()
+
+            def respond(title, update):
+                dialog = next(d for d in Gtk.Window.list_toplevels() if d.get_title() == title)
+                try:
+                    update(dialog.get_content_area())
+                finally:
+                    dialog.response(Gtk.ResponseType.OK)
+                return False
+
+            def goal_fields(area):
+                grid = area.get_children()[0]
+                grid.get_child_at(1, 0).set_text('Practice')
+                grid.get_child_at(1, 1).set_text('Choose one problem')
+            GLib.idle_add(respond, 'New goal', goal_fields)
+            win.goals_page.edit()
+            goal = goals.all_goals(app.db)[0]
+            self.assertEqual(goal['name'], 'Practice')
+            self.assertTrue(win.next_goal.get_visible())
+
+            def log_fields(area):
+                row = next(w for w in area.get_children() if isinstance(w, Gtk.Box) and
+                           any(isinstance(child, Gtk.SpinButton) for child in w.get_children()))
+                row.get_children()[1].set_value(12)
+            GLib.idle_add(respond, 'Log work', log_fields)
+            win._work_dialog(goal=goal)
+            self.assertEqual(goals.reports(app.db)[0]['today'], 720)
+            win.start_goal(goal)
+            while app.starting:
+                Gtk.main_iteration_do(False)
+            self.assertEqual(win.notebook.get_current_page(), 0)
+            self.assertEqual(app.cue(), 'Choose one problem')
+            self.assertEqual(worklog.get(app.db, app.state['work_id'])['goal_id'], goal['id'])
+            app.finish_early()
+            win.outcome_buttons['Done'].clicked()
+            self.assertEqual(goals.reports(app.db)[0]['done'], 1)
+            app.skip_break()
+            win.goal_choice.set_active_id(str(goal['id']))
+            win.goal_entry.set_text('Round 2')
+            win._on_start_clicked()
+            while app.starting:
+                Gtk.main_iteration_do(False)
+            self.assertEqual(worklog.get(app.db, app.state['work_id'])['goal_id'], goal['id'])
+            app.stop()
+            hid = goals.save(app.db, 'Read one chapter', 'daily', 'results', 1)
+            win.nav_buttons[5].clicked()
+            win.goals_page.check_in(goals.get(app.db, hid))
+            habit = next(g for g in goals.reports(app.db) if g['id'] == hid)
+            self.assertTrue(habit['met'])
+            self.assertEqual(habit['total'], 0)
+            win.goals_page.expanded.add(hid)
+            win.goals_page.refresh()
+            self.assertEqual(len(worklog.list_work(app.db, goal_id=hid)), 1)
 
     def test_dashboard_interactive_callbacks_and_tabs(self):
         ok, _ = Gtk.init_check([])

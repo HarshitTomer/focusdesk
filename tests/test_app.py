@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import core
+import goals
 import worklog
 import version
 import datetime as dt
@@ -260,6 +261,50 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertEqual(app.desktop.minimized_count, 1)
         self.assertEqual(core.event_counts(app.db, 0)['minimize'], 1)
         self.assertFalse(app.db.execute('SELECT * FROM activity').fetchall())
+
+    @patch('desk.locked', return_value=False)
+    def test_goal_reminders_snooze_and_automatic_start(self, lock):
+        app = self.app
+        app.cfg['schedule'] = []
+        now = dt.datetime.combine(dt.date.today(), dt.time(14, 0))
+        gid = goals.save(app.db, 'CP practice', 'daily', 'minutes', 30,
+                         action='Solve A', reminder='14:00', automatic=True)
+        with patch.object(app, '_offer') as offer:
+            app.schedule(now - dt.timedelta(minutes=2), 1)
+        appt = offer.call_args.args[0]
+        self.assertEqual(worklog.get(app.db, appt['work_id'])['goal_id'], gid)
+        with patch('desk.time.time', return_value=now.timestamp()):
+            app.schedule_action(appt['key'], 'snoozed')
+        with patch.object(app, 'start') as start:
+            app.schedule(now, 1)
+            start.assert_not_called()
+            app.schedule(now + dt.timedelta(minutes=10), 1)
+            start.assert_called_once()
+            request = start.call_args.args[0]
+            self.assertEqual(request['minutes'], 10)
+            self.assertEqual(request['work_id'], appt['work_id'])
+        app.start(request, sync=True)
+        self.assertEqual(app.state['carry_note'], 'Solve A')
+        self.assertEqual(app.state['work_id'], appt['work_id'])
+        self.assertEqual(worklog.appointment(app.db, appt['key'])['decision'], 'protected')
+
+    def test_goal_sessions_break_gap_and_early_guard_release(self):
+        app = self.app
+        app.cfg['schedule'] = []
+        gid = goals.save(app.db, 'Practice', 'daily', 'minutes', 30)
+        now = int(time.time())
+        with patch('desk.time.time', return_value=now):
+            app.start(overrides={'task': 'A', 'goal_id': gid}, sync=True)
+        with patch('desk.time.time', return_value=now + 60):
+            app.finish_early()
+        with patch('desk.time.time', return_value=now + 180):
+            app.extend()
+        with patch('desk.time.time', return_value=now + 240):
+            self.guard_end = 0
+            app.step()
+        self.assertFalse(app.state)
+        self.assertEqual(goals.reports(app.db, now + 800)[0]['total'], 120)
+        self.assertEqual(core.recent_sessions(app.db)[0]['status'], 'stopped')
 
     def test_icon_rotation_does_not_leak_pngs(self):
         for sec in range(1500, 1485, -1):

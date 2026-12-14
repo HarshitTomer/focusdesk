@@ -9,6 +9,7 @@ import tempfile
 import time
 
 import worklog
+import goals
 
 RUN = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid()))) / 'focusdesk'
 CONF = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'focusdesk'
@@ -202,6 +203,7 @@ def setup(data_dir=None, conf_dir=None, run_dir=None):
     if 'status' not in cols:
         db.execute("ALTER TABLE sessions ADD COLUMN status TEXT DEFAULT ''")
     worklog.migrate(db)
+    goals.migrate(db)
     db.commit()
     return db
 
@@ -226,6 +228,8 @@ def due(slot, now, offset):
 
 
 def slot_identifier(slot):
+    if slot.get('goal_id'):
+        return f"goal-{slot['goal_id']}-{slot['time']}"
     payload = json.dumps(
         {
             'days': sorted(slot.get('days', [])),
@@ -301,18 +305,25 @@ def _day_bounds(day_date=None):
     return int(start_dt.timestamp()), int(end_dt.timestamp())
 
 
+def _timer_totals(db, lower, upper, only_completed=False):
+    rows = db.execute("""SELECT start,finish,status,paused,resumed FROM sessions
+                         LEFT JOIN timer_breaks ON session=start
+                         WHERE start < ? AND (finish > ? OR start >= ?)""", (upper, lower, lower))
+    elapsed = completed = stopped = count = 0
+    for start, finish, status, paused, resumed in rows:
+        done = status == 'completed' or (not status and (finish or 0) - start >= 60)
+        if start >= lower:
+            count += 1
+            completed += int(done)
+            stopped += int(status == 'stopped')
+        if not only_completed or done:
+            elapsed += sum(b - a for a, b in worklog.timer_intervals(start, finish, paused, resumed, lower, upper))
+    return elapsed, completed, stopped, count
+
+
 def completed_sessions_today(db):
-    start, end = _day_bounds()
-    row = db.execute(
-        """
-        SELECT count(*), coalesce(sum(max(0, coalesce(finish, start) - start)), 0)
-        FROM sessions
-        WHERE start >= ? AND start < ?
-          AND (status = 'completed' OR (status = '' AND coalesce(finish, start) - start >= 60))
-        """,
-        (start, end),
-    ).fetchone()
-    return (row[0] or 0, row[1] or 0)
+    seconds, completed, _, _ = _timer_totals(db, _day_bounds()[0], int(time.time()) + 1, only_completed=True)
+    return completed, seconds
 
 
 def metrics(db, days=7, now_ts=None):
@@ -350,21 +361,7 @@ def metrics(db, days=7, now_ts=None):
         ).fetchone()[0]
         or 0
     )
-    sess_rows = db.execute(
-        'SELECT start, finish, status FROM sessions WHERE start >= ? ORDER BY start DESC',
-        (since,),
-    ).fetchall()
-    focus_seconds = 0
-    completed = 0
-    stopped = 0
-    for start, finish, status in sess_rows:
-        end_ts = min(finish or now, now)
-        if end_ts > start:
-            focus_seconds += end_ts - start
-        if status == 'stopped':
-            stopped += 1
-        elif status == 'completed' or (not status and (finish or 0) - start >= 60):
-            completed += 1
+    focus_seconds, completed, stopped, total = _timer_totals(db, since, now)
     drained = (
         db.execute('SELECT count(*) FROM sessions WHERE start >= ? AND fatigue = 3', (since,)).fetchone()[0] or 0
     )
@@ -379,7 +376,7 @@ def metrics(db, days=7, now_ts=None):
         'focus_seconds': focus_seconds,
         'completed_sessions': completed,
         'stopped_sessions': stopped,
-        'total_sessions': len(sess_rows),
+        'total_sessions': total,
         'active_seconds': active_seconds,
         'idle_seconds': idle_seconds,
         'paper_seconds': paper_seconds,
@@ -483,29 +480,22 @@ def seven_day_rhythm(db, today=None):
     for offset in range(6, -1, -1):
         d = ref - dt.timedelta(days=offset)
         start, end = _day_bounds(d)
-        rows = db.execute(
-            "SELECT start, finish, status FROM sessions WHERE start >= ? AND start < ?",
-            (start, end),
-        ).fetchall()
-        sec = 0
-        done_cnt = 0
-        for s_ts, f_ts, status in rows:
-            if f_ts and f_ts > s_ts:
-                sec += f_ts - s_ts
-            if status == 'completed' or (not status and (f_ts or 0) - s_ts >= 60):
-                done_cnt += 1
+        sec, done_cnt, _, _ = _timer_totals(db, start, min(end, int(time.time())))
         out.append({'date': d, 'label': d.strftime('%a'), 'focus_seconds': sec, 'sessions': done_cnt})
     return out
 
 
 def recent_sessions(db, limit=15):
     rows = db.execute(
-        'SELECT start, finish, task, profile, outcome, note, fatigue, planned_minutes, status, work_id, result FROM sessions ORDER BY start DESC LIMIT ?',
+        """SELECT start, finish, task, profile, outcome, note, fatigue, planned_minutes, status,
+                  work_id, result, paused, resumed FROM sessions
+                  LEFT JOIN timer_breaks ON session=start ORDER BY start DESC LIMIT ?""",
         (limit,),
     ).fetchall()
     items = []
-    for start, finish, task, profile, outcome, note, fatigue, planned_minutes, status, work_id, result in rows:
-        dur = max(0, (finish or start) - start)
+    now = int(time.time())
+    for start, finish, task, profile, outcome, note, fatigue, planned_minutes, status, work_id, result, paused, resumed in rows:
+        dur = sum(b - a for a, b in worklog.timer_intervals(start, finish, paused, resumed, start, now))
         inferred_status = status or ('completed' if dur >= 60 else 'stopped')
         items.append(
             {
@@ -645,6 +635,8 @@ def export_history(db, dest_path):
     payload = {
         'exported_at': dt.datetime.now().isoformat(timespec='seconds'),
         'sessions': sessions,
+        'goals': goals.all_goals(db),
+        'timer_breaks': worklog.rows(db, 'SELECT * FROM timer_breaks ORDER BY session'),
         'work_items': worklog.list_work(db),
         'study_days': worklog.rows(db, 'SELECT * FROM study_days ORDER BY planned'),
         'appointments': worklog.rows(db, 'SELECT * FROM appointments ORDER BY planned'),

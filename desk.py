@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import worklog
+import goals
 import version
 
 from core import (
@@ -396,7 +397,7 @@ class App:
                 while self.db.execute('SELECT 1 FROM sessions WHERE start=?', (now,)).fetchone():
                     now += 1
                 wid = work_id or worklog.create(self.db, task, profile, action=overrides.get('action', ''),
-                                                resource=overrides.get('resource', ''))
+                                                resource=overrides.get('resource', ''), goal_id=overrides.get('goal_id'))
                 if not work_id:
                     self.db.execute('UPDATE subtasks SET work_id=? WHERE task=? AND work_id IS NULL', (wid, task))
                 worklog.update(self.db, wid, profile=profile)
@@ -570,6 +571,9 @@ class App:
             self.window.save_pending_break_notes()
         dismiss_popup()
         self.state.update(phase='focus', end=reply['end'], extended=True, domains=reply['domains'])
+        self.db.execute("""INSERT OR REPLACE INTO timer_breaks(session,paused,resumed)
+                           SELECT start,finish,? FROM sessions WHERE start=? AND finish IS NOT NULL""",
+                        (int(time.time()), self.state['start']))
         self.db.execute(
             "UPDATE sessions SET finish=?, status='active' WHERE start=?",
             (reply['end'], self.state['start']),
@@ -835,8 +839,9 @@ class App:
             return existing
         planned = dt.datetime.fromisoformat(key.split('/')[0] + 'T' + slot['time'])
         wid = worklog.create(self.db, slot.get('task') or self.cfg['task'],
-                             slot.get('profile', self.cfg['profile']), 'schedule',
-                             slot.get('action', ''), slot.get('resource', ''))
+                             slot.get('profile', self.cfg['profile']),
+                             'goal reminder' if slot.get('goal_id') else 'schedule',
+                             slot.get('action', ''), slot.get('resource', ''), goal_id=slot.get('goal_id'))
         worklog.book(self.db, wid, int(planned.timestamp()), slot.get('automatic', True), key)
         return worklog.appointment(self.db, key)
 
@@ -850,7 +855,10 @@ class App:
             worklog.decide(self.db, key, action)
         self.refresh_dashboard()
         if action == 'requested':
-            self.start({'work_id': appt['work_id'], 'appointment': key})
+            request = {'work_id': appt['work_id'], 'appointment': key}
+            if '/goal-' in key:
+                request['minutes'] = 10
+            self.start(request)
 
     def _offer(self, appt, title, duration=45):
         key = appt['key']
@@ -864,6 +872,8 @@ class App:
                 message += '\n' + steps[0]['title']
         mode = 'Automatic protection' if appt['automatic'] else 'Reminder only'
         profile = 'Closed work' if item['profile'] == 'closed' else 'Research'
+        if '/goal-' in key:
+            profile += '  ·  10 min'
         overlay(title, message, [
             ('Start now', lambda: self.schedule_action(key, 'requested')),
             ('Snooze 10 min', lambda: self.schedule_action(key, 'snoozed')),
@@ -876,8 +886,10 @@ class App:
         first_check = not self.previous_minute
         changed_minute = minute != self.previous_minute
         self.previous_minute = minute
+        slots = self.cfg['schedule']
         if changed_minute:
-            for slot in self.cfg['schedule']:
+            slots = slots + goals.reminder_slots(self.db, now)
+            for slot in slots:
                 if not slot.get('enabled', True):
                     continue
                 # Also catch today's slot when waking up across its start time.
@@ -902,14 +914,16 @@ class App:
             return
         if not changed_minute and all(a['due'] > stamp for a in pending):
             return
+        if not changed_minute and any('/goal-' in a['key'] for a in pending):
+            slots = slots + goals.reminder_slots(self.db, now)
         available = bool(self.desktop and not self.desktop.idle and not locked())
         busy = bool(self.state.get('phase') or self.starting)
         for appt in pending:
             key = appt['key']
             if '/' in key:
-                slot = next((s for s in self.cfg['schedule'] if slot_identifier(s) == key.split('/')[1]
+                slot = next((s for s in slots if slot_identifier(s) == key.split('/')[1]
                              and s.get('enabled', True)), None)
-                if not slot:
+                if not slot or ('/goal-' in key and key.split('/')[0] < now.date().isoformat()):
                     worklog.decide(self.db, key, 'cancelled')
                     continue
                 if appt['automatic'] != slot.get('automatic', True):
@@ -1051,6 +1065,12 @@ class App:
     def clear(self):
         dismiss_popup()
         self.unbroken = 0
+        if self.state.get('phase') == 'focus':
+            now = int(time.time())
+            with self.db:
+                self.db.execute("""UPDATE sessions SET finish=min(finish,?),
+                                 status=CASE WHEN finish<=? THEN 'completed' ELSE 'stopped' END
+                                 WHERE start=? AND status='active'""", (now, now, self.state['start']))
         if self.state.get('phase') == 'break':
             if self.window:
                 self.window.save_pending_break_notes()

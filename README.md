@@ -2,7 +2,7 @@
 
 Plan one result, protect time for it, and record what changed. Focusdesk connects a COSMIC panel timer, browser and app restrictions, recurring reminders, and a local work log. It runs offline. Opening a pinned web link uses your browser as usual.
 
-See the [start screen](docs/previews/ready.png), [active timer](docs/previews/focus.png), [reminder](docs/previews/popup.png) and [blocked tab](docs/previews/blocked.png) with sample data.
+See the [start screen](docs/previews/ready.png), [active timer](docs/previews/focus.png), [long-term goals](docs/previews/goals.png), [app controls](docs/previews/rules.png), [reminder](docs/previews/popup.png) and [blocked tab](docs/previews/blocked.png) with sample data.
 
 **Upgrading** — End active timers first. Run `bash install.sh` from this branch, then reload the extension in each browser. Existing settings and session history are retained. The first launch adds work records to the local database. Past sessions stay in session history without assigning them guessed results.
 
@@ -23,6 +23,17 @@ From the project folder, run `python3 desk.py status` to compare the running ser
 ### When Chrome says offline
 
 With Flatpak Google Chrome installed after Focusdesk, run `bash setup-flatpak-chrome.sh` from this folder as your desktop user. Check **Settings → Setup & version** or `focusdesk status` after a few seconds. If needed, reload Focusdesk Companion in Chrome. The Flatpak helper forwards the extension’s messages through a user-only Unix socket to the installed native host. It needs no browser filesystem override. The socket starts at login.
+
+## Habits, courses and long-term goals
+
+Open **Goals**. Choose a template for CP practice, a semester course or a daily habit. You can also use **New goal**. Give it a practical first step, choose a daily or weekly target in minutes or results, and select your practice days. An optional end date includes that day. For example, plan 30 minutes of CP practice each day and 180 minutes per week for one course.
+
+- **Start 10 min** launches a short session linked to that goal. For a more specific result, write it in Focus and select the goal beside **Plan ahead**. When you choose an unfinished item, its linked goal comes with it. **Edit** on an earlier work item can link all its timers to a goal.
+- **Log work** adds time outside timers, including on a past date. Enter only additional minutes. A result counts when you explicitly mark an item **Done**. Use **Mark done** for a quick result without starting a timer. Each work item counts once, even if you resume it several times.
+- **History and unfinished work** shows four calendar weeks, the timer and manual totals, and the linked work log. Weeks start on Monday in local time. Each daily tile represents one of the last seven days. Green means the daily target was met, or that work was recorded on that day for a weekly goal. Daily consistency uses the current target and selected weekdays since creation.
+- Time totals count elapsed timer time and manually entered minutes. They exclude breaks recorded before a five-minute extension and timers marked **Didn't start**. Timers cannot establish whether you were attentive. A timer ending never marks a result done.
+- To make a goal harder to skip, choose a reminder time and enable **Start 10 min of Research automatically**. This uses the regular start, snooze and skip controls. Focusdesk checks whether the target has already been met. Locked, idle or busy periods delay the prompt and never trigger a late automatic start. Other schedules stay independent.
+- **Edit → Archive** retires a goal and its reminders while keeping its work log. Visit **Past goals** to restore it. If a goal ended, update its end date to make it current again.
 
 ## One work session
 
@@ -52,7 +63,7 @@ Use **Settings → Rules & schedule** or edit `~/.config/focusdesk/settings.json
 
 Timer history, app and site breakdowns, editable session logs and energy ratings remain available. **Review → Timeline** groups activity and lets you relabel a recent idle period as paper or whiteboard work.
 
-Data stays in `~/.local/share/focusdesk/history.sqlite`. **Export JSON** includes work records, pinned paths and links, schedules for recorded attempts, thoughts, steps, events, up to 10,000 recent sessions and 50,000 activity samples. Treat it as private. **Delete History** clears these records when no timer or break is active. Recurring schedules, settings and processed slot keys are preserved.
+Data stays in `~/.local/share/focusdesk/history.sqlite`. **Export JSON** includes goals, manual durations, work records, pinned paths and links, schedules for recorded attempts, thoughts, steps, events, up to 10,000 recent sessions and 50,000 activity samples. Treat it as private. **Delete History** clears these records, including goals and their reminders, when no timer or break is active. Recurring schedules, settings and processed slot keys are preserved.
 
 ## Compare study days
 

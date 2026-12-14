@@ -12,6 +12,18 @@ import study
 OUTCOMES = ('Done', 'Progress', 'Blocked', "Didn't start")
 
 
+def timer_intervals(start, finish, paused, resumed, lower, upper):
+    """Clip a timer to a reporting window and exclude a break before the five-minute extension."""
+    start = max(start, lower)
+    end = min(finish or upper, upper)
+    if paused is not None:
+        if start < min(paused, end):
+            yield start, min(paused, end)
+        start = max(start, resumed)
+    if start < end:
+        yield start, end
+
+
 def migrate(db):
     db.executescript("""
         CREATE TABLE IF NOT EXISTS work_items (
@@ -43,10 +55,17 @@ def migrate(db):
         ('sessions', 'work_id', 'INTEGER'),
         ('sessions', 'result', "TEXT DEFAULT ''"),
         ('subtasks', 'work_id', 'INTEGER'),
+        ('work_items', 'goal_id', 'INTEGER'),
+        ('work_items', 'manual_minutes', 'INTEGER NOT NULL DEFAULT 0'),
+        ('work_items', 'manual_day', "TEXT NOT NULL DEFAULT ''"),
+        ('work_items', 'done_on', "TEXT NOT NULL DEFAULT ''"),
     ):
         if column not in {r[1] for r in db.execute(f'PRAGMA table_info({table})')}:
             db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {spec}')
     db.execute('CREATE INDEX IF NOT EXISTS session_work ON sessions(work_id)')
+    db.execute("""UPDATE work_items SET done_on=date(updated,'unixepoch','localtime')
+                  WHERE outcome='Done' AND done_on=''""")
+    db.commit()
 
 
 def rows(db, query, params=()):
@@ -60,47 +79,93 @@ def get(db, work_id):
     return found[0] if found else None
 
 
-def create(db, task, profile, source='manual', action='', resource='', now=None):
+def create(db, task, profile, source='manual', action='', resource='', now=None, goal_id=None):
     stamp = int(time.time() if now is None else now)
     if not task.strip() or profile not in ('closed', 'research'):
         raise ValueError('Choose a task and profile.')
     with db:
         return db.execute(
-            'INSERT INTO work_items(task, profile, created, updated, source, action, resource) VALUES (?,?,?,?,?,?,?)',
-            (task.strip(), profile, stamp, stamp, source, action.strip(), resource.strip()),
+            'INSERT INTO work_items(task, profile, created, updated, source, action, resource, goal_id) VALUES (?,?,?,?,?,?,?,?)',
+            (task.strip(), profile, stamp, stamp, source, action.strip(), resource.strip(), goal_id),
         ).lastrowid
 
 
 def update(db, work_id, **values):
     """Only write explicitly supplied fields. Empty outcome means unreported."""
-    if values.keys() - {'action', 'profile', 'resource', 'outcome', 'result', 'first_work'}:
+    if values.keys() - {'action', 'profile', 'resource', 'outcome', 'result', 'first_work',
+                        'goal_id', 'manual_day', 'manual_minutes'}:
         raise ValueError('Unknown work field')
     if 'outcome' in values and values['outcome'] not in ('', *OUTCOMES):
         raise ValueError('Unknown outcome')
+    if values.get('goal_id') is not None and not db.execute(
+            'SELECT 1 FROM goals WHERE id=?', (values['goal_id'],)).fetchone():
+        raise ValueError('Choose an existing goal.')
+    if {'outcome', 'manual_day', 'manual_minutes'} & values.keys():
+        item = get(db, work_id)
+        if not item:
+            raise ValueError('Work item no longer exists.')
+        if 'manual_day' in values or 'manual_minutes' in values:
+            validate_log(values.get('manual_day', item['manual_day']),
+                         values.get('manual_minutes', item['manual_minutes']))
+        outcome = values.get('outcome', item['outcome'])
+        if outcome == 'Done':
+            values['done_on'] = (values.get('manual_day', item['manual_day']) or
+                                 item['done_on'] or dt.date.today().isoformat())
+        else:
+            values['done_on'] = ''
     values['updated'] = int(time.time())
     fields = ', '.join(f'{key}=?' for key in values)
     with db:
         db.execute(f'UPDATE work_items SET {fields} WHERE id=?', (*values.values(), work_id))
         if values.get('outcome') == 'Done':
             db.execute("""UPDATE appointments SET decision='closed' WHERE work_id=?
-                          AND decision IN ('planned','snoozed','missed')""", (work_id,))
+                          AND decision IN ('planned','snoozed','missed','offered')""", (work_id,))
 
 
-def list_work(db, since=0, today=None):
-    return rows(db, """
-        SELECT w.*, count(s.start) AS timers,
+def validate_log(day, minutes):
+    try:
+        date = dt.date.fromisoformat(day)
+    except ValueError as exc:
+        raise ValueError('Enter the date as YYYY-MM-DD.') from exc
+    if date > dt.date.today() or day != date.isoformat():
+        raise ValueError('Choose today or a past date in YYYY-MM-DD format.')
+    if type(minutes) is not int or not 0 <= minutes <= 1440:
+        raise ValueError('Enter up to 1440 minutes.')
+
+
+def list_work(db, since=0, today=None, goal_id=None):
+    now = int(time.time())
+    items = rows(db, """
+        SELECT w.*, count(s.start) AS timers, g.name AS goal_name,
             a.key AS appointment, a.planned, a.automatic, a.decision,
             d.day AS study_date, d.routine AS routine, d.planned AS study_start, d.deadline
         FROM work_items w LEFT JOIN sessions s ON s.work_id=w.id
+        LEFT JOIN goals g ON g.id=w.goal_id
         LEFT JOIN study_days d ON d.work_id=w.id
         LEFT JOIN appointments a ON a.key=(
             SELECT key FROM appointments WHERE work_id=w.id ORDER BY rowid DESC LIMIT 1)
-        WHERE (d.day IS NULL OR ? IS NULL OR d.day<=?)
-          AND (d.day=? OR w.updated>=? OR s.start>=? OR EXISTS (
+        WHERE (? IS NULL OR w.goal_id=?) AND (d.day IS NULL OR ? IS NULL OR d.day<=?)
+          AND (d.day=? OR (CASE WHEN w.manual_day!='' THEN w.manual_day>=date(?,'unixepoch','localtime')
+                                ELSE w.updated>=? END) OR s.start>=? OR EXISTS (
             SELECT 1 FROM appointments a WHERE a.work_id=w.id AND a.planned>=?
             AND a.planned<=?))
-        GROUP BY w.id ORDER BY w.updated DESC, w.id DESC
-    """, (today, today, today, since, since, since, int(time.time())))
+        GROUP BY w.id ORDER BY coalesce(nullif(w.manual_day,''),date(w.updated,'unixepoch','localtime')) DESC,
+                               w.updated DESC, w.id DESC
+    """, (goal_id, goal_id, today, today, today, since, since, since, since, now))
+    totals = {item['id']: 0 for item in items if item['timers']}
+    ids = list(totals)
+    for offset in range(0, len(ids), 500):
+        group = ids[offset:offset + 500]
+        places = ','.join('?' for _ in group)
+        timers = db.execute(f"""SELECT work_id,start,finish,paused,resumed FROM sessions
+                                LEFT JOIN timer_breaks ON session=start
+                                WHERE work_id IN ({places}) AND coalesce(outcome,'')!=?""",
+                            (*group, "Didn't start"))
+        for wid, start, finish, paused, resumed in timers:
+            totals[wid] += sum(b - a for a, b in timer_intervals(start, finish, paused, resumed, start, now))
+    for item in items:
+        item['timer_seconds'] = totals.get(item['id'], 0)
+    return items
 
 
 def summary(db, since):
@@ -187,7 +252,8 @@ def smaller_step(task):
 
 def erase(db):
     with db:
-        for table in ('study_days', 'sessions', 'activity', 'events', 'appointments', 'work_items', 'subtasks', 'parking_lot'):
+        for table in ('study_days', 'timer_breaks', 'sessions', 'activity', 'events', 'appointments',
+                      'work_items', 'goals', 'subtasks', 'parking_lot'):
             db.execute(f'DELETE FROM {table}')
     db.execute('VACUUM')
 
