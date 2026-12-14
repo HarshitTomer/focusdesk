@@ -19,6 +19,7 @@ from gi.repository import Gtk, GLib, Gdk
 import core
 import goals
 import academics
+import academics_ui
 import worklog
 import study
 import desk
@@ -52,6 +53,14 @@ class UiSmokeTests(unittest.TestCase):
         provider.connect('parsing-error', lambda _p, _sec, err: errors.append(err.message))
         provider.load_from_data(ui.APP_CSS)
         self.assertEqual(errors, [])
+        self.assertIn(b'.fd-tt-now', ui.APP_CSS)
+
+    def test_short_minutes_formatting(self):
+        self.assertEqual(academics_ui.short_minutes(0), '0m')
+        self.assertEqual(academics_ui.short_minutes(50), '50m')
+        self.assertEqual(academics_ui.short_minutes(60), '1h')
+        self.assertEqual(academics_ui.short_minutes(75), '1h 15m')
+        self.assertEqual(academics_ui.short_minutes(120), '2h')
 
     def test_extension_html_js_ids_and_delimiters(self):
         html = Path('extension/blocked.html').read_text()
@@ -701,6 +710,130 @@ class UiSmokeTests(unittest.TestCase):
         with patch.object(ui, '_current_popup', object()), patch.object(ui, 'dismiss_popup') as mock_dismiss:
             self.assertTrue(press(Gdk.KEY_Escape, 0))
             mock_dismiss.assert_called_once()
+
+    def test_class_banner_timetable_live_and_edit_course(self):
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = desk.App(
+                conf_dir=root / 'conf',
+                data_dir=root / 'data',
+                run_dir=root / 'run',
+                guard_fn=lambda op='status', minutes=0: {'end': 0, 'domains': []},
+                enable_tray=False,
+                enable_desktop=False,
+                enable_timer=False,
+            )
+            self.addCleanup(app.db.close)
+            self.addCleanup(app.lock.close)
+            self.addCleanup(app.cmd.close)
+            self.addCleanup(ui.dismiss_popup)
+            app.desktop = FakeDesktop()
+            app.clients = lambda: [{'family': 'chromium'}]
+            app.dashboard()
+            win = app.window
+            self.addCleanup(win.destroy)
+
+            today = dt.date.today()
+            c_morn = academics.save_course(app.db, 'Algorithms', code='CS 218')
+            academics.save_slot(app.db, c_morn, today.weekday(), '11:05', '12:30', room='LH 102')
+            c_aft = academics.save_course(app.db, 'Reinforcement Learning', code='CS 747')
+            academics.save_slot(app.db, c_aft, today.weekday(), '14:00', '15:25', room='CC 101')
+
+            class FakeDateTime(dt.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return cls.combine(today, dt.time(13, 0))
+
+            with patch.object(ui.dt, 'datetime', FakeDateTime):
+                win._refresh_today_card()
+
+            self.assertTrue(win.class_banner.get_visible())
+            banner_labels = [w.get_text() for w in win.class_banner.get_children() if isinstance(w, Gtk.Label)]
+            banner_buttons = {w.get_label(): w for w in win.class_banner.get_children() if isinstance(w, Gtk.Button)}
+            self.assertTrue(any('Free window · 1h until CS 747 (14:00)' in t for t in banner_labels))
+            self.assertIn('Fit · 45m', banner_buttons)
+            banner_buttons['Fit · 45m'].clicked()
+            self.assertEqual(win.selected_minutes, 45)
+            self.assertEqual(win.minutes_spin.get_value_as_int(), 45)
+
+            class FakeNowInClass(dt.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return cls.combine(today, dt.time(14, 15))
+
+            with patch.object(ui.dt, 'datetime', FakeNowInClass):
+                win._refresh_today_card()
+            in_cls_labels = [w.get_text() for w in win.class_banner.get_children() if isinstance(w, Gtk.Label)]
+            in_cls_buttons = [w.get_label() for w in win.class_banner.get_children() if isinstance(w, Gtk.Button)]
+            self.assertTrue(any('In class · CS 747 until 15:25' in t for t in in_cls_labels))
+            self.assertFalse(any(lbl.startswith('Fit ·') for lbl in in_cls_buttons))
+
+            # Timetable "+ Course by slot" button and live Now / Next cell highlight
+            win.timetable_page.week_offset = 0
+            win.timetable_page.refresh()
+            top_box = win.timetable_page.box.get_children()[0]
+            top_btn_labels = [w.get_label() for w in top_box.get_children() if isinstance(w, Gtk.Button)]
+            self.assertIn('+ Course by slot', top_btn_labels)
+
+            grid_host = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            win.timetable_page._render_time_grid(grid_host, today, today, dt.datetime.combine(today, dt.time(11, 30)))
+            grid_widget = grid_host.get_children()[0]
+
+            def collect_buttons(widget):
+                out = []
+                if isinstance(widget, Gtk.Button):
+                    out.append(widget)
+                elif isinstance(widget, Gtk.Container):
+                    for ch in widget.get_children():
+                        out.extend(collect_buttons(ch))
+                return out
+
+            tiles = collect_buttons(grid_widget)
+            now_tiles = [b for b in tiles if '● Now' in b.get_child().get_text()]
+            next_tiles = [b for b in tiles if 'Next · 2h 30m' in b.get_child().get_text()]
+            self.assertEqual(len(now_tiles), 1)
+            self.assertIn('fd-tt-now', now_tiles[0].get_style_context().list_classes())
+            self.assertEqual(len(next_tiles), 1)
+            self.assertNotIn('fd-tt-now', next_tiles[0].get_style_context().list_classes())
+
+            # CoursesPage.edit_course() edge cases:
+            # 1) slot_preview stays hidden when 'Custom / None' is selected after show_all()
+            # 2) room change on unchanged non-empty slot updates auto-generated class_slots immediately
+            preview_visible = []
+
+            def create_slotted_course():
+                dlg = next(d for d in Gtk.Window.list_toplevels() if d.get_title() == 'New course')
+                grid = dlg.get_content_area().get_children()[0]
+                preview_visible.append(grid.get_child_at(1, 4).get_visible())
+                grid.get_child_at(1, 0).set_text('CS 601')
+                grid.get_child_at(1, 1).set_text('Systems')
+                meta_row = grid.get_child_at(1, 2)
+                meta_row.get_children()[1].set_text('LH 101')
+                slot_combo = grid.get_child_at(1, 3)
+                slot_combo.set_active_id('8')
+                preview_visible.append(grid.get_child_at(1, 4).get_visible())
+                dlg.response(Gtk.ResponseType.OK)
+                return False
+
+            GLib.idle_add(create_slotted_course)
+            win.courses_page.edit_course()
+            self.assertEqual(preview_visible, [False, True])
+            created = next(c for c in academics.all_courses(app.db) if c['code'] == 'CS 601')
+            self.assertEqual([s['room'] for s in academics.list_slots(app.db, created['id'])], ['LH 101', 'LH 101'])
+
+            def edit_room_only():
+                dlg = next(d for d in Gtk.Window.list_toplevels() if d.get_title() == 'Edit course')
+                grid = dlg.get_content_area().get_children()[0]
+                meta_row = grid.get_child_at(1, 2)
+                meta_row.get_children()[1].set_text('LH 305')
+                dlg.response(Gtk.ResponseType.OK)
+                return False
+
+            GLib.idle_add(edit_room_only)
+            win.courses_page.edit_course(created)
+            self.assertEqual([s['room'] for s in academics.list_slots(app.db, created['id'])], ['LH 305', 'LH 305'])
 
 
 if __name__ == '__main__':

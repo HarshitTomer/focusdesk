@@ -661,6 +661,73 @@ class AcademicsTests(unittest.TestCase):
         self.assertEqual(sorted(grid_occs), sorted(week_occs))
         self.assertEqual(len(grid_occs), len(week_occs))
 
+    def test_free_focus_window_active_lunch_buffer_and_end_of_day(self):
+        # Day with no classes at all -> None even before 12:30.
+        self.assertIsNone(academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(11, 0))))
+
+        c_morn = academics.save_course(self.db, 'Algorithms', code='CS 218', today=self.monday)
+        academics.save_slot(self.db, c_morn, 0, '09:30', '10:30')
+        c_aft = academics.save_course(self.db, 'Reinforcement Learning', code='CS 747', today=self.monday)
+        academics.apply_iitb_slot(self.db, c_aft, '8')  # Mon & Thu 14:00-15:25
+
+        # Inside an active lecture -> in_class=True, available/suggested=0.
+        during_morn = academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(9, 45)))
+        self.assertEqual(during_morn, {
+            'in_class': True,
+            'label': 'CS 218',
+            'ends_at': '10:30',
+            'available_minutes': 0,
+            'suggested_minutes': 0,
+        })
+        self.assertTrue(academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(9, 30)))['in_class'])
+
+        # 60m remaining before 14:00 (at 13:00): 10m buffer leaves 50m -> suggests 45m.
+        at_1300 = academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(13, 0)))
+        self.assertEqual(at_1300, {
+            'in_class': False,
+            'next_label': 'CS 747',
+            'next_time': '14:00',
+            'is_lunch': False,
+            'gap_minutes': 60,
+            'available_minutes': 50,
+            'suggested_minutes': 45,
+        })
+
+        # 11:40 before 12:30 lunch on a day with afternoon class -> stops at 12:30 Lunch (50m gap, 40m avail -> 30m).
+        at_1140 = academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(11, 40)))
+        self.assertEqual(at_1140, {
+            'in_class': False,
+            'next_label': 'Lunch',
+            'next_time': '12:30',
+            'is_lunch': True,
+            'gap_minutes': 50,
+            'available_minutes': 40,
+            'suggested_minutes': 30,
+        })
+
+        # At 12:30 lunch start -> skips lunch boundary and sees 14:00 class (90m gap, 80m avail -> 60m).
+        at_1230 = academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(12, 30)))
+        self.assertFalse(at_1230['is_lunch'])
+        self.assertEqual((at_1230['next_label'], at_1230['next_time']), ('CS 747', '14:00'))
+        self.assertEqual((at_1230['gap_minutes'], at_1230['available_minutes'], at_1230['suggested_minutes']), (90, 80, 60))
+
+        # Tight gap < 20m (15m remaining -> 5m available < 10m) -> suggested_minutes=0.
+        at_1345 = academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(13, 45)))
+        self.assertEqual((at_1345['gap_minutes'], at_1345['available_minutes'], at_1345['suggested_minutes']), (15, 5, 0))
+
+        # Before morning class starting before 12:30 -> picks morning class, not lunch.
+        at_0830 = academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(8, 30)))
+        self.assertFalse(at_0830['is_lunch'])
+        self.assertEqual((at_0830['next_label'], at_0830['next_time'], at_0830['suggested_minutes']), ('CS 218', '09:30', 45))
+
+        # After the last class of the day -> None.
+        self.assertIsNone(academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(15, 25))))
+        self.assertIsNone(academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(17, 0))))
+
+        # If afternoon class is cancelled, after morning class (even before 12:30) returns None.
+        academics.cancel_occurrence(self.db, c_aft, self.monday.isoformat(), '14:00', '15:25')
+        self.assertIsNone(academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(11, 40))))
+
 
 if __name__ == '__main__':
     unittest.main()

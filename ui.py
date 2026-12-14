@@ -165,6 +165,11 @@ button.fd-tt-cell.fd-course-4:hover { background: #d6e9fd; border-color: #91bff5
 button.fd-tt-cell.fd-course-5, .fd-course-5 { background: #eaf4e4; border-color: #c2dfb3; color: #2c5920; }
 button.fd-tt-cell.fd-course-5:hover { background: #dfeed7; border-color: #a2ce8c; color: #2c5920; }
 .fd-tt-cancelled { opacity: 0.55; }
+button.fd-tt-cell.fd-tt-now, button.fd-tt-cell.fd-tt-now:hover, .fd-tt-cell.fd-tt-now, .fd-tt-now {
+    border-color: #594aca;
+    border-width: 2px;
+    border-style: solid;
+}
 """
 
 
@@ -2364,22 +2369,35 @@ class DashboardWindow(Gtk.Window):
                 gid = None
         goal_ui.choices(self.goal_choice, self.app.db, gid)
         clear_children(self.class_banner)
-        if not self.app.state:
+        if self.app.state.get('phase', 'ready') == 'ready':
             now_dt = dt.datetime.now()
-            live_cls = academics.active_classes(self.app.db, now_dt)
-            nxt_cls = academics.next_class_today(self.app.db, now_dt)
+            fw = academics.free_focus_window(self.app.db, now_dt)
             unmarked_cls = academics.unmarked_classes(self.app.db, now_dt, days_back=7)
             parts = []
-            if live_cls:
-                parts.append('In class · ' + ', '.join(f"{o['label']} until {o['end_time']}" for o in live_cls))
-            elif nxt_cls:
-                mins_free = max(1, int((nxt_cls['start_ts'] - now_dt.timestamp()) // 60))
-                parts.append(f"Next class · {nxt_cls['label']} at {nxt_cls['start_time']} ({mins_free}m free)")
+            fit_mins = None
+            if fw and fw['in_class']:
+                parts.append(f"In class · {fw['label']} until {fw['ends_at']}")
+            elif fw:
+                if fw['suggested_minutes'] >= 10:
+                    gap_str = academics_ui.short_minutes(fw['gap_minutes'])
+                    parts.append(f"Free window · {gap_str} until {fw['next_label']} ({fw['next_time']})")
+                    fit_mins = fw['suggested_minutes']
+                elif fw['is_lunch']:
+                    parts.append(f"Lunch at {fw['next_time']} ({max(1, fw['gap_minutes'])}m)")
+                else:
+                    parts.append(
+                        f"Next class · {fw['next_label']} at {fw['next_time']} ({max(1, fw['gap_minutes'])}m free)"
+                    )
             if unmarked_cls:
                 parts.append(f"{len(unmarked_cls)} unmarked class{'es' if len(unmarked_cls) != 1 else ''}")
             if parts:
                 self.class_banner.pack_start(goal_ui.label('   ·   '.join(parts), 'fd-goal-line'), True, True, 0)
                 self.class_banner.pack_end(make_button('Open Classes', lambda: self.notebook.set_current_page(6), 'fd-mini'), False, False, 0)
+                if fit_mins is not None:
+                    self.class_banner.pack_end(
+                        make_button(f'Fit · {fit_mins}m', lambda m=fit_mins: self._set_duration(m), 'fd-mini'),
+                        False, False, 0,
+                    )
         self.class_banner.set_visible(bool(self.class_banner.get_children()))
         if self.class_banner.get_visible():
             self.class_banner.show_all()

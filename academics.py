@@ -898,6 +898,59 @@ def next_class_today(db, now=None):
     return upcoming[0] if upcoming else None
 
 
+_FOCUS_DURATIONS = (60, 45, 30, 25, 15, 10)
+
+
+def free_focus_window(db, now=None, buffer_minutes=10):
+    """Return active class info or the next free focus window today before class or lunch."""
+    now_dt = _coerce_datetime(now)
+    now_ts = now_dt.timestamp()
+    blocks = class_blocks(db, now_dt.date())
+
+    for block in blocks:
+        if block['start_ts'] <= now_ts < block['end_ts']:
+            active = [o for o in block['classes'] if o['start_ts'] <= now_ts < o['end_ts']]
+            active_label = ', '.join(dict.fromkeys(o['label'] for o in (active or block['classes'])))
+            return {
+                'in_class': True,
+                'label': active_label,
+                'ends_at': block['end_time'],
+                'available_minutes': 0,
+                'suggested_minutes': 0,
+            }
+
+    upcoming = [b for b in blocks if b['start_ts'] > now_ts]
+    if not upcoming:
+        return None
+
+    next_block = upcoming[0]
+    first_classes = [o for o in next_block['classes'] if o['start_min'] == next_block['start_min']]
+    next_label = ', '.join(dict.fromkeys(o['label'] for o in (first_classes or next_block['classes'])))
+    next_time = next_block['start_time']
+    boundary_ts = next_block['start_ts']
+    is_lunch = False
+
+    lunch_ts = dt.datetime.combine(now_dt.date(), dt.time(12, 30)).timestamp()
+    if now_ts < lunch_ts < next_block['start_ts']:
+        boundary_ts = lunch_ts
+        next_label = 'Lunch'
+        next_time = '12:30'
+        is_lunch = True
+
+    gap_minutes = int((boundary_ts - now_ts) // 60)
+    available_minutes = max(0, gap_minutes - max(0, int(buffer_minutes)))
+    suggested_minutes = next((d for d in _FOCUS_DURATIONS if d <= available_minutes), 0)
+    return {
+        'in_class': False,
+        'next_label': next_label,
+        'next_time': next_time,
+        'is_lunch': is_lunch,
+        'gap_minutes': gap_minutes,
+        'available_minutes': available_minutes,
+        'suggested_minutes': suggested_minutes,
+    }
+
+
 def due_class_reminder(db, now=None, lead_minutes=30, gap_minutes=15):
     """Return one unnotified class block starting within `lead_minutes` from `now`."""
     if not lead_minutes or lead_minutes <= 0:

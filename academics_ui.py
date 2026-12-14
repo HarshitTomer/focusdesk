@@ -76,6 +76,16 @@ def due_text(due_at, now=None):
     return f'Due {when.strftime("%a %d %b · %H:%M")}'
 
 
+def short_minutes(minutes):
+    minutes = max(0, int(minutes))
+    hours, rem = divmod(minutes, 60)
+    if hours and rem:
+        return f'{hours}h {rem}m'
+    if hours:
+        return f'{hours}h'
+    return f'{rem}m'
+
+
 def attendance_line(stats):
     if stats['held'] == 0:
         base = f"No held classes yet · Target {stats['target']}% (only Present counts)"
@@ -146,6 +156,7 @@ class TimetablePage(Gtk.ScrolledWindow):
         top.pack_start(button('▶', lambda: self._shift_week(1), 'fd-pill'), False, False, 0)
         if courses:
             top.pack_end(button('+ Add class', lambda: self.edit_slot(), 'suggested-action'), False, False, 0)
+            top.pack_end(button('+ Course by slot', lambda: self.win.courses_page.edit_course(), 'fd-plain'), False, False, 0)
             top.pack_end(button('+ Extra class', self._extra_dialog, 'fd-plain'), False, False, 0)
             top.pack_end(button('Mark day holiday', self._holiday_dialog, 'fd-plain'), False, False, 0)
         else:
@@ -244,6 +255,36 @@ class TimetablePage(Gtk.ScrolledWindow):
             hdr_box.pack_start(hdr, True, True, 0)
             grid.attach(hdr_box, day_idx + 1, 0, 1, 1)
 
+        today_str = today.isoformat()
+        now_ts = now.timestamp()
+        next_start_ts = None
+        if self.week_offset == 0:
+            upcoming_today = [
+                occ['start_ts']
+                for row in grid_data['rows']
+                for items in row['cells'].values()
+                for occ in items
+                if occ.get('day') == today_str and not occ.get('cancelled') and occ['start_ts'] > now_ts
+            ]
+            if upcoming_today:
+                next_start_ts = min(upcoming_today)
+
+        def make_tile(occ):
+            active_today = (
+                self.week_offset == 0
+                and occ.get('day') == today_str
+                and not occ.get('cancelled')
+            )
+            is_now = active_today and occ['start_ts'] <= now_ts < occ['end_ts']
+            next_mins = (
+                max(1, int((occ['start_ts'] - now_ts) // 60))
+                if active_today and next_start_ts is not None and occ['start_ts'] == next_start_ts
+                else None
+            )
+            tile = self._grid_tile(occ, is_now=is_now, next_mins=next_mins)
+            tile.set_hexpand(True)
+            return tile
+
         covered = set()
         for row_idx, row in enumerate(grid_data['rows'], start=1):
             if row['kind'] == 'lunch':
@@ -276,8 +317,7 @@ class TimetablePage(Gtk.ScrolledWindow):
                 elif len(cell_items) == 1:
                     occ = cell_items[0]
                     span = occ.get('rowspan', 1)
-                    tile = self._grid_tile(occ)
-                    tile.set_hexpand(True)
+                    tile = make_tile(occ)
                     if span > 1:
                         for extra in range(1, span):
                             covered.add((row_idx + extra, day_idx))
@@ -286,9 +326,7 @@ class TimetablePage(Gtk.ScrolledWindow):
                     stack = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                     stack.set_hexpand(True)
                     for occ in cell_items:
-                        tile = self._grid_tile(occ)
-                        tile.set_hexpand(True)
-                        stack.pack_start(tile, False, False, 0)
+                        stack.pack_start(make_tile(occ), False, False, 0)
                     grid.attach(stack, day_idx + 1, row_idx, 1, 1)
 
         grid_card.pack_start(grid, False, False, 0)
@@ -373,7 +411,7 @@ class TimetablePage(Gtk.ScrolledWindow):
         btn.connect('clicked', lambda *_, o=occ: self._occurrence_dialog(o))
         return btn
 
-    def _grid_tile(self, occ):
+    def _grid_tile(self, occ, is_now=False, next_mins=None):
         course_name = occ.get('short') or occ['label']
         line1 = f"{course_name} · Slot {occ['slot_code']}" if occ.get('slot_code') else course_name
         meta = [f"{occ['start_time']}–{occ['end_time']}"]
@@ -399,8 +437,12 @@ class TimetablePage(Gtk.ScrolledWindow):
                 status_parts.append('Excused')
             elif occ.get('state') == 'ended':
                 status_parts.append('○ Unmarked')
-            elif occ.get('state') == 'ongoing':
+            elif occ.get('state') == 'ongoing' and not is_now:
                 status_parts.append('In class')
+            if is_now:
+                status_parts.append('● Now')
+            elif next_mins is not None:
+                status_parts.append(f'Next · {short_minutes(next_mins)}')
             if occ.get('conflict'):
                 status_parts.append('Overlap')
         if status_parts:
@@ -420,6 +462,8 @@ class TimetablePage(Gtk.ScrolledWindow):
         ctx.add_class(f"fd-course-{occ['course_id'] % 6}")
         if occ.get('cancelled'):
             ctx.add_class('fd-tt-cancelled')
+        if is_now:
+            ctx.add_class('fd-tt-now')
         btn.connect('clicked', lambda *_, o=occ: self._occurrence_dialog(o))
         return btn
 
@@ -1111,7 +1155,6 @@ class CoursesPage(Gtk.ScrolledWindow):
             slot_preview.set_visible(True)
 
         slot_combo.connect('changed', update_slot_preview)
-        update_slot_preview()
 
         target_spin = Gtk.SpinButton.new_with_range(1, 100, 1)
         target_spin.set_value(item.get('target_attendance', 75))
@@ -1137,6 +1180,7 @@ class CoursesPage(Gtk.ScrolledWindow):
         error = label('')
         grid.attach(error, 0, 10, 2, 1)
         dlg.show_all()
+        update_slot_preview()
 
         while True:
             resp = dlg.run()
@@ -1166,13 +1210,20 @@ class CoursesPage(Gtk.ScrolledWindow):
                     cid=cid,
                 )
                 selected_slot = slot_combo.get_active_id() or ''
+                new_room = room_e.get_text().strip()
                 if selected_slot != prev_slot or (not cid and selected_slot):
                     academics.apply_iitb_slot(
                         self.db,
                         saved_id,
                         selected_slot,
-                        room=room_e.get_text().strip(),
+                        room=new_room,
                     )
+                elif cid and selected_slot and new_room != (item.get('room') or '').strip():
+                    with self.db:
+                        self.db.execute(
+                            'UPDATE class_slots SET room=? WHERE course_id=? AND slot_code=?',
+                            (new_room, saved_id, selected_slot),
+                        )
                 if create_goal_chk and create_goal_chk.get_active() and not goal_ui.goal_id(goal_combo):
                     academics.ensure_course_goal(self.db, saved_id)
                 if not cid:
