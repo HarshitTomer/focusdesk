@@ -2,7 +2,7 @@
 import datetime as dt
 import time
 
-from gi.repository import Gio, Gtk, Pango
+from gi.repository import Gio, GLib, Gtk, Pango
 
 import academics
 import core
@@ -547,6 +547,7 @@ class CoursesPage(Gtk.ScrolledWindow):
         self.show_archived = False
         self.expanded_topics = set()
         self.expanded_assessments = set()
+        self.course_cards = {}
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.box.set_border_width(18)
         self.add(self.box)
@@ -595,9 +596,25 @@ class CoursesPage(Gtk.ScrolledWindow):
             empty.add(label('No courses yet' if not self.show_archived else 'No archived courses', 'fd-section'))
             empty.add(label('Create a course to track class attendance, syllabus progress, exams, and weekly study time.'))
             self.box.pack_start(empty, False, False, 0)
+        self.course_cards = {}
         for c in items:
-            self.box.pack_start(self._card(c), False, False, 0)
+            card = self._card(c)
+            self.course_cards[c['id']] = card
+            self.box.pack_start(card, False, False, 0)
         self.box.show_all()
+
+    def focus_course(self, course_id):
+        self.show_archived = False
+        self.expanded_topics.add(course_id)
+        self.refresh()
+        card = self.course_cards.get(course_id)
+        if card is not None:
+            def scroll_to():
+                alloc = card.get_allocation()
+                if alloc.height > 0:
+                    self.get_vadjustment().set_value(max(0, alloc.y - 12))
+                return False
+            GLib.idle_add(scroll_to)
 
     def _toggle_past(self):
         self.show_archived = not self.show_archived

@@ -140,6 +140,11 @@ dialog .dialog-action-area { background-color: #f6f6fa; padding: 6px 12px 12px; 
 tooltip, tooltip label { color: #ffffff; background: #262943; }
 menu, menuitem, popover { background-color: #ffffff; color: #22263e; }
 menuitem:hover { background: #eeedfb; }
+.fd-palette-list { background: #ffffff; border: 1px solid #e0e1ec; border-radius: 12px; }
+.fd-palette-row { padding: 8px 12px; border-top: 1px solid #ececf3; }
+.fd-palette-row:selected, .fd-palette-row:selected label { background: #594aca; color: #ffffff; }
+.fd-palette-kind { background: #ededfb; color: #5046ad; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 600; }
+.fd-palette-row:selected .fd-palette-kind { background: rgba(255,255,255,0.22); color: #ffffff; }
 """
 
 
@@ -369,6 +374,213 @@ def overlay(title, message, actions=(), duration=7, *, detail=''):
     return w
 
 
+PALETTE_TABS = (
+    (0, 'Focus', 'Focus timer, ready plan, and today'),
+    (6, 'Timetable', 'Weekly class schedule and attendance'),
+    (7, 'Courses', 'Courses, syllabus topics, and assessments'),
+    (8, 'Tasks', 'Assignments, labs, readings, and deadlines'),
+    (5, 'Goals', 'Long-term study and habit goals'),
+    (2, 'Insights', 'Focus analytics and study comparisons'),
+    (3, 'Timeline', 'Activity log and daily timeline'),
+    (1, 'Rules', 'Blocked/allowed sites, apps, and behavior'),
+    (4, 'Setup', 'Build info, Wayland, guard, and browser status'),
+)
+
+NAV_TAB_ORDER = tuple(page for page, _, _ in PALETTE_TABS)
+
+
+def _palette_match_score(item, q, tokens):
+    """Return a sort rank for a palette item against query tokens, or None if unmatched."""
+    if not tokens:
+        return 0
+    title = (item.get('title') or '').casefold()
+    label = (item.get('label') or '').casefold()
+    kind_text = f"{item.get('kind') or ''} {item.get('kind_label') or ''}".casefold()
+    haystack = ' '.join(part for part in (title, label, kind_text) if part)
+    if all(tok in haystack for tok in tokens):
+        if title.startswith(q):
+            return 0
+        if q in title:
+            return 1
+        if all(tok in title for tok in tokens):
+            return 2
+        return 3
+    if len(tokens) == 1 and tokens[0] in haystack.replace(' ', ''):
+        return 4
+    return None
+
+
+def palette_items(db, query='', phase=None, extended=False):
+    """Collect and fuzzy-filter Quick Launcher items across tasks, assessments, goals, courses, and commands."""
+    items = []
+    today_str = dt.date.today().isoformat()
+    courses = academics.all_courses(db, include_archived=False)
+    courses_by_id = {c['id']: c for c in courses}
+    course_by_goal = {}
+    for c in courses:
+        if c.get('goal_id') and c['goal_id'] not in course_by_goal:
+            course_by_goal[c['goal_id']] = c
+
+    for w in worklog.list_work(db):
+        if w.get('outcome') == 'Done':
+            continue
+        course = courses_by_id.get(w.get('course_id'))
+        course_tag = (
+            w.get('course_code')
+            or w.get('course_name')
+            or (academics.short_course(course) if course else '')
+            or ''
+        )
+        goal_name = w.get('goal_name') or ''
+        label = ' · '.join(p for p in (course_tag, goal_name) if p and p != w['task'])
+        sub_parts = []
+        if w.get('due_at'):
+            sub_parts.append(academics_ui.due_text(w['due_at']))
+        for p in (course_tag, goal_name if goal_name != w['task'] else '', w.get('outcome') or '', w.get('action') or ''):
+            if p:
+                sub_parts.append(p)
+        resource = (w.get('resource') or '').strip()
+        if not resource and course:
+            resource = (course.get('resource') or '').strip()
+        kind_code = w.get('kind') or ''
+        kind_label = academics_ui.KIND_LABELS.get(kind_code, 'Work')
+        if kind_code == '':
+            kind_label = 'Work'
+        items.append({
+            'kind': 'work',
+            'kind_label': kind_label,
+            'title': w['task'],
+            'label': label,
+            'subtitle': ' · '.join(sub_parts),
+            'resource': resource,
+            'profile': w.get('profile') or 'research',
+            'action': w.get('action') or '',
+            'work_id': w['id'],
+            'assessment_id': None,
+            'goal_id': w.get('goal_id'),
+            'course_id': w.get('course_id'),
+            'command': None,
+            'page': None,
+        })
+
+    for a in academics.list_assessments(db):
+        if a.get('score') is not None or a.get('work_outcome') == 'Done':
+            continue
+        if a.get('course_id') not in courses_by_id:
+            continue
+        if a.get('due_day') and a['due_day'] < today_str:
+            continue
+        course = courses_by_id[a['course_id']]
+        course_tag = a.get('course_code') or a.get('course_name') or academics.short_course(course)
+        title = f"{course_tag} · {a['title']}" if course_tag else a['title']
+        due_str = f"{a['due_day']} {a['due_time']}".strip() if a.get('due_day') else 'No date'
+        items.append({
+            'kind': 'assessment',
+            'kind_label': 'Assessment',
+            'title': title,
+            'label': academics.course_label(course),
+            'subtitle': ' · '.join(p for p in (a.get('kind') or 'Assessment', due_str, course_tag) if p),
+            'resource': (course.get('resource') or '').strip(),
+            'profile': 'research',
+            'action': f"Review syllabus and solve one past problem for {a['title']}",
+            'work_id': None,
+            'assessment_id': a['id'],
+            'goal_id': course.get('goal_id'),
+            'course_id': a['course_id'],
+            'command': None,
+            'page': None,
+        })
+
+    for g in goals.all_goals(db):
+        if g.get('archived'):
+            continue
+        course = course_by_goal.get(g['id'])
+        label = academics.course_label(course) if course else f"{g['period'].title()} goal"
+        sub_parts = [f"{g['period'].title()} · {g['target']} {g['unit']}"]
+        if g.get('action'):
+            sub_parts.append(g['action'])
+        items.append({
+            'kind': 'goal',
+            'kind_label': 'Goal',
+            'title': g['name'],
+            'label': label,
+            'subtitle': ' · '.join(sub_parts),
+            'resource': (course.get('resource') or '').strip() if course else '',
+            'profile': 'research',
+            'action': g.get('action') or '',
+            'work_id': None,
+            'assessment_id': None,
+            'goal_id': g['id'],
+            'course_id': course['id'] if course else None,
+            'command': None,
+            'page': None,
+        })
+
+    for c in courses:
+        label = academics.short_course(c)
+        sub_parts = [p for p in (c.get('term'), c.get('instructor'), c.get('room')) if p]
+        sub_parts.append('Jump to course')
+        items.append({
+            'kind': 'course',
+            'kind_label': 'Course',
+            'title': academics.course_label(c),
+            'label': label,
+            'subtitle': ' · '.join(sub_parts),
+            'resource': (c.get('resource') or '').strip(),
+            'profile': 'research',
+            'action': '',
+            'work_id': None,
+            'assessment_id': None,
+            'goal_id': c.get('goal_id'),
+            'course_id': c['id'],
+            'command': None,
+            'page': None,
+        })
+
+    commands = []
+    if phase in (None, 'ready'):
+        commands.append(('Start focus', 'Start a focus session with the current task', 'start_focus', None))
+    if phase == 'focus' or (phase == 'break' and not extended):
+        desc = 'Add 5 minutes to the active focus session' if phase == 'focus' else 'Extend focus by 5 minutes from break'
+        commands.append(('Extend +5 min', desc, 'extend_5', None))
+    if phase == 'focus':
+        commands.append(('End session early', 'Release focus rules and end the session', 'end_early', None))
+        commands.append(('Make it smaller', 'Set a smaller concrete next action', 'make_smaller', None))
+    commands.append(('Park a thought', 'Save an idea for later without switching tasks', 'park_thought', None))
+    for page_idx, tab_name, tab_desc in PALETTE_TABS:
+        commands.append((f'Switch to {tab_name}', tab_desc, 'switch_tab', page_idx))
+
+    for title, subtitle, cmd, page_idx in commands:
+        items.append({
+            'kind': 'command',
+            'kind_label': 'Command',
+            'title': title,
+            'label': '',
+            'subtitle': subtitle,
+            'resource': '',
+            'profile': 'research',
+            'action': '',
+            'work_id': None,
+            'assessment_id': None,
+            'goal_id': None,
+            'course_id': None,
+            'command': cmd,
+            'page': page_idx,
+        })
+
+    q = (query or '').strip().casefold()
+    tokens = q.split()
+    if not tokens:
+        return items
+    scored = []
+    for idx, item in enumerate(items):
+        score = _palette_match_score(item, q, tokens)
+        if score is not None:
+            scored.append((score, idx, item))
+    scored.sort(key=lambda entry: (entry[0], entry[1]))
+    return [entry[2] for entry in scored]
+
+
 class DashboardWindow(Gtk.Window):
     """Persistent, single-instance Focusdesk dashboard window."""
 
@@ -387,6 +599,7 @@ class DashboardWindow(Gtk.Window):
         self.selected_profile = app.cfg['profile']
         self._last_mode = None
         self._stop_cooldown_until = 0.0
+        self._palette_dialog = None
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.add(root)
@@ -409,6 +622,7 @@ class DashboardWindow(Gtk.Window):
             self.notebook.append_page(page_widget, None)
         self._build_footer(root)
         self.connect('delete-event', lambda *_: self.save_pending_break_notes())
+        self.connect('key-press-event', self._on_key_press)
         self.show_all()
         self.inline.hide()
         self._select_nav(0)
@@ -435,6 +649,10 @@ class DashboardWindow(Gtk.Window):
         titlebar.set_custom_title(nav)
         self.emergency_btn = make_button('Emergency stop', self.app.stop, 'destructive-action')
         titlebar.pack_end(self.emergency_btn)
+        self.palette_btn = make_button('Ctrl+K', self.open_palette, 'fd-version')
+        self.palette_btn.set_tooltip_text('Quick launcher (Ctrl+K)')
+        self.palette_btn.set_valign(Gtk.Align.CENTER)
+        titlebar.pack_end(self.palette_btn)
         self.subnav = styled(Gtk.Box(spacing=4, halign=Gtk.Align.CENTER), 'fd-subnav')
         root.pack_start(self.subnav, False, False, 0)
         self.inline = styled(Gtk.Box(spacing=12), 'fd-inline')
@@ -1493,6 +1711,242 @@ class DashboardWindow(Gtk.Window):
                 if action and not goal.get('action'):
                     goal = dict(goal, action=action)
                 self.start_goal(goal, minutes=mins, profile=profile)
+
+    def _focus_park_entry(self):
+        self.notebook.set_current_page(0)
+        if self.park_expand.get_visible():
+            self.park_expand.set_expanded(True)
+        self.park_entry.grab_focus()
+
+    def _on_key_press(self, _widget, event):
+        keyval = Gdk.keyval_to_lower(event.keyval)
+        mods = event.state & Gtk.accelerator_get_default_mod_mask()
+        ctrl = mods == Gdk.ModifierType.CONTROL_MASK
+        alt = mods == Gdk.ModifierType.MOD1_MASK
+        plain = mods == 0
+        focus = self.get_focus()
+        in_text = isinstance(focus, (Gtk.Entry, Gtk.TextView, Gtk.SpinButton))
+
+        if ctrl and keyval == Gdk.KEY_k:
+            self.open_palette()
+            return True
+        if ctrl and keyval == Gdk.KEY_p:
+            self._focus_park_entry()
+            return True
+        if alt and Gdk.KEY_1 <= keyval <= Gdk.KEY_9:
+            self.notebook.set_current_page(NAV_TAB_ORDER[keyval - Gdk.KEY_1])
+            return True
+        if ctrl and keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            phase = self.app.state.get('phase', 'ready')
+            if phase == 'ready' and self.notebook.get_current_page() == 0:
+                self._on_start_clicked()
+                return True
+            if phase == 'break' and self.break_extend_btn.get_visible():
+                self.app.extend()
+                return True
+            return False
+        if plain and keyval == Gdk.KEY_Escape and _current_popup is not None:
+            dismiss_popup()
+            return True
+        if plain and not in_text and self.app.state.get('phase') == 'break':
+            if keyval in (Gdk.KEY_1, Gdk.KEY_2, Gdk.KEY_3):
+                idx = keyval - Gdk.KEY_1
+                buttons = list(self.outcome_buttons.values())
+                if idx < len(buttons):
+                    buttons[idx].clicked()
+                    return True
+        return False
+
+    def open_palette(self):
+        if self._palette_dialog is not None:
+            self._palette_dialog.present()
+            return
+
+        dlg = Gtk.Dialog(title='Quick Launcher', transient_for=self, modal=True)
+        dlg.set_default_size(580, 420)
+        dlg.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+        self._palette_dialog = dlg
+        dlg.connect('destroy', lambda *_: setattr(self, '_palette_dialog', None))
+
+        area = dlg.get_content_area()
+        area.set_spacing(10)
+        area.set_border_width(14)
+
+        search_entry = Gtk.Entry(placeholder_text='Search tasks, assessments, goals, courses, or commands…')
+        search_entry.get_style_context().add_class('fd-goal')
+        area.pack_start(search_entry, False, False, 0)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_min_content_height(280)
+        listbox = Gtk.ListBox()
+        listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        listbox.set_activate_on_single_click(True)
+        listbox.get_style_context().add_class('fd-palette-list')
+        scroll.add(listbox)
+        area.pack_start(scroll, True, True, 0)
+
+        hint = styled(
+            Gtk.Label(label='Enter: start / run  ·  Shift+Enter: open link  ·  ↑↓: move  ·  Esc: close', xalign=0),
+            'fd-muted',
+        )
+        area.pack_start(hint, False, False, 0)
+
+        rendered_items = []
+
+        def populate():
+            clear_children(listbox)
+            rendered_items.clear()
+            phase = self.app.state.get('phase', 'ready')
+            extended = bool(self.app.state.get('extended', False))
+            items = palette_items(self.app.db, search_entry.get_text(), phase=phase, extended=extended)
+            if not items:
+                row = Gtk.ListBoxRow()
+                row.set_selectable(False)
+                row.set_activatable(False)
+                row.set_can_focus(False)
+                empty = styled(Gtk.Label(label='No matching items', xalign=0), 'fd-muted')
+                empty.set_margin_top(12)
+                empty.set_margin_bottom(12)
+                empty.set_margin_start(12)
+                row.add(empty)
+                listbox.add(row)
+                listbox.show_all()
+                return
+            for item in items:
+                row = Gtk.ListBoxRow()
+                row.set_can_focus(False)
+                row.get_style_context().add_class('fd-palette-row')
+                hbox = Gtk.Box(spacing=10)
+                vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                title_lbl = Gtk.Label(label=item['title'], xalign=0, ellipsize=Pango.EllipsizeMode.END)
+                vbox.pack_start(title_lbl, False, False, 0)
+                if item.get('subtitle'):
+                    sub_lbl = styled(
+                        Gtk.Label(label=item['subtitle'], xalign=0, ellipsize=Pango.EllipsizeMode.END),
+                        'fd-muted',
+                    )
+                    vbox.pack_start(sub_lbl, False, False, 0)
+                hbox.pack_start(vbox, True, True, 0)
+                if item.get('resource'):
+                    hbox.pack_end(styled(Gtk.Label(label='Link', valign=Gtk.Align.CENTER), 'fd-palette-kind'), False, False, 0)
+                hbox.pack_end(
+                    styled(Gtk.Label(label=item['kind_label'], valign=Gtk.Align.CENTER), 'fd-palette-kind'),
+                    False, False, 0,
+                )
+                row.add(hbox)
+                listbox.add(row)
+                rendered_items.append(item)
+            listbox.show_all()
+            first = listbox.get_row_at_index(0)
+            if first is not None:
+                listbox.select_row(first)
+
+        def selected_index():
+            row = listbox.get_selected_row()
+            if row is None:
+                return 0 if rendered_items else -1
+            return row.get_index()
+
+        def move_selection(delta):
+            if not rendered_items:
+                return
+            idx = max(0, min(len(rendered_items) - 1, selected_index() + delta))
+            row = listbox.get_row_at_index(idx)
+            if row is not None:
+                listbox.select_row(row)
+                alloc = row.get_allocation()
+                vadj = scroll.get_vadjustment()
+                top = vadj.get_value()
+                page = vadj.get_page_size()
+                if alloc.height > 0:
+                    if alloc.y < top:
+                        vadj.set_value(alloc.y)
+                    elif alloc.y + alloc.height > top + page:
+                        vadj.set_value(alloc.y + alloc.height - page)
+
+        def run_selected(open_resource=False):
+            idx = selected_index()
+            if idx < 0 or idx >= len(rendered_items):
+                return
+            item = rendered_items[idx]
+            if open_resource:
+                raw = (item.get('resource') or '').strip()
+                if raw:
+                    self._open_uri(raw)
+                return
+            dlg.destroy()
+            self._execute_palette_item(item)
+
+        def on_row_activated(_lb, row):
+            idx = row.get_index()
+            if 0 <= idx < len(rendered_items):
+                item = rendered_items[idx]
+                dlg.destroy()
+                self._execute_palette_item(item)
+
+        def on_key(_widget, event):
+            keyval = event.keyval
+            mods = event.state & Gtk.accelerator_get_default_mod_mask()
+            if keyval == Gdk.KEY_Escape:
+                dlg.destroy()
+                return True
+            if keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
+                move_selection(1)
+                search_entry.grab_focus()
+                return True
+            if keyval in (Gdk.KEY_Up, Gdk.KEY_KP_Up):
+                move_selection(-1)
+                search_entry.grab_focus()
+                return True
+            if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+                run_selected(open_resource=bool(mods & Gdk.ModifierType.SHIFT_MASK))
+                return True
+            return False
+
+        search_entry.connect('changed', lambda *_: populate())
+        search_entry.connect('key-press-event', on_key)
+        dlg.connect('key-press-event', on_key)
+        listbox.connect('row-activated', on_row_activated)
+
+        populate()
+        dlg.show_all()
+        search_entry.grab_focus()
+
+    def _execute_palette_item(self, item):
+        kind = item.get('kind')
+        if kind in ('work', 'assessment', 'goal'):
+            if self.app.state or self.app.starting:
+                self.feedback('Session active', 'Finish or end the current session before starting another.')
+                return
+            self._start_next_up(item)
+        elif kind == 'course':
+            self.notebook.set_current_page(7)
+            if item.get('course_id') is not None:
+                self.courses_page.focus_course(item['course_id'])
+        elif kind == 'command':
+            cmd = item.get('command')
+            if cmd == 'start_focus':
+                if not self.app.state and not self.app.starting:
+                    self.notebook.set_current_page(0)
+                    self._on_start_clicked()
+            elif cmd == 'extend_5':
+                phase = self.app.state.get('phase')
+                if phase == 'focus':
+                    self.app.extend_focus(5)
+                elif phase == 'break' and not self.app.state.get('extended'):
+                    self.app.extend()
+            elif cmd == 'end_early':
+                if self.app.state.get('phase') == 'focus':
+                    self.notebook.set_current_page(0)
+                    self._request_stop()
+            elif cmd == 'make_smaller':
+                if self.app.state.get('phase') == 'focus':
+                    self.make_smaller()
+            elif cmd == 'park_thought':
+                self._focus_park_entry()
+            elif cmd == 'switch_tab':
+                self.notebook.set_current_page(item['page'])
 
     def _confirm_start(self):
         self.app.update_work(self.app.state['work_id'], first_work=int(time.time()))

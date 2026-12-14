@@ -8,13 +8,13 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import gi
 
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
-from gi.repository import Gtk, GLib
+from gi.repository import Gtk, GLib, Gdk
 
 import core
 import goals
@@ -537,6 +537,170 @@ class UiSmokeTests(unittest.TestCase):
             })
             self.assertEqual(calls[-1]['goal_id'], gid)
             self.assertEqual(calls[-1]['minutes'], 50)
+
+    def test_palette_items_candidates_and_filtering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = core.setup(root, root, root)
+            self.addCleanup(db.close)
+
+            cid = academics.save_course(
+                db, 'Algorithms', code='CS 218', resource='https://algo.example/notes'
+            )
+            archived_cid = academics.save_course(db, 'Old Seminar', code='CS 099')
+            academics.archive_course(db, archived_cid, True)
+
+            open_wid = worklog.create(
+                db, 'Problem set 1', 'research', source='course', course_id=cid, kind='assignment'
+            )
+            done_wid = worklog.create(
+                db, 'Finished homework', 'research', source='course', course_id=cid, kind='assignment'
+            )
+            worklog.update(db, done_wid, outcome='Done')
+
+            upcoming_day = (dt.date.today() + dt.timedelta(days=5)).isoformat()
+            past_day = (dt.date.today() - dt.timedelta(days=5)).isoformat()
+            academics.save_assessment(db, cid, 'Midterm Exam', kind='Exam', due_day=upcoming_day, due_time='10:00')
+            academics.save_assessment(db, cid, 'Graded Quiz', kind='Quiz', due_day=upcoming_day, score=90.0)
+            academics.save_assessment(db, cid, 'Past Quiz', kind='Quiz', due_day=past_day)
+
+            gid = goals.save(db, 'Daily reading', 'daily', 'minutes', 30, action='Read 15 pages')
+            archived_gid = goals.save(db, 'Old goal', 'daily', 'results', 1)
+            goals.archive(db, archived_gid, True)
+
+            all_ready = ui.palette_items(db)
+            titles = {item['title'] for item in all_ready}
+            kinds = {item['kind'] for item in all_ready}
+            self.assertEqual(kinds, {'work', 'assessment', 'goal', 'course', 'command'})
+
+            self.assertIn('Problem set 1', titles)
+            self.assertNotIn('Finished homework', titles)
+            self.assertIn('CS 218 · Midterm Exam', titles)
+            self.assertNotIn('CS 218 · Graded Quiz', titles)
+            self.assertNotIn('CS 218 · Past Quiz', titles)
+            self.assertIn('Daily reading', titles)
+            self.assertNotIn('Old goal', titles)
+            self.assertIn('CS 218 · Algorithms', titles)
+            self.assertNotIn('CS 099 · Old Seminar', titles)
+
+            work_entry = next(i for i in all_ready if i['work_id'] == open_wid)
+            self.assertEqual(work_entry['resource'], 'https://algo.example/notes')
+
+            # Phase-gated commands
+            self.assertIn('Start focus', titles)
+            self.assertIn('Park a thought', titles)
+            self.assertNotIn('End session early', titles)
+            self.assertNotIn('Make it smaller', titles)
+            self.assertNotIn('Extend +5 min', titles)
+            for _, tab_name, _ in ui.PALETTE_TABS:
+                self.assertIn(f'Switch to {tab_name}', titles)
+
+            focus_titles = {i['title'] for i in ui.palette_items(db, phase='focus')}
+            self.assertNotIn('Start focus', focus_titles)
+            self.assertIn('Extend +5 min', focus_titles)
+            self.assertIn('End session early', focus_titles)
+            self.assertIn('Make it smaller', focus_titles)
+
+            break_titles = {i['title'] for i in ui.palette_items(db, phase='break', extended=False)}
+            self.assertIn('Extend +5 min', break_titles)
+            break_ext_titles = {i['title'] for i in ui.palette_items(db, phase='break', extended=True)}
+            self.assertNotIn('Extend +5 min', break_ext_titles)
+
+            # Case-insensitive filtering by title, course/goal label, kind, and multi-token
+            by_title = ui.palette_items(db, 'PROBLEM SET')
+            self.assertEqual([i['title'] for i in by_title], ['Problem set 1'])
+
+            by_course_code = ui.palette_items(db, 'cs218')
+            self.assertEqual({i['kind'] for i in by_course_code}, {'work', 'assessment', 'course'})
+
+            by_kind = ui.palette_items(db, 'assessment')
+            self.assertEqual([i['title'] for i in by_kind], ['CS 218 · Midterm Exam'])
+
+            by_goal = ui.palette_items(db, 'DAILY READING')
+            self.assertEqual([i['goal_id'] for i in by_goal], [gid])
+
+            by_tokens = ui.palette_items(db, 'switch timeline')
+            self.assertEqual([i['title'] for i in by_tokens], ['Switch to Timeline'])
+
+            self.assertEqual(ui.palette_items(db, 'definitely_no_match_xyz'), [])
+
+    def test_keyboard_shortcuts_headless(self):
+        from types import SimpleNamespace
+
+        events = []
+        pages = []
+        clicked_outcomes = []
+        focus_widget = [None]
+
+        win = SimpleNamespace(
+            app=SimpleNamespace(
+                state={'phase': 'ready'},
+                extend=lambda: events.append('extend'),
+            ),
+            notebook=SimpleNamespace(
+                get_current_page=lambda: pages[-1] if pages else 0,
+                set_current_page=lambda p: pages.append(p),
+            ),
+            break_extend_btn=SimpleNamespace(get_visible=lambda: True),
+            outcome_buttons={
+                'Done': SimpleNamespace(clicked=lambda: clicked_outcomes.append('Done')),
+                'Progress': SimpleNamespace(clicked=lambda: clicked_outcomes.append('Progress')),
+                'Blocked': SimpleNamespace(clicked=lambda: clicked_outcomes.append('Blocked')),
+            },
+            get_focus=lambda: focus_widget[0],
+            open_palette=lambda: events.append('palette'),
+            _focus_park_entry=lambda: events.append('park'),
+            _on_start_clicked=lambda: events.append('start'),
+        )
+
+        def press(keyval, state=0):
+            return ui.DashboardWindow._on_key_press(win, win, SimpleNamespace(keyval=keyval, state=state))
+
+        ctrl = int(Gdk.ModifierType.CONTROL_MASK)
+        alt = int(Gdk.ModifierType.MOD1_MASK)
+
+        # Ctrl+K and Ctrl+P work even when focused in an Entry
+        focus_widget[0] = MagicMock(spec=Gtk.Entry)
+        self.assertTrue(press(Gdk.KEY_k, ctrl))
+        self.assertTrue(press(Gdk.KEY_p, ctrl))
+        self.assertEqual(events, ['palette', 'park'])
+
+        # Alt+1..9 map to visible nav order
+        for idx, expected_page in enumerate(ui.NAV_TAB_ORDER):
+            self.assertTrue(press(Gdk.KEY_1 + idx, alt))
+            self.assertEqual(pages[-1], expected_page)
+
+        # Ctrl+Enter in ready on Focus tab vs another tab
+        pages.append(1)
+        self.assertFalse(press(Gdk.KEY_Return, ctrl))
+        pages.append(0)
+        self.assertTrue(press(Gdk.KEY_Return, ctrl))
+        self.assertEqual(events[-1], 'start')
+
+        # Break phase: Ctrl+Enter extends, 1/2/3 select outcomes only outside text inputs
+        win.app.state = {'phase': 'break'}
+        self.assertTrue(press(Gdk.KEY_Return, ctrl))
+        self.assertEqual(events[-1], 'extend')
+
+        focus_widget[0] = MagicMock(spec=Gtk.Entry)
+        self.assertFalse(press(Gdk.KEY_1, 0))
+        focus_widget[0] = MagicMock(spec=Gtk.TextView)
+        self.assertFalse(press(Gdk.KEY_2, 0))
+        focus_widget[0] = MagicMock(spec=Gtk.SpinButton)
+        self.assertFalse(press(Gdk.KEY_3, 0))
+        self.assertEqual(clicked_outcomes, [])
+
+        focus_widget[0] = None
+        self.assertTrue(press(Gdk.KEY_1, 0))
+        self.assertTrue(press(Gdk.KEY_2, 0))
+        self.assertTrue(press(Gdk.KEY_3, 0))
+        self.assertEqual(clicked_outcomes, ['Done', 'Progress', 'Blocked'])
+
+        # Escape dismisses popup only when active
+        self.assertFalse(press(Gdk.KEY_Escape, 0))
+        with patch.object(ui, '_current_popup', object()), patch.object(ui, 'dismiss_popup') as mock_dismiss:
+            self.assertTrue(press(Gdk.KEY_Escape, 0))
+            mock_dismiss.assert_called_once()
 
 
 if __name__ == '__main__':
