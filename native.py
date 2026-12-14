@@ -13,7 +13,19 @@ from core import RUN, domain_match, read, write
 HOST_RE = re.compile(r'[a-z0-9.-]{0,253}')
 
 
-def build_policy(state, now=None):
+def daemon_alive(run_dir=RUN, now=None, max_age=20):
+    """Return True if status.json was updated within max_age seconds."""
+    now = time.time() if now is None else now
+    status = read(Path(run_dir) / 'status.json', {})
+    if not isinstance(status, dict) or 'updated_at' not in status:
+        return False
+    updated = status.get('updated_at', 0)
+    if not isinstance(updated, (int, float)) or isinstance(updated, bool):
+        return False
+    return now - updated <= max_age
+
+
+def build_policy(state, now=None, alive=True):
     now = time.time() if now is None else now
     active = state.get('end', 0) > now and state.get('profile') in ('research', 'closed')
     return {
@@ -26,6 +38,7 @@ def build_policy(state, now=None):
         'task': state.get('task', '') if active else '',
         'next_step': state.get('next_step', '') if active else '',
         'carry_note': state.get('carry_note', '') if active else '',
+        'daemon_alive': bool(alive),
     }
 
 
@@ -47,12 +60,12 @@ def write_inbox(run_dir, kind, text=''):
     return dest
 
 
-def handle_message(msg, state, entry_path, run_dir=RUN):
+def handle_message(msg, state, entry_path, run_dir=RUN, alive=True):
     if msg.get('blocked_hit'):
         write_inbox(run_dir, 'redirect')
     if msg.get('smaller') and msg['smaller'] == state.get('session'):
         write_inbox(run_dir, 'smaller', msg['smaller'])
-    if 'park' in msg:
+    if 'park' in msg and alive:
         saved = write_inbox(run_dir, 'park', msg.get('park', ''))
         if saved and msg.get('request'):
             return str(msg['request'])[:80]
@@ -69,7 +82,8 @@ def main():
     try:
         while True:
             state = read(RUN / 'web.json', {})
-            packet = json.dumps({'receipt': receipt} if receipt else build_policy(state)).encode()
+            alive = daemon_alive(RUN)
+            packet = json.dumps({'receipt': receipt} if receipt else build_policy(state, alive=alive)).encode()
             ack = bool(receipt)
             receipt = None
             sys.stdout.buffer.write(struct.pack('=I', len(packet)) + packet)
@@ -91,7 +105,7 @@ def main():
                     return
                 data += chunk
             msg = json.loads(data)
-            receipt = handle_message(msg, state, entry, run_dir=RUN)
+            receipt = handle_message(msg, state, entry, run_dir=RUN, alive=daemon_alive(RUN))
             # Send policy on a steady cadence even during tab changes.
             time.sleep(0.15)
     finally:

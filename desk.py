@@ -296,6 +296,7 @@ class App:
             'paused': self.settings.get('paused', False),
             'task': active_task,
             'next_step': next_step,
+            'carry_note': self.state.get('carry_note', '') if active else '',
             'session': str(self.state.get('start', '')) if active else '',
         }
         write(self.run_dir / 'web.json', snap)

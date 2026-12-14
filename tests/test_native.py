@@ -32,7 +32,43 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(expired['end'], 0)
         self.assertEqual(expired['blocked_sites'], [])
         self.assertEqual(expired['next_step'], '')
+        self.assertEqual(expired['carry_note'], '')
         self.assertEqual(expired['allowed_sites'], ['arxiv.org'])
+        self.assertTrue(active['daemon_alive'])
+        self.assertFalse(native.build_policy(state, now=now, alive=False)['daemon_alive'])
+
+    def test_daemon_alive_and_park_requires_alive_daemon(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            now = 1000.0
+            self.assertFalse(native.daemon_alive(run, now=now))
+            (run / 'status.json').write_text(json.dumps({'updated_at': now - 5}))
+            self.assertTrue(native.daemon_alive(run, now=now))
+            (run / 'status.json').write_text(json.dumps({'updated_at': now - 25}))
+            self.assertFalse(native.daemon_alive(run, now=now))
+
+            state = {'session': 's1', 'end': time.time() + 60, 'profile': 'closed'}
+            entry = run / 'browser-1'
+            receipt_dead = native.handle_message(
+                {'park': 'Unsaved thought', 'request': 'req-dead'},
+                state,
+                entry,
+                run_dir=run,
+                alive=False,
+            )
+            self.assertIsNone(receipt_dead)
+            self.assertEqual(list(run.glob('inbox-*')), [])
+
+            receipt_live = native.handle_message(
+                {'park': 'Saved thought', 'request': 'req-live'},
+                state,
+                entry,
+                run_dir=run,
+                alive=True,
+            )
+            self.assertEqual(receipt_live, 'req-live')
+            inbox = [json.loads(p.read_text()) for p in run.glob('inbox-*')]
+            self.assertEqual([item['text'] for item in inbox], ['Saved thought'])
 
     def test_session_action_and_capture_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:

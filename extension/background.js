@@ -2,12 +2,60 @@ const api = globalThis.browser || chrome;
 const family = globalThis.browser ? 'firefox' : 'chromium';
 const extensionPage = api.runtime.getURL('blocked.html');
 let port, policy = {}, retry, lastSampleAt = 0;
-const temporary = new Set();
+const temporary = new Map();
 const redirects = new Map();
 const redirecting = new Set();
 let detours = 0;
 const lastWorkTab = new Map();
 const pending = new Map();
+let readyDone = !(api.storage && api.storage.session);
+let ready = null;
+
+async function saveState() {
+  if (!api.storage || !api.storage.session) return;
+  try {
+    await api.storage.session.set({
+      policy,
+      temporary: [...temporary.entries()],
+      detours,
+      lastWorkTab: [...lastWorkTab.entries()],
+      redirects: [...redirects.entries()],
+    });
+  } catch {}
+}
+
+async function restoreState() {
+  if (!api.storage || !api.storage.session) return;
+  try {
+    const saved = await api.storage.session.get([
+      'policy',
+      'temporary',
+      'detours',
+      'lastWorkTab',
+      'redirects',
+    ]);
+    if (!saved) return;
+    if (saved.policy && typeof saved.policy === 'object') policy = saved.policy;
+    temporary.clear();
+    if (Array.isArray(saved.temporary)) {
+      const now = Date.now() / 1000;
+      for (const [host, exp] of saved.temporary) {
+        const expiresAt = exp === null ? Infinity : Number(exp);
+        if (host && expiresAt > now) temporary.set(host, expiresAt);
+      }
+    }
+    detours = typeof saved.detours === 'number' ? saved.detours : 0;
+    lastWorkTab.clear();
+    if (Array.isArray(saved.lastWorkTab)) {
+      for (const [winId, tabId] of saved.lastWorkTab) lastWorkTab.set(winId, tabId);
+    }
+    redirects.clear();
+    if (Array.isArray(saved.redirects)) {
+      for (const [tabId, host] of saved.redirects) redirects.set(tabId, host);
+    }
+    broadcast();
+  } catch {}
+}
 
 function hostname(url) {
   try {
@@ -32,8 +80,13 @@ function active() {
 function blocked(host) {
   if (!host || !active()) return false;
   if (listed(host, policy.domains)) return true;
+  if (temporary.has(host)) {
+    if (temporary.get(host) > Date.now() / 1000) return false;
+    temporary.delete(host);
+    saveState();
+  }
   if (policy.profile === 'closed') {
-    return !temporary.has(host) && !listed(host, policy.allowed_sites);
+    return !listed(host, policy.allowed_sites);
   }
   return policy.profile === 'research' && listed(host, policy.blocked_sites);
 }
@@ -43,24 +96,36 @@ function canAllow(host) {
     && !listed(host, policy.domains));
 }
 
-async function checkTab(tab) {
+function canPeek(host) {
+  return Boolean(port && policy.session && active() && blocked(host)
+    && !listed(host, policy.domains));
+}
+
+async function checkTab(tab, countDetour = true) {
+  if (!readyDone && ready) await ready;
   if (!tab || !tab.url || tab.url === extensionPage) return;
   const host = hostname(tab.url);
   if (blocked(host)) {
     if (redirecting.has(tab.id)) return;
     redirecting.add(tab.id);
-    detours += 1;
+    if (countDetour) detours += 1;
     // Never store the original URL. Only the reviewed hostname stays in memory.
     redirects.set(tab.id, host);
+    saveState();
     if (port) {
       try { port.postMessage({family, blocked_hit: true}); } catch {}
     }
     try { await api.tabs.update(tab.id, {url: extensionPage}); }
-    catch { redirects.delete(tab.id); }
+    catch { redirects.delete(tab.id); saveState(); }
     finally { redirecting.delete(tab.id); }
   } else {
-    redirects.delete(tab.id);
-    if (active() && host && tab.active && !tab.incognito) lastWorkTab.set(tab.windowId, tab.id);
+    const removed = redirects.delete(tab.id);
+    let workUpdated = false;
+    if (active() && host && tab.active && !tab.incognito && lastWorkTab.get(tab.windowId) !== tab.id) {
+      lastWorkTab.set(tab.windowId, tab.id);
+      workUpdated = true;
+    }
+    if (removed || workUpdated) saveState();
   }
 }
 
@@ -92,12 +157,16 @@ function broadcast() {
 }
 
 async function receive(next) {
+  if (!readyDone && ready) await ready;
   if (next.receipt) {
     const reply = pending.get(next.receipt);
     if (reply) reply(true);
     return;
   }
-  if (!active() || !next.end || next.session !== policy.session) {
+  let cleared = false;
+  const nextActive = (next.end || 0) > Date.now() / 1000;
+  if (!nextActive || (policy.session && next.session !== policy.session)) {
+    if (temporary.size || redirects.size || detours || lastWorkTab.size) cleared = true;
     temporary.clear();
     redirects.clear();
     detours = 0;
@@ -105,10 +174,11 @@ async function receive(next) {
   }
   const changed = JSON.stringify(next) !== JSON.stringify(policy);
   policy = next;
+  if (changed || cleared) saveState();
   if (changed) broadcast();
   if (changed && active()) {
     const tabs = await api.tabs.query({});
-    await Promise.all(tabs.filter(tab => tab.active || tab.audible).map(checkTab));
+    await Promise.all(tabs.filter(tab => tab.active || tab.audible).map(tab => checkTab(tab, false)));
   }
   if (Date.now() - lastSampleAt >= 4000) sample();
 }
@@ -128,19 +198,31 @@ function connect() {
   });
 }
 
-api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || !sender.tab || sender.url !== extensionPage) return false;
+function handleMessage(msg, sender, sendResponse) {
   const tab = sender.tab;
   const host = redirects.get(tab.id);
   if (msg.type === 'getPolicy') {
-    sendResponse({...policy, connected: Boolean(port), review: canAllow(host) ? host : '',
-      repeated: detours > 1});
+    sendResponse({
+      ...policy,
+      connected: Boolean(port),
+      review: canAllow(host) ? host : '',
+      peek: canPeek(host) ? host : '',
+      daemon_alive: policy.daemon_alive !== false,
+      repeated: detours > 1,
+    });
   } else if (msg.type === 'return') {
     returnToWork(tab).then(ok => sendResponse({ok}), () => sendResponse({ok: false}));
     return true;
   } else if (msg.session && msg.session === policy.session && active() && port) {
     if (msg.type === 'allow' && canAllow(host) && host === msg.host) {
-      temporary.add(host);
+      temporary.set(host, Infinity);
+      saveState();
+      sendResponse({ok: true});
+      api.tabs.update(tab.id, {url: 'https://' + host + '/'});
+    } else if (msg.type === 'peek' && canPeek(host) && host === msg.host) {
+      temporary.set(host, Date.now() / 1000 + 300);
+      saveState();
+      api.alarms.create('peek:' + host, {delayInMinutes: 5});
       sendResponse({ok: true});
       api.tabs.update(tab.id, {url: 'https://' + host + '/'});
     } else if (msg.type === 'smaller') {
@@ -160,9 +242,20 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } else sendResponse({ok: false});
   } else sendResponse({ok: false});
   return false;
+}
+
+api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || !sender.tab || sender.url !== extensionPage) return false;
+  if (!readyDone && ready) {
+    ready.then(() => handleMessage(msg, sender, sendResponse));
+    return true;
+  }
+  return handleMessage(msg, sender, sendResponse);
 });
 
-api.tabs.onRemoved.addListener(id => redirects.delete(id));
+api.tabs.onRemoved.addListener(id => {
+  if (redirects.delete(id)) saveState();
+});
 api.tabs.onUpdated.addListener((_id, change, tab) => {
   if (change.url || change.status === 'loading') checkTab(tab);
 });
@@ -171,7 +264,28 @@ api.tabs.onActivated.addListener(async info => {
   await sample();
 });
 api.windows.onFocusChanged.addListener(sample);
-api.alarms.onAlarm.addListener(connect);
+api.alarms.onAlarm.addListener(async alarm => {
+  if (!readyDone && ready) await ready;
+  if (alarm && alarm.name && alarm.name.startsWith('peek:')) {
+    const expiredHost = alarm.name.slice(5);
+    if (expiredHost) {
+      const exp = temporary.get(expiredHost);
+      if (exp !== undefined && Number.isFinite(exp)) {
+        temporary.delete(expiredHost);
+        saveState();
+      }
+      try {
+        const tabs = await api.tabs.query({});
+        await Promise.all(
+          tabs.filter(tab => hostname(tab.url) === expiredHost).map(tab => checkTab(tab, false))
+        );
+      } catch {}
+    }
+    return;
+  }
+  connect();
+});
 api.alarms.create('reconnect', {periodInMinutes: 1});
+if (!readyDone) ready = restoreState().finally(() => { readyDone = true; });
 connect();
 setInterval(sample, 2000);

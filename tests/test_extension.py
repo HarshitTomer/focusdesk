@@ -26,6 +26,7 @@ class ExtensionTests(unittest.TestCase):
             const listener = {addListener() {}};
             const callbacks = {};
             const messages = [];
+            const createdAlarms = [];
             const fakePort = {onMessage: listener, onDisconnect: listener, postMessage(m) {messages.push(m)}};
             globalThis.browser = {
               runtime: {getURL: x => x, connectNative: () => fakePort, sendMessage() {},
@@ -33,7 +34,8 @@ class ExtensionTests(unittest.TestCase):
               tabs: {query: async () => [], update: async () => {}, onUpdated: listener,
                      onActivated: listener, onRemoved: listener},
               windows: {onFocusChanged: listener},
-              alarms: {create() {}, onAlarm: listener}
+              alarms: {create(name, info) { createdAlarms.push({name, info}); },
+                       onAlarm: {addListener(fn) { callbacks.alarm = fn; }}}
             };
             function setInterval() {}
             function setTimeout() {}
@@ -116,3 +118,186 @@ class ExtensionTests(unittest.TestCase):
         self.js("document.getElementById('thought').value = 'remember'; elements.park.onsubmit({preventDefault(){}})")
         self.assertEqual(self.js('elements.thought.value'), 'remember')
         self.assertEqual(self.js('elements.thought.readOnly'), 'false')
+
+    def test_same_session_extension_after_brief_expiry_preserves_temporary(self):
+        self.js("redirects.set(1, 'new.example'); ask('allow', {host:'new.example'})")
+        self.assertEqual(self.js('answer.ok'), 'true')
+        self.assertEqual(self.js("blocked('new.example')"), 'false')
+        self.js("lastWorkTab.set(2, 9)")
+        # Simulate local policy.end briefly ticking past now right before extension arrives.
+        self.js("policy = {...policy, end: Date.now() / 1000 - 2}; receive({...current, end: Date.now() / 1000 + 300})")
+        self.assertEqual(self.js("blocked('new.example')"), 'false')
+        self.assertEqual(self.js("lastWorkTab.get(2)"), '9')
+        self.js("receive({...current, session:'b'})")
+        self.assertEqual(self.js("blocked('new.example')"), 'true')
+
+    def test_initial_sweep_does_not_inflate_detours(self):
+        self.js("""
+            let redirected = 0;
+            browser.tabs.update = async () => { redirected++; };
+            browser.tabs.query = async () => [
+                {id: 10, active: true, url: 'https://youtube.com/'},
+                {id: 11, audible: true, url: 'https://bad.example/'}
+            ];
+            receive({...current, end: current.end + 10});
+        """)
+        self.assertEqual(self.js('redirected'), '2')
+        self.assertEqual(self.js('detours'), '0')
+        self.js("ask('getPolicy')")
+        self.assertEqual(self.js('answer.repeated'), 'false')
+        self.js("checkTab({id: 12, url: 'https://another.example/'}, false)")
+        self.assertEqual(self.js('detours'), '0')
+        self.js("checkTab({id: 13, url: 'https://real1.example/'})")
+        self.js("checkTab({id: 14, url: 'https://real2.example/'})")
+        self.assertEqual(self.js('detours'), '2')
+        self.js("ask('getPolicy')")
+        self.assertEqual(self.js('answer.repeated'), 'true')
+
+    def test_peek_research_site_expiry_and_system_domain_rejection(self):
+        self.js("""
+            receive({...current, profile: 'research', blocked_sites: ['reddit.com'], domains: ['youtube.com']});
+        """)
+        self.assertEqual(self.js("canAllow('reddit.com')"), 'false')
+        self.assertEqual(self.js("canPeek('reddit.com')"), 'true')
+        self.assertEqual(self.js("canPeek('www.youtube.com')"), 'false')
+
+        self.js("redirects.set(1, 'reddit.com'); ask('getPolicy')")
+        self.assertEqual(self.js('answer.peek'), 'reddit.com')
+        self.assertEqual(self.js('answer.review'), '')
+        self.js("ask('peek', {host: 'reddit.com'})")
+        self.assertEqual(self.js('answer.ok'), 'true')
+        self.assertEqual(self.js("blocked('reddit.com')"), 'false')
+        self.assertEqual(self.js("createdAlarms.at(-1).name"), 'peek:reddit.com')
+        self.assertEqual(self.js("createdAlarms.at(-1).info.delayInMinutes"), '5')
+
+        # Expired timestamp in temporary re-blocks the host.
+        self.js("temporary.set('reddit.com', Date.now() / 1000 - 1)")
+        self.assertEqual(self.js("blocked('reddit.com')"), 'true')
+
+        # Re-peek and verify alarm expiry re-checks open matching tabs without incrementing detours.
+        self.js("redirects.set(1, 'reddit.com'); ask('peek', {host: 'reddit.com'})")
+        self.assertEqual(self.js("blocked('reddit.com')"), 'false')
+        self.js("""
+            let reblocked = [];
+            browser.tabs.query = async () => [
+                {id: 21, url: 'https://reddit.com/r/science'},
+                {id: 22, url: 'https://arxiv.org/abs/1234'}
+            ];
+            browser.tabs.update = async (id, upd) => { reblocked.push({id, url: upd.url}); };
+            callbacks.alarm({name: 'peek:reddit.com'});
+        """)
+        self.assertEqual(self.js("blocked('reddit.com')"), 'true')
+        self.assertEqual(self.js('reblocked.length'), '1')
+        self.assertEqual(self.js('reblocked[0].id'), '21')
+        self.assertEqual(self.js('reblocked[0].url'), 'blocked.html')
+        self.assertEqual(self.js('detours'), '0')
+
+        # System domains can never be peeked.
+        self.js("redirects.set(1, 'www.youtube.com'); ask('getPolicy')")
+        self.assertEqual(self.js('answer.peek'), '')
+        self.js("ask('peek', {host: 'www.youtube.com'})")
+        self.assertEqual(self.js('answer.ok'), 'false')
+        self.assertEqual(self.js("blocked('www.youtube.com')"), 'true')
+
+    def test_mv3_storage_session_persistence_and_blocked_ui(self):
+        ctx = JavaScriptCore.Context.new()
+        def eval_in(code):
+            val = ctx.evaluate(code, -1)
+            err = ctx.get_exception()
+            if err:
+                self.fail(err.get_message())
+            return val.to_string()
+
+        eval_in("""
+            function URL(x) { this.protocol = 'https:'; this.hostname = x.split('/')[2]; }
+            const listener = {addListener() {}};
+            const store = {};
+            const sessionArea = {
+                async set(obj) { Object.assign(store, JSON.parse(JSON.stringify(obj))); },
+                async get(keys) {
+                    const out = {};
+                    for (const k of keys) if (k in store) out[k] = JSON.parse(JSON.stringify(store[k]));
+                    return out;
+                }
+            };
+            const callbacks = {};
+            const fakePort = {onMessage: listener, onDisconnect: listener, postMessage() {}};
+            globalThis.browser = {
+                runtime: {getURL: x => x, connectNative: () => fakePort, sendMessage() {},
+                          onMessage: {addListener(fn) { callbacks.message = fn; }}},
+                tabs: {query: async () => [], update: async () => {}, onUpdated: listener,
+                       onActivated: listener, onRemoved: listener},
+                windows: {onFocusChanged: listener},
+                alarms: {create() {}, onAlarm: listener},
+                storage: {session: sessionArea}
+            };
+            function setInterval() {}
+            function setTimeout() {}
+            function clearTimeout() {}
+            const crypto = {randomUUID: () => 'abc'};
+            const sender = {url:'blocked.html', tab:{id:1, windowId:2}};
+            let answer;
+            function ask(type, options={}) {
+                answer = null;
+                callbacks.message({type, session:'s1', ...options}, sender, response => answer = response);
+            }
+        """)
+        eval_in(Path('extension/background.js').read_text())
+        eval_in("""
+            const pol = {session: 's1', profile: 'closed', end: Date.now() / 1000 + 300,
+                         domains: ['youtube.com'], allowed_sites: ['arxiv.org']};
+            receive(pol);
+            redirects.set(1, 'docs.python.org');
+            ask('allow', {host: 'docs.python.org'});
+            lastWorkTab.set(2, 42);
+            saveState();
+        """)
+        self.assertEqual(eval_in("blocked('docs.python.org')"), 'false')
+
+        # Simulate worker restart: clear in-memory state and restore from JSON-backed session storage.
+        eval_in("""
+            policy = {};
+            temporary.clear();
+            detours = 0;
+            lastWorkTab.clear();
+            redirects.clear();
+            restoreState();
+        """)
+        self.assertEqual(eval_in("blocked('docs.python.org')"), 'false')
+        self.assertEqual(eval_in("lastWorkTab.get(2)"), '42')
+
+        # Verify blocked.js displays carry_note + task, daemon_alive warning, and #peek button.
+        self.js("""
+            const elements = {};
+            const sent = [];
+            const document = {getElementById(id) { return elements[id] ||= {value:''}; }};
+            browser.runtime.onMessage = {addListener() {}};
+            let mockPolicy = {
+                session: 's1', profile: 'research', end: Date.now() / 1000 + 300,
+                connected: true, daemon_alive: false,
+                task: 'Write paper', carry_note: 'Check eq 4', peek: 'reddit.com'
+            };
+            browser.runtime.sendMessage = async message => {
+                sent.push(message);
+                return message.type === 'getPolicy' ? mockPolicy : {ok: false};
+            };
+        """)
+        self.js('(() => {\n' + Path('extension/blocked.js').read_text() + '\n})();')
+        self.assertEqual(self.js('elements.step.textContent'), 'Check eq 4')
+        self.assertEqual(self.js('elements.goal.textContent'),
+                         "Focusdesk app isn't running — thoughts can't be saved right now.")
+        self.assertEqual(self.js('elements.peek.hidden'), 'false')
+        self.assertEqual(self.js('elements.exception.hidden'), 'true')
+        self.js("elements.peek.onclick()")
+        self.assertEqual(self.js('sent.at(-1).type'), 'peek')
+        self.assertEqual(self.js('sent.at(-1).host'), 'reddit.com')
+        self.assertIn('unavailable', self.js('elements.status.textContent'))
+
+        # With daemon alive, #goal shows distinct task when #step displays carry_note.
+        self.js("""
+            mockPolicy = {...mockPolicy, daemon_alive: true};
+            browser.runtime.sendMessage = async message => message.type === 'getPolicy' ? mockPolicy : {ok: true};
+        """)
+        self.js('(() => {\n' + Path('extension/blocked.js').read_text() + '\n})();')
+        self.assertEqual(self.js('elements.step.textContent'), 'Check eq 4')
+        self.assertEqual(self.js('elements.goal.textContent'), 'Write paper')
