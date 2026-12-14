@@ -1212,6 +1212,13 @@ def list_assessments(db, course_id=None):
     )
 
 
+def _assessment_timestamp(day, clock):
+    if day:
+        due = dt.datetime.combine(dt.date.fromisoformat(day), dt.time.fromisoformat(clock or '23:59'))
+        return int(due.timestamp())
+    return None
+
+
 def save_assessment(
     db,
     course_id,
@@ -1259,6 +1266,12 @@ def save_assessment(
                    VALUES (?,?,?,?,?,?,?,?,?,?)""",
                 (*values, stamp),
             ).lastrowid
+        # Follow a changed exam date only if the task still uses the
+        # inherited deadline. Keep any earlier personal target intact.
+        old = db.execute('SELECT work_id, due_day, due_time FROM assessments WHERE id=?', (aid,)).fetchone()
+        if old and old[0] and (due_day, due_time) != old[1:]:
+            db.execute('UPDATE work_items SET due_at=? WHERE id=? AND due_at IS ?',
+                       (_assessment_timestamp(due_day, due_time), old[0], _assessment_timestamp(*old[1:])))
         db.execute(
             """UPDATE assessments SET course_id=?, title=?, kind=?, due_day=?, due_time=?,
                                       weight=?, max_score=?, score=?, notes=? WHERE id=?""",
@@ -1280,10 +1293,7 @@ def create_prep_task(db, aid, profile='research'):
     if item['work_id'] and worklog.get(db, item['work_id']):
         return item['work_id']
     course = get_course(db, item['course_id'])
-    due_at = None
-    if item['due_day']:
-        clock = item['due_time'] or '23:59'
-        due_at = int(dt.datetime.combine(dt.date.fromisoformat(item['due_day']), dt.time.fromisoformat(clock)).timestamp())
+    due_at = _assessment_timestamp(item['due_day'], item['due_time'])
     topics = unfinished_topics(db, item['course_id'], limit=1)
     title = f"{short_course(course)} · Prepare for {item['title']}"
     wid = worklog.create(
@@ -1307,7 +1317,13 @@ def list_tasks(db, course_id=None, include_done=True):
     items = worklog.list_work(db, since=0, course_id=course_id)
     out = []
     for item in items:
-        if course_id is None and not item.get('course_id') and not item.get('due_at') and item.get('kind') in ('', None):
+        if (
+            course_id is None
+            and item.get('source') in ('manual log', 'study', 'schedule', 'goal reminder')
+            and not item.get('course_id')
+            and not item.get('due_at')
+            and item.get('kind') in ('', None)
+        ):
             continue
         if not include_done and item['outcome'] == 'Done':
             continue

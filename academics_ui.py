@@ -1271,7 +1271,7 @@ class TasksPage(Gtk.ScrolledWindow):
             child.destroy()
         courses = academics.all_courses(self.db, include_archived=False)
         top = Gtk.Box(spacing=8)
-        top.pack_start(label('Tasks & Deadlines', 'fd-title'), True, True, 0)
+        top.pack_start(label('Tasks', 'fd-title'), True, True, 0)
         for key, caption in (('open', 'Open'), ('done', 'Done'), ('all', 'All')):
             btn = button(caption, lambda s=key: self._set_status(s), 'fd-pill')
             if self.filter_status == key:
@@ -1303,7 +1303,7 @@ class TasksPage(Gtk.ScrolledWindow):
             empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             empty.get_style_context().add_class('fd-card')
             empty.add(label('No matching tasks', 'fd-section'))
-            empty.add(label('Add assignments, lab tasks, readings, or exam prep with optional deadlines and steps.'))
+            empty.add(label('Press Ctrl+N and name one thing to finish. A title is enough.'))
             self.box.pack_start(empty, False, False, 0)
             self.box.show_all()
             return
@@ -1339,9 +1339,10 @@ class TasksPage(Gtk.ScrolledWindow):
         row = Gtk.Box(spacing=8)
         row.get_style_context().add_class('fd-row')
         txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        course_tag = item.get('course_code') or item.get('course_name') or 'General'
-        kind_tag = KIND_LABELS.get(item.get('kind', ''), 'Task')
-        title_line = f"{course_tag} · {kind_tag} · {item['task']}"
+        course_tag = item.get('course_code') or item.get('course_name') or ''
+        kind_code = item.get('kind') or ''
+        kind_tag = KIND_LABELS.get(kind_code, '') if kind_code else ''
+        title_line = ' · '.join(part for part in (course_tag, kind_tag, item['task']) if part)
         txt.pack_start(label(title_line, 'fd-goal-line'), False, False, 0)
         steps = core.list_subtasks(self.db, item['task'], only_open=False, work_id=item['id'])
         done_steps = sum(s['done'] for s in steps)
@@ -1379,7 +1380,7 @@ class TasksPage(Gtk.ScrolledWindow):
                     0,
                 )
             row.pack_end(
-                button('Plan', lambda i=item: self.win._work_dialog(i, plan=True), 'fd-mini'),
+                button('Set reminder', lambda i=item: self.win._work_dialog(i, plan=True), 'fd-mini'),
                 False,
                 False,
                 0,
@@ -1436,33 +1437,44 @@ class TasksPage(Gtk.ScrolledWindow):
         self.refresh()
 
     def _task_dialog(self, item=None, *, parked=None):
-        item = dict(task=parked['text'], course_id=None, kind='study') if parked else (item or {})
+        item = dict(task=parked['text'], course_id=None, kind='') if parked else (item or {})
         wid = item.get('id')
         dlg = Gtk.Dialog(title='Edit task' if wid else 'New task', transient_for=self.win, modal=True)
         dlg.set_default_size(500, -1)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save task', Gtk.ResponseType.OK)
-        dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
+        save_btn = dlg.get_widget_for_response(Gtk.ResponseType.OK)
+        save_btn.get_style_context().add_class('suggested-action')
+        save_btn.set_can_default(True)
+        dlg.set_default_response(Gtk.ResponseType.OK)
         grid = Gtk.Grid(column_spacing=12, row_spacing=10, margin=18)
         dlg.get_content_area().add(grid)
 
-        def field(row, title, widget):
+        def field(row, title, widget, target=grid):
             lbl = label(title)
             lbl.set_line_wrap(False)
-            grid.attach(lbl, 0, row, 1, 1)
+            target.attach(lbl, 0, row, 1, 1)
             widget.set_hexpand(True)
-            grid.attach(widget, 1, row, 1, 1)
+            target.attach(widget, 1, row, 1, 1)
             return widget
 
-        dlg.set_default_response(Gtk.ResponseType.OK)
-        title_e = field(0, 'Task', Gtk.Entry(activates_default=True, text=item.get('task', ''), placeholder_text='Assignment 2: Value iteration'))
-        course_c = Gtk.ComboBoxText()
-        course_choices(course_c, self.db, item.get('course_id', self.filter_course))
-        field(1, 'Course', course_c)
-        kind_c = Gtk.ComboBoxText()
-        for k, cap in KIND_LABELS.items():
-            kind_c.append(k, cap)
-        kind_c.set_active_id(item.get('kind', 'assignment'))
-        field(2, 'Type', kind_c)
+        title_e = field(
+            0,
+            'Result',
+            Gtk.Entry(
+                activates_default=True,
+                text=item.get('task', ''),
+                placeholder_text='What do you want to finish?',
+            ),
+        )
+        action_e = field(
+            1,
+            'First step',
+            Gtk.Entry(
+                activates_default=True,
+                text=item.get('action', ''),
+                placeholder_text='Optional tiny step to begin',
+            ),
+        )
 
         due_row = Gtk.Box(spacing=6)
         due_day = ''
@@ -1470,29 +1482,71 @@ class TasksPage(Gtk.ScrolledWindow):
         if item.get('due_at'):
             d = dt.datetime.fromtimestamp(item['due_at'])
             due_day, due_clock = d.date().isoformat(), d.strftime('%H:%M')
-        day_e = Gtk.Entry(text=due_day, placeholder_text='YYYY-MM-DD')
-        time_e = Gtk.Entry(text=due_clock, placeholder_text='HH:MM (23:59)')
+        day_e = Gtk.Entry(activates_default=True, text=due_day, placeholder_text='YYYY-MM-DD')
+        time_e = Gtk.Entry(activates_default=True, text=due_clock, placeholder_text='HH:MM (23:59)')
         due_row.pack_start(day_e, True, True, 0)
         due_row.pack_start(time_e, True, True, 0)
-        field(3, 'Due (opt.)', due_row)
+        field(2, 'Due (opt.)', due_row)
+
+        course_c = Gtk.ComboBoxText()
+        course_choices(course_c, self.db, item.get('course_id', self.filter_course))
+        field(3, 'Course', course_c)
+
+        details = Gtk.Expander(label='Type, estimate & workspace')
+        details.set_expanded(False)
+        details_grid = Gtk.Grid(column_spacing=12, row_spacing=10, margin_top=8)
+        details.add(details_grid)
+        grid.attach(details, 0, 4, 2, 1)
+
+        kind_c = Gtk.ComboBoxText()
+        for k, cap in KIND_LABELS.items():
+            kind_c.append(k, cap)
+        if not kind_c.set_active_id(item.get('kind') or ''):
+            kind_c.set_active_id('')
+        field(0, 'Type', kind_c, details_grid)
 
         est_spin = Gtk.SpinButton.new_with_range(0, 1440, 5)
-        est_spin.set_value(item.get('estimate_minutes', 0))
-        field(4, 'Est. minutes', est_spin)
-        action_e = field(5, 'First step', Gtk.Entry(text=item.get('action', ''), placeholder_text='Read problem 1'))
-        res_e = field(6, 'Folder / link', Gtk.Entry(text=item.get('resource', ''), placeholder_text='Optional path or https://…'))
+        est_spin.set_value(item.get('estimate_minutes', 0) or 0)
+        field(1, 'Est. minutes', est_spin, details_grid)
+
+        res_e = field(
+            2,
+            'Folder / link',
+            Gtk.Entry(
+                text=item.get('resource', '') or '',
+                placeholder_text='Primary absolute path or https://…',
+            ),
+            details_grid,
+        )
+
+        extra_scroll = Gtk.ScrolledWindow()
+        extra_scroll.set_shadow_type(Gtk.ShadowType.IN)
+        extra_scroll.set_min_content_height(54)
+        extra_tv = Gtk.TextView()
+        extra_tv.set_accepts_tab(False)
+        extra_tv.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        extra_tv.get_buffer().set_text(item.get('workspace_extra', '') or '')
+        extra_scroll.add(extra_tv)
+        extra_tv.set_tooltip_text('Up to two more files, folders or links, one per line')
+        field(3, 'Extra paths or links', extra_scroll, details_grid)
+
+        open_chk = Gtk.CheckButton(
+            label='Open workspace on manual start',
+            active=bool(item.get('open_on_start')),
+        )
+        details_grid.attach(open_chk, 1, 4, 1, 1)
+
         error = label('')
-        grid.attach(error, 0, 7, 2, 1)
+        grid.attach(error, 0, 5, 2, 1)
         dlg.show_all()
+        title_e.grab_focus()
 
         while dlg.run() == Gtk.ResponseType.OK:
+            in_details = False
             try:
                 task_name = title_e.get_text().strip()
                 if not task_name:
                     raise ValueError('Enter a task title.')
-                res = res_e.get_text().strip()
-                if res:
-                    worklog.resource_uri(res)
                 d_txt = day_e.get_text().strip()
                 t_txt = time_e.get_text().strip()
                 due_at = None
@@ -1505,19 +1559,33 @@ class TasksPage(Gtk.ScrolledWindow):
                 cid = selected_course_id(course_c)
                 kind = kind_c.get_active_id()
                 if kind is None:
-                    kind = 'assignment'
+                    kind = ''
+                est_spin.update()
                 est = est_spin.get_value_as_int()
+                res = res_e.get_text().strip()
+                buf = extra_tv.get_buffer()
+                extra = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+                open_on_start = open_chk.get_active()
+                in_details = True
+                if res and res != item.get('resource'):
+                    worklog.resource_uri(res)
                 if wid:
-                    self.app.update_work(
-                        wid,
+                    updates = dict(
                         task=task_name,
                         course_id=cid,
                         kind=kind,
                         due_at=due_at,
                         estimate_minutes=est,
                         action=action_e.get_text().strip(),
-                        resource=res,
                     )
+                    if (res != item.get('resource') or extra != item.get('workspace_extra', '')
+                            or open_on_start != bool(item.get('open_on_start'))):
+                        updates.update(
+                            resource=res,
+                            workspace_extra=extra,
+                            open_on_start=open_on_start,
+                        )
+                    self.app.update_work(wid, **updates)
                 else:
                     worklog.create(
                         self.db,
@@ -1531,9 +1599,13 @@ class TasksPage(Gtk.ScrolledWindow):
                         kind=kind,
                         due_at=due_at,
                         estimate_minutes=est,
+                        workspace_extra=extra,
+                        open_on_start=open_on_start,
                     )
                 break
             except (ValueError, OSError) as exc:
+                if in_details:
+                    details.set_expanded(True)
                 error.set_text(str(exc))
         dlg.destroy()
         self.win.refresh_all()

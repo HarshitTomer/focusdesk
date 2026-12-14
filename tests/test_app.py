@@ -91,6 +91,55 @@ class AppIntegrationTests(unittest.TestCase):
         self.app.db.close()
         self.tmp.cleanup()
 
+    def test_workspace_opens_only_after_successful_manual_entry(self):
+        from gi.repository import Gio
+        app = self.app
+        paper = self.root / 'paper.pdf'
+        paper.touch()
+        url = 'https://example.org/private-paper'
+        wid = worklog.create(app.db, 'Read', 'research', resource=str(paper),
+                             workspace_extra=url, open_on_start=True)
+
+        with patch.object(desk.GLib, 'idle_add', side_effect=lambda fn: fn()), \
+             patch.object(desk, 'overlay') as popup, \
+             patch.object(Gio.AppInfo, 'launch_default_for_uri', return_value=True) as launch:
+            with patch.object(app, '_guard', side_effect=OSError('offline')):
+                app.start(overrides={'work_id': wid})
+            self.assertFalse(app.state)
+            launch.assert_not_called()
+
+            key = worklog.book(app.db, wid, int(time.time()), True)
+            app.start({'appointment': key, 'work_id': wid})
+            self.assertEqual(app.state['phase'], 'focus')
+            launch.assert_not_called()
+            app.stop()
+
+            app.start(overrides={'work_id': wid})
+            self.assertEqual([c.args[0] for c in launch.call_args_list], [paper.as_uri(), url])
+            app.extend_focus(5)
+            self.assertEqual(launch.call_count, 2)
+            web = (self.run / 'web.json').read_text()
+            self.assertNotIn(url, web)
+            self.assertNotIn(str(paper), web)
+            app.stop()
+
+            paper.unlink()
+            launch.reset_mock()
+            app.start(overrides={'work_id': wid})
+            launch.assert_called_once_with(url, None)
+            self.assertEqual(app.state['phase'], 'focus')
+            self.assertIn('workspace item', popup.call_args.kwargs['warning'])
+
+    def test_workspace_opt_out_and_disconnected_course_folder(self):
+        from gi.repository import Gio
+        wid = worklog.create(self.app.db, 'Continue notes', 'research',
+                             resource=str(self.root / 'unmounted'))
+        with patch.object(desk.GLib, 'idle_add', side_effect=lambda fn: fn()), \
+             patch.object(desk, 'overlay'), patch.object(Gio.AppInfo, 'launch_default_for_uri') as launch:
+            self.app.start(overrides={'work_id': wid})
+            self.assertEqual(self.app.state['phase'], 'focus')
+            launch.assert_not_called()
+
     def test_session_lifecycle_subtask_sync_and_inbox(self):
         self.app.add_step('Build solver', 'Check matrix shapes')
         self.app.start(overrides={'task': 'Build solver', 'minutes': 25, 'profile': 'research'}, sync=True)

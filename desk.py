@@ -96,8 +96,10 @@ class App:
                 'Fix settings.json. Automatic starts are paused until a valid edit is saved.',
             )
         self.cfgstamp = self._settings_mtime()
-        self.state = read(self.data_dir / 'session.json', {})
+        self.state = {}
         self.settings = read(self.conf_dir / 'preferences.json', {})
+        if not isinstance(self.settings, dict):
+            self.settings = {}
         self.desktop = None
         self.cosmic_error = ''
         self.window = None
@@ -106,7 +108,7 @@ class App:
         self.last_tick = time.time()
         self.previous_minute = ''
         self.starting = False
-        self.guard_ok = self.state.get('phase') == 'focus'
+        self.guard_ok = False
         self.last_guard = 0
         self.last_icon = None
         self.timer_menu_item = None
@@ -114,7 +116,10 @@ class App:
         self.tray = None
         self.pause_menu_item = None
         self.degraded = False
-        self.resume_id = worklog.resume_candidate(self.db)
+        self.resume_id = None
+        self.recovered_id = None
+        self._recovery_status_hb = None
+        self._needs_guard_reconcile = False
         self._last_missed_check = 0
         self.cue_menu_item = None
         self._last_minimize_toast = {}
@@ -126,6 +131,8 @@ class App:
         self._switch_log = []
         self._last_ctx = ('', '')
         self._last_drift_toast = 0
+
+        self._recover()
 
         self.cmd = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         (self.run_dir / 'command').unlink(missing_ok=True)
@@ -141,6 +148,174 @@ class App:
         if enable_timer:
             locked()  # Warm the asynchronous logind cache.
             GLib.timeout_add(500, self.tick)
+
+    def _eligible_work(self, work_id):
+        if work_id is None or isinstance(work_id, bool) or not isinstance(work_id, int):
+            return None
+        work = worklog.get(self.db, work_id)
+        if not work or work.get('outcome') == 'Done' or (work.get('waiting_on') or '').strip():
+            return None
+        if work.get('source') == 'study' or self.db.execute(
+            'SELECT 1 FROM study_days WHERE work_id=?', (work_id,)
+        ).fetchone():
+            return None
+        return work
+
+    def _last_heartbeat(self, row, raw_state=None, status_snap=None, now=None):
+        now_ts = int(time.time() if now is None else now)
+        start = int(row['start'])
+        planned_finish = int(row['finish'] or start)
+        upper = min(planned_finish, now_ts) if planned_finish >= start else now_ts
+        candidates = [start]
+
+        if isinstance(raw_state, dict) and raw_state.get('start') == start:
+            hb = raw_state.get('heartbeat')
+            if isinstance(hb, (int, float)) and not isinstance(hb, bool) and start <= hb <= now_ts:
+                candidates.append(int(hb))
+
+        if isinstance(status_snap, dict) and status_snap.get('guard_ok', True) is not False:
+            upd = status_snap.get('updated_at')
+            if (
+                status_snap.get('phase') == 'focus'
+                and isinstance(upd, (int, float))
+                and not isinstance(upd, bool)
+                and start <= upd <= now_ts
+            ):
+                st_task = status_snap.get('task', '')
+                if not st_task or st_task == row.get('task') or (
+                    isinstance(raw_state, dict)
+                    and raw_state.get('start') == start
+                    and st_task == raw_state.get('task')
+                ):
+                    candidates.append(int(upd))
+
+        act = self.db.execute(
+            'SELECT max(stamp + seconds) FROM activity WHERE stamp >= ? AND stamp <= ?',
+            (start, upper),
+        ).fetchone()[0]
+        if act is not None and start <= int(act):
+            candidates.append(min(int(act), upper))
+
+        tb = self.db.execute(
+            'SELECT paused, resumed FROM timer_breaks WHERE session = ?',
+            (start,),
+        ).fetchone()
+        if tb:
+            for val in tb:
+                if val is not None and start <= int(val) <= now_ts:
+                    candidates.append(int(val))
+
+        return min(upper, max(candidates))
+
+    def _finalize_active_row(self, row, finish_cap, now):
+        start = int(row['start'])
+        planned_finish = int(row['finish'] or start)
+        cap = min(int(now), int(finish_cap))
+        effective_finish = max(start, min(planned_finish, cap))
+        status = 'completed' if planned_finish > start and effective_finish >= planned_finish else 'stopped'
+        with self.db:
+            self.db.execute(
+                "UPDATE sessions SET finish=?, status=? WHERE start=? AND status='active'",
+                (effective_finish, status, start),
+            )
+
+    def _build_focus_state(self, row, domains, raw_state, heartbeat):
+        work = worklog.get(self.db, row.get('work_id')) if row.get('work_id') else None
+        same_start = isinstance(raw_state, dict) and raw_state.get('start') == row['start']
+        task = (work['task'] if work else row.get('task')) or self.cfg['task']
+        profile = (work['profile'] if work else row.get('profile')) or self.cfg['profile']
+        if work:
+            carry = work['action']
+        elif same_start:
+            carry = raw_state.get('carry_note', '')
+        else:
+            carry = row.get('note', '') or ''
+        extended = bool(
+            self.db.execute('SELECT 1 FROM timer_breaks WHERE session=?', (row['start'],)).fetchone()
+        )
+        redirects = (
+            raw_state.get('redirects', 0)
+            if same_start
+            and isinstance(raw_state.get('redirects'), int)
+            and not isinstance(raw_state.get('redirects'), bool)
+            else 0
+        )
+        return {
+            'phase': 'focus',
+            'start': row['start'],
+            'end': row['finish'],
+            'profile': profile,
+            'domains': list(domains or []),
+            'task': task,
+            'work_id': row.get('work_id'),
+            'extended': extended,
+            'carry_note': carry,
+            'redirects': redirects,
+            'heartbeat': heartbeat,
+        }
+
+    def _recover(self):
+        """Reconcile durable work IDs with the guard without ever acquiring a lease."""
+        now = int(time.time())
+        path = self.data_dir / 'session.json'
+        raw = read(path, {})
+        if not isinstance(raw, dict):
+            raw = {}
+        snapshot = read(self.run_dir / 'status.json', {})
+        active = worklog.rows(self.db, "SELECT * FROM sessions WHERE status='active' ORDER BY start DESC")
+        try:
+            guard_state = self._guard()
+        except (OSError, ValueError):
+            guard_state = None
+
+        self.resume_id = worklog.resume_candidate(self.db)
+        if active and not isinstance(guard_state, dict):
+            # The service may still be starting. Preserve the last evidence of
+            # work until its reply, even if the daemon rewrites status.json.
+            row = active[0]
+            heartbeat = self._last_heartbeat(row, raw, snapshot, now)
+            domains = raw.get('domains') if raw.get('start') == row['start'] else None
+            self._needs_guard_reconcile = True
+            self._recovery_status_hb = heartbeat
+            self.state = self._build_focus_state(row, domains if isinstance(domains, list) else [], raw, heartbeat)
+            return
+
+        if active:
+            end = guard_state.get('end')
+            match = next((r for r in active if r['finish'] == end and end and
+                          end > now and r['start'] <= now + 5), None)
+            for row in active:
+                if row != match:
+                    self._finalize_active_row(row, self._last_heartbeat(row, raw, snapshot, now), now)
+            if match:
+                self.state = self._build_focus_state(match, guard_state.get('domains'), raw, now)
+                self.guard_ok = True
+            work = self._eligible_work((match or active[0])['work_id'])
+            if work:
+                self.resume_id = work['id']
+                if not match:
+                    self.recovered_id = work['id']
+        elif raw.get('phase') == 'break':
+            # A break is meaningful only for an actual completed attempt.
+            end = raw.get('end')
+            start = raw.get('start')
+            if type(start) is int and type(end) is int and 0 < end - now <= 7200:
+                rows = worklog.rows(self.db, "SELECT * FROM sessions WHERE start=? AND status='completed'", (start,))
+                if rows:
+                    self.state = self._build_focus_state(rows[0], [], raw, start)
+                    self.state.update(phase='break', end=end, long_break=bool(raw.get('long_break')),
+                                      break_total=max(1, end - rows[0]['finish']))
+            work = self._eligible_work(self.state.get('work_id', raw.get('work_id')))
+            if work:
+                self.resume_id = work['id']
+
+        if raw != self.state:
+            write(path, self.state)
+
+    def dismiss_recovery(self):
+        """Safely clear the quiet recovery prompt without modifying history or guard."""
+        self.recovered_id = None
+        self.refresh_dashboard()
 
     def _settings_mtime(self):
         try:
@@ -332,8 +507,8 @@ class App:
             self.cue_menu_item.set_label(cue[:65] or 'Ready')
         next_step = cue if active and cue != active_task else ''
         snap = {
-            'profile': self.state['profile'] if active else 'off',
-            'end': self.state['end'] if active else 0,
+            'profile': self.state.get('profile', self.cfg['profile']) if active else 'off',
+            'end': self.state.get('end', 0) if active else 0,
             'domains': self.state.get('domains', []) if active else [],
             'blocked_sites': self.cfg.get('blocked_sites', []),
             'allowed_sites': self.cfg['allowed_sites'],
@@ -363,6 +538,7 @@ class App:
             'browsers': len(self.clients()),
             'cosmic_ready': bool(self.desktop and self.desktop.ready),
             'foreground': self.desktop.app if self.desktop else '',
+            'guard_ok': self.guard_ok,
             'updated_at': int(now),
         }
         write(self.run_dir / 'status.json', status)
@@ -398,7 +574,7 @@ class App:
             return not matches(app, self.cfg['allowed_apps'])
         return matches(app, self.cfg['blocked_apps'])
 
-    def _enter_focus(self, minutes, *, automatic=False, notify=True):
+    def _enter_focus(self, minutes, *, automatic=False, notify=True, launch=False):
         # web.json is already published. A dropped compositor socket must
         # never turn a live guard lease into a reported start failure.
         warnings = []
@@ -413,14 +589,19 @@ class App:
                 warnings.append('Could not minimize open apps.')
         if not notify:
             return
-        if not self.focus_overlays and self.quiet and not warnings and not automatic:
+        work = worklog.get(self.db, self.state['work_id'])
+        launched = launch and work['open_on_start']
+        error = self._launch_workspace(work) if launched else ''
+        if not self.focus_overlays and self.quiet and not warnings and not automatic and not error:
             return
         wid = self.state['work_id']
         task = self.state['task']
         cue = self.cue()
         profile = 'Closed work' if self.state['profile'] == 'closed' else 'Research'
         actions = []
-        if worklog.get(self.db, wid)['resource']:
+        if error:
+            actions.append(('Edit workspace', lambda: self._edit_workspace(wid)))
+        elif work['resource'] and not launched:
             actions.append(('Open work', lambda: self.open_resource(wid)))
         else:
             actions.append(('Show task', self._show_focus))
@@ -429,7 +610,7 @@ class App:
             actions.append(('Open Setup', self._open_setup))
         overlay('Partial protection' if warnings else 'Focus started', task, actions,
                 8 if warnings else 4, center=self.focus_overlays, transition=not automatic,
-                detail=f'{minutes} min  ·  {profile}', warning=' '.join(warnings),
+                detail=f'{minutes} min  ·  {profile}', warning=' '.join(filter(None, [*warnings, error])),
                 step=cue if cue != task else worklog.smaller_step(task))
 
     def _viewing_focus(self):
@@ -523,6 +704,7 @@ class App:
             return
         if self.state.get('phase') == 'break' and self.window:
             self.window.save_pending_break_notes()
+        manual = not slot and not sync
         slot = slot or {}
         overrides = overrides or {}
         work_id = overrides.get('work_id', slot.get('work_id'))
@@ -581,6 +763,9 @@ class App:
                 worklog.update(self.db, wid, profile=profile)
                 carry = worklog.get(self.db, wid)['action']
                 self.resume_id = wid
+                self.recovered_id = None
+                self._needs_guard_reconcile = False
+                self._recovery_status_hb = None
                 self.state = dict(
                     phase='focus',
                     start=now,
@@ -592,6 +777,7 @@ class App:
                     extended=False,
                     carry_note=carry,
                     redirects=0,
+                    heartbeat=now,
                 )
                 self._switch_log.clear()
                 self.db.execute(
@@ -603,7 +789,7 @@ class App:
                     worklog.decide(self.db, slot['appointment'], 'protected')
                 self.guard_ok = True
                 self.save()
-                self._enter_focus(minutes, automatic=bool(slot.get('appointment')), notify=not sync)
+                self._enter_focus(minutes, automatic=not manual, notify=not sync, launch=manual)
             except (OSError, ValueError) as e:
                 if slot.get('appointment'):
                     worklog.decide(self.db, slot['appointment'], 'offered')
@@ -621,19 +807,32 @@ class App:
         else:
             GLib.idle_add(apply)
 
-    def open_resource(self, work_id):
+    @staticmethod
+    def _launch_workspace(work):
+        """A removed document must not interrupt the timer or other launches."""
         from gi.repository import Gio
+        failed = 0
+        for raw in worklog.workspace_resources(work):
+            try:
+                uri = worklog.resource_uri(raw)
+                if not Gio.AppInfo.launch_default_for_uri(uri, None):
+                    failed += 1
+            except (GLib.Error, ValueError, OSError):
+                failed += 1
+        if failed:
+            return f'Could not open {failed} workspace item{"s" if failed != 1 else ""}.'
+        return ''
+
+    def _edit_workspace(self, work_id):
+        self.dashboard()
         work = worklog.get(self.db, work_id)
-        if not work:
-            return
-        try:
-            uri = worklog.resource_uri(work['resource'])
-            Gio.AppInfo.launch_default_for_uri(uri, None)
-        except (GLib.Error, ValueError, OSError) as exc:
-            def edit():
-                self.dashboard()
-                self.window.edit_work(work_id)
-            overlay('Could not open work', str(exc), [('Edit plan', edit)])
+        if work:
+            self.window.tasks_page._task_dialog(work)
+
+    def open_resource(self, work_id):
+        warning = self._launch_workspace(worklog.get(self.db, work_id))
+        if warning:
+            overlay('Could not open work', warning, [('Edit workspace', lambda: self._edit_workspace(work_id))])
 
     def simplify(self, work_id):
         if work_id and self.state.get('work_id') == work_id and self.state.get('phase') == 'focus':
@@ -660,6 +859,7 @@ class App:
             return
         self.state['end'] = reply['end']
         self.state['domains'] = reply['domains']
+        self.state['heartbeat'] = int(time.time())
         self.db.execute('UPDATE sessions SET finish=? WHERE start=?', (reply['end'], self.state['start']))
         self.db.commit()
         self.save()
@@ -694,6 +894,9 @@ class App:
             )
             self.db.commit()
         self.resume_id = None
+        self.recovered_id = None
+        self._needs_guard_reconcile = False
+        self._recovery_status_hb = None
         self.state = {}
         self._break_ended_at = 0
         self.save()
@@ -750,7 +953,8 @@ class App:
         if self.window:
             self.window.save_pending_break_notes()
         dismiss_popup()
-        self.state.update(phase='focus', end=reply['end'], extended=True, domains=reply['domains'])
+        self.state.update(phase='focus', end=reply['end'], extended=True, domains=reply['domains'],
+                          heartbeat=int(time.time()))
         self.db.execute("""INSERT OR REPLACE INTO timer_breaks(session,paused,resumed)
                            SELECT start,finish,? FROM sessions WHERE start=? AND finish IS NOT NULL""",
                         (int(time.time()), self.state['start']))
@@ -819,8 +1023,11 @@ class App:
 
     def update_work(self, work_id, **changes):
         worklog.update(self.db, work_id, **changes)
-        if (changes.get('outcome') == 'Done' or (changes.get('waiting_on') or '').strip()) and self.resume_id == work_id:
-            self.resume_id = None
+        if changes.get('outcome') == 'Done' or (changes.get('waiting_on') or '').strip():
+            if self.resume_id == work_id:
+                self.resume_id = None
+            if self.recovered_id == work_id:
+                self.recovered_id = None
             if changes.get('outcome') == 'Done':
                 self._break_ended_at = 0
         if self.state.get('phase') and self.state.get('work_id') == work_id:
@@ -1216,9 +1423,33 @@ class App:
             elif cmd == 'toggle-pause':
                 self.toggle_pause()
 
+    def _recover_expired_focus(self, now, prev_tick):
+        wid = self.state.get('work_id')
+        start = self.state.get('start')
+        reconciling = self._needs_guard_reconcile
+        finish_cap = int(now)
+        if start is not None and not isinstance(start, bool):
+            found = worklog.rows(self.db, 'SELECT * FROM sessions WHERE start=?', (start,))
+            if found:
+                hb = self._last_heartbeat(found[0], self.state, None, now)
+                if self._recovery_status_hb is not None and self._recovery_status_hb <= now:
+                    hb = max(hb, int(self._recovery_status_hb))
+                if not reconciling and prev_tick <= now:
+                    hb = max(hb, int(prev_tick))
+                finish_cap = hb
+        work = self._eligible_work(wid)
+        if work:
+            self.resume_id = work['id']
+            self.recovered_id = work['id']
+        else:
+            self.resume_id = worklog.resume_candidate(self.db)
+            self.recovered_id = None
+        self.clear(finish_cap=finish_cap)
+
     def step(self):
         now = time.time()
-        gap = now - self.last_tick
+        prev_tick = self.last_tick
+        gap = now - prev_tick
         self.last_tick = now
 
         stamp = self._settings_mtime()
@@ -1240,16 +1471,38 @@ class App:
             self.last_guard = now
             try:
                 s = self._guard()
-                self.guard_ok = True
-                if not s['end']:
+                guard_end = s.get('end', 0) if isinstance(s, dict) else 0
+                unrelated = self._needs_guard_reconcile and guard_end and guard_end != end
+                if not guard_end or unrelated:
+                    reconciling = self._needs_guard_reconcile
+                    self.guard_ok = False
                     if now >= end:
-                        self.rest(now) if now - end < 120 else self.clear()
+                        long_sleep = (now - end >= 120) or (gap >= 120 and prev_tick < end - 60)
+                        if not reconciling and not long_sleep and not unrelated:
+                            self.guard_ok = True
+                            self.rest(now)
+                        else:
+                            self._recover_expired_focus(now, prev_tick)
+                    elif reconciling or unrelated:
+                        self._recover_expired_focus(now, prev_tick)
                     else:
+                        self.guard_ok = True
                         self.clear()
                         overlay('Focus stopped', 'System rules were released.')
+                else:
+                    self.guard_ok = True
+                    if self._needs_guard_reconcile:
+                        self._needs_guard_reconcile = False
+                        self._recovery_status_hb = None
+                        if not self.state.get('domains') and s.get('domains'):
+                            self.state['domains'] = list(s['domains'])
+                            write(self.data_dir / 'session.json', self.state)
             except (OSError, ValueError):
-                if now >= end:
-                    self.clear()
+                if now >= end and not self._needs_guard_reconcile:
+                    if gap >= 120:
+                        self._recover_expired_focus(now, prev_tick)
+                    else:
+                        self.clear()
                 if self.guard_ok:
                     overlay(
                         'Blocking service unavailable',
@@ -1258,13 +1511,18 @@ class App:
                 self.guard_ok = False
         elif phase == 'break' and now >= end:
             self.clear()
-            if now - end < 120 and not (self.quiet and self._viewing_focus()):
+            if now - end < 120 and gap < 120 and not (self.quiet and self._viewing_focus()):
                 item = worklog.get(self.db, self.resume_id)
                 if item:
                     self._break_ended_at = now
                     overlay('Break complete', item['action'] or item['task'], [('Continue', self.start_after_break)], 15)
                 else:
                     overlay('Break complete', 'Ready when you are.', [('Open Focusdesk', self.dashboard)])
+
+        if self.state.get('phase') == 'focus' and now < self.state.get('end', 0) and self.guard_ok:
+            if now - self.state.get('heartbeat', 0) >= 15:
+                self.state['heartbeat'] = int(now)
+                write(self.data_dir / 'session.json', self.state)
 
         if self.state.get('phase') == 'focus' and self.state['profile'] == 'closed':
             missing = not (self.desktop and self.desktop.can_minimize and self.clients())
@@ -1304,20 +1562,28 @@ class App:
             if now - self._last_status_write >= 4:
                 self._write_status()
 
-    def clear(self):
+    def clear(self, finish_cap=None):
         dismiss_popup()
         self.unbroken = 0
+        self._needs_guard_reconcile = False
+        self._recovery_status_hb = None
         if self.state.get('phase') == 'focus':
             now = int(time.time())
-            with self.db:
-                self.db.execute("""UPDATE sessions SET finish=min(finish,?),
-                                 status=CASE WHEN finish<=? THEN 'completed' ELSE 'stopped' END
-                                 WHERE start=? AND status='active'""", (now, now, self.state['start']))
+            cap = now if finish_cap is None else min(now, int(finish_cap))
+            start = self.state.get('start')
+            if start is not None:
+                with self.db:
+                    self.db.execute(
+                        """UPDATE sessions SET finish=max(start, min(finish, ?)),
+                           status=CASE WHEN finish<=? THEN 'completed' ELSE 'stopped' END
+                           WHERE start=? AND status='active'""",
+                        (cap, cap, start),
+                    )
         if self.state.get('phase') == 'break':
             if self.window:
                 self.window.save_pending_break_notes()
-            item = worklog.get(self.db, self.state.get('work_id'))
-            self.resume_id = item['id'] if item and item['outcome'] != 'Done' else None
+            item = self._eligible_work(self.state.get('work_id'))
+            self.resume_id = item['id'] if item else None
         self.state = {}
         self.save()
 

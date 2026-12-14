@@ -346,6 +346,16 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(win.notebook.get_current_page(), 0)
             self.assertFalse(win.subnav.get_visible())
             self.assertIs(win.capture_row.get_parent(), win.saved_box)
+            win.nav_buttons[8].clicked()
+            self.assertEqual(win.notebook.get_current_page(), 8)
+            self.assertFalse(win.subnav.get_visible())
+            win.nav_buttons[0].clicked()
+            with patch.object(Gtk.Dialog, 'run', return_value=Gtk.ResponseType.CLOSE):
+                win._quick_guide()
+            self.assertFalse(win.plan_expand.get_expanded())
+            win.plan_expand.set_expanded(True)
+            self.assertTrue(win.plan_box.get_children())
+            win.plan_expand.set_expanded(False)
 
             # Ready tab interactions: duration, profile, subtasks, parking lot
             win._set_duration(10)
@@ -458,12 +468,20 @@ class UiSmokeTests(unittest.TestCase):
             win.first_entry.set_text('Open results')
             def save_plan():
                 for dialog in Gtk.Window.list_toplevels():
-                    if dialog.get_title() == 'Set up next start':
+                    if dialog.get_title() == 'Set reminder':
                         entries = [w for w in dialog.get_content_area().get_children() if isinstance(w, Gtk.Entry)]
                         entries[-1].set_text('11:15')
                         dialog.response(Gtk.ResponseType.OK)
                         return False
                 return False
+            # A reminder for a different task must keep its own action and mode.
+            other = worklog.create(app.db, 'Other task', 'research', action='Own step')
+            GLib.idle_add(save_plan)
+            win._work_dialog(worklog.get(app.db, other), plan=True)
+            self.assertEqual(worklog.get(app.db, other)['action'], 'Own step')
+            self.assertEqual(win.first_entry.get_text(), 'Open results')
+            self.assertIsNotNone(worklog.pending_for(app.db, other))
+            worklog.update(app.db, other, outcome='Done')
             GLib.idle_add(save_plan)
             win._plan_ready()
             planned = worklog.get(app.db, win.selected_work)

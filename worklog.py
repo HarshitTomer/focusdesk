@@ -65,6 +65,8 @@ def migrate(db):
         ('work_items', 'due_at', 'INTEGER'),
         ('work_items', 'estimate_minutes', 'INTEGER NOT NULL DEFAULT 0'),
         ('work_items', 'waiting_on', "TEXT NOT NULL DEFAULT ''"),
+        ('work_items', 'workspace_extra', "TEXT NOT NULL DEFAULT ''"),
+        ('work_items', 'open_on_start', 'INTEGER NOT NULL DEFAULT 0'),
     ):
         if column not in {r[1] for r in db.execute(f'PRAGMA table_info({table})')}:
             db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {spec}')
@@ -90,8 +92,45 @@ def _has_table(db, name):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
 
 
+def _normalize_workspace_extra(extra):
+    if not isinstance(extra, str):
+        raise ValueError('Extra workspace paths or links must be text.')
+    lines = [line.strip() for line in extra.splitlines() if line.strip()]
+    if len(lines) > 2:
+        raise ValueError('Add at most two extra workspace paths or links.')
+    for line in lines:
+        resource_uri(line)
+    return '\n'.join(lines)
+
+
+def _validate_workspace(resource, workspace_extra, open_on_start, *, validate_primary=True):
+    if not isinstance(resource, str):
+        raise ValueError('Primary folder or link must be text.')
+    if type(open_on_start) is not bool:
+        raise ValueError('Open workspace setting must be a boolean.')
+    primary = resource.strip()
+    if '\n' in primary or '\r' in primary:
+        raise ValueError('Primary folder or link must be a single line.')
+    extra = _normalize_workspace_extra(workspace_extra)
+    if (extra or open_on_start) and not primary:
+        raise ValueError('Add a primary folder or link before configuring workspace launch or extras.')
+    if primary and (validate_primary or extra or open_on_start):
+        resource_uri(primary)
+    return primary, extra, int(open_on_start)
+
+
+def workspace_resources(item):
+    """Return deduplicated raw workspace paths or links, primary first, independent of open_on_start."""
+    if not item:
+        return []
+    primary = (item.get('resource') or '').strip()
+    extras = (item.get('workspace_extra') or '').splitlines()[:2]
+    return list(dict.fromkeys(raw.strip() for raw in [primary, *extras] if raw.strip()))
+
+
 def create(db, task, profile, source='manual', action='', resource='', now=None, goal_id=None,
-           course_id=None, kind='', due_at=None, estimate_minutes=0, waiting_on='', *, parked_id=None):
+           course_id=None, kind='', due_at=None, estimate_minutes=0, waiting_on='',
+           workspace_extra='', open_on_start=False, *, parked_id=None):
     stamp = int(time.time() if now is None else now)
     if not task.strip() or profile not in ('closed', 'research'):
         raise ValueError('Choose a task and profile.')
@@ -105,6 +144,11 @@ def create(db, task, profile, source='manual', action='', resource='', now=None,
         type(parked_id) is not int or not -(1 << 63) <= parked_id < (1 << 63)
     ):
         raise ValueError('Invalid saved thought.')
+    # Schedules and course resources may refer to a disconnected drive.
+    # Only require an existing primary at creation for an explicit workspace.
+    primary, extra, open_flag = _validate_workspace(
+        resource, workspace_extra, open_on_start, validate_primary=False
+    )
     if course_id is not None:
         row = db.execute('SELECT goal_id FROM courses WHERE id=?', (course_id,)).fetchone()
         if not row:
@@ -120,10 +164,12 @@ def create(db, task, profile, source='manual', action='', resource='', now=None,
                 raise ValueError('Choose an open saved thought.')
         return db.execute(
             """INSERT INTO work_items
-               (task, profile, created, updated, source, action, resource, goal_id, course_id, kind, due_at, estimate_minutes, waiting_on)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (task.strip(), profile, stamp, stamp, source, action.strip(), resource.strip(),
-             goal_id, course_id, kind, due_at, estimate_minutes, (waiting_on or '').strip()),
+               (task, profile, created, updated, source, action, resource, goal_id, course_id,
+                kind, due_at, estimate_minutes, waiting_on, workspace_extra, open_on_start)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (task.strip(), profile, stamp, stamp, source, action.strip(), primary,
+             goal_id, course_id, kind, due_at, estimate_minutes, (waiting_on or '').strip(),
+             extra, open_flag),
         ).lastrowid
 
 
@@ -131,7 +177,8 @@ def update(db, work_id, **values):
     """Only write explicitly supplied fields. Empty outcome means unreported."""
     if values.keys() - {'action', 'profile', 'resource', 'outcome', 'result', 'first_work',
                         'goal_id', 'manual_day', 'manual_minutes', 'course_id', 'kind',
-                        'due_at', 'estimate_minutes', 'task', 'waiting_on'}:
+                        'due_at', 'estimate_minutes', 'task', 'waiting_on',
+                        'workspace_extra', 'open_on_start'}:
         raise ValueError('Unknown work field')
     if 'waiting_on' in values:
         values['waiting_on'] = (values['waiting_on'] or '').strip()
@@ -149,6 +196,24 @@ def update(db, work_id, **values):
         raise ValueError('Invalid due timestamp.')
     if 'outcome' in values and values['outcome'] not in ('', *OUTCOMES):
         raise ValueError('Unknown outcome')
+    item = None
+    if {'resource', 'workspace_extra', 'open_on_start'} & values.keys():
+        item = get(db, work_id)
+        if not item:
+            raise ValueError('Work item no longer exists.')
+        raw_resource = values['resource'] if 'resource' in values else item['resource']
+        raw_extra = values['workspace_extra'] if 'workspace_extra' in values else item['workspace_extra']
+        raw_open = values['open_on_start'] if 'open_on_start' in values else bool(item['open_on_start'])
+        primary_changed = 'resource' in values and isinstance(raw_resource, str) and raw_resource.strip() != item['resource']
+        primary, extra, open_flag = _validate_workspace(
+            raw_resource, raw_extra, raw_open, validate_primary=primary_changed
+        )
+        if 'resource' in values:
+            values['resource'] = primary
+        if 'workspace_extra' in values:
+            values['workspace_extra'] = extra
+        if 'open_on_start' in values:
+            values['open_on_start'] = open_flag
     if values.get('goal_id') is not None and not db.execute(
             'SELECT 1 FROM goals WHERE id=?', (values['goal_id'],)).fetchone():
         raise ValueError('Choose an existing goal.')
@@ -157,11 +222,11 @@ def update(db, work_id, **values):
         if not crow:
             raise ValueError('Choose an existing course.')
         if 'goal_id' not in values and crow[0] is not None:
-            item = get(db, work_id)
+            item = item or get(db, work_id)
             if item and item['goal_id'] is None:
                 values['goal_id'] = crow[0]
     if {'outcome', 'manual_day', 'manual_minutes'} & values.keys():
-        item = get(db, work_id)
+        item = item or get(db, work_id)
         if not item:
             raise ValueError('Work item no longer exists.')
         if 'manual_day' in values or 'manual_minutes' in values:
@@ -250,7 +315,7 @@ def summary(db, since):
         GROUP BY w.id
     """, (since, int(time.time())))
     if not planned:
-        return 'No scheduled results due in this period. Plan ahead to track starts and outcomes.'
+        return 'No scheduled results due in this period. Set a reminder to track starts and outcomes.'
     done = sum(w['outcome'] == 'Done' for w in planned)
     missed = sum(w['outcome'] == "Didn't start" for w in planned)
     unknown = sum(not w['outcome'] for w in planned)
@@ -298,7 +363,7 @@ def resource_uri(value):
     value = value.strip()
     if value.startswith(('https://', 'http://')):
         url = urlsplit(value)
-        if url.hostname and not url.username and not any(c.isspace() for c in value):
+        if url.hostname and url.username is None and not any(c.isspace() or ord(c) < 32 for c in value):
             return value
     elif value:
         try:

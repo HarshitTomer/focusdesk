@@ -2,13 +2,15 @@
 
 Plan one result, protect time for it, and record what changed. Focusdesk connects a COSMIC panel timer, browser and app restrictions, recurring reminders, and a local work log. It runs offline. Opening a pinned web link uses your browser as usual.
 
-See the [start screen](docs/previews/ready.png), [active timer](docs/previews/focus.png), [long-term goals](docs/previews/goals.png), [app controls](docs/previews/rules.png), [reminder](docs/previews/popup.png) and [blocked tab](docs/previews/blocked.png) with sample data.
+**[Daily guide — what to create and when](docs/daily-use.md)** · Press **Ctrl+N**, type a result, press **Enter**, then open **Tasks** to start. The dashboard footer also has a **Quick guide**.
+
+Earlier layout previews include the [start screen](docs/previews/ready.png), [active timer](docs/previews/focus.png), [long-term goals](docs/previews/goals.png), [app controls](docs/previews/rules.png), [reminder](docs/previews/popup.png) and [blocked tab](docs/previews/blocked.png) with sample data.
 
 **Upgrading** — End active timers first. Run `bash install.sh` from this branch, then reload the extension in each browser. Existing settings and session history are retained. The first launch adds work records to the local database. Past sessions stay in session history without assigning them guessed results.
 
 ## Check your build
 
-Click the version beside **Focusdesk** to open **Settings → Setup & version**. The footer shows the running desktop build on every screen. The setup page shows the application folder and warns if its files have changed since launch.
+Click the version beside **Focusdesk** to open **Settings → Setup & version**. The setup page shows the application folder and warns if its files have changed since launch.
 
 From the project folder, run `python3 desk.py status` to compare the running service with this checkout. After installation, `focusdesk --version` identifies the installed files and `focusdesk status` identifies the running service. If the versions match, compare the eight-character build IDs too. They are calculated from the desktop code, independent of Git and the install path. This check works offline. It does not check GitHub for newer releases.
 
@@ -17,7 +19,7 @@ From the project folder, run `python3 desk.py status` to compare the running ser
 1. Clone or extract the repository, open a terminal in the folder, and run `bash install.sh` as your regular user inside COSMIC. Review the scripts first if desired. The installer asks for sudo for Ubuntu packages, root-owned program files, and one system service. Suitable for a single-user laptop with systemd, COSMIC Wayland, and a normal writable `/etc/hosts`. The dashboard starts on login. The initial schedule is weekdays at **09:30 in your laptop's timezone**, in Research mode. Edit or remove it in **Settings → Rules & schedule** or in `~/.config/focusdesk/settings.json`.
 2. Press **Super+Shift+F**. If you already had custom shortcuts, the installer preserves them. Open **COSMIC Settings → Input Devices → Keyboard → Keyboard Shortcuts → Custom**, choose an unused combination, and set the command to `/usr/local/bin/focusdesk start`. In a terminal, `focusdesk status`, `focusdesk start`, `focusdesk starter` (10m quick start), `focusdesk park "thought"`, `focusdesk stop`, `focusdesk pause`, `focusdesk resume`, and `focusdesk dashboard` are also available (`focusdesk --help` for full usage).
 3. Connect the browser you use. For Flatpak Google Chrome or a native `.deb` installation of Chromium, Chrome, or Brave, open its Extensions page, enable Developer mode, choose **Load unpacked**, and select `/usr/local/lib/focusdesk/extension`. Install it in every profile you plan to use. For native Firefox, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `/usr/local/lib/focusdesk/firefox/manifest.json`. Firefox requires reloading this unsigned development extension after each browser restart. The installer detects Flatpak Google Chrome. Other sandboxed browsers are untested.
-4. Open **Focusdesk** from the app launcher. Check **Settings → Setup & version** with your browser open to verify COSMIC Wayland protocols, the guard socket, and browser connections. Add **Status Area** to the COSMIC top panel if you normally hide it. During sessions, the panel icon shows minutes on top and seconds below (green for focus, blue for break).
+4. Open **Focusdesk** from the app launcher. Check **Settings → Setup & version** with your browser open to verify COSMIC Wayland protocols, the guard socket, and browser connections. Add **Status Area** to the COSMIC top panel if you normally hide it. The panel shows a green focus dot or a blue break dot. Countdown text depends on the panel applet.
 5. Try a one-minute session before starting your normal schedule. Set duration to `1` in the **Focus** tab and start a session with a YouTube tab open. Confirm the tab switches to the focus block page showing your current goal and live timer, ordinary research tabs stay usable, and the hostname resolves normally after expiry.
 
 ### When Chrome says offline
@@ -28,18 +30,19 @@ With Flatpak Google Chrome installed after Focusdesk, run `bash setup-flatpak-ch
 
 Use **Ctrl+N** or **+ Task** in Next Up to capture a task. **Ctrl+K** also offers **New assessment** and **New course by slot**. In the grid, **Shift+click** marks a class Present and preserves its note. A regular click opens details. New assessment prep tasks pick up the first unfinished topic and the course resource.
 
-Open **Classes** to keep your academic schedule separate from Focus timers and self-study rules:
+Open **Classes** for your timetable and courses.
 
 - **Timetable:** Add courses and weekly Lecture, Lab, Tutorial, or Seminar slots. Mark today’s or past occurrences **Present**, **Absent**, **Excused**, or **No class** in one tap, add extra make-up classes, or mark an entire day as a holiday.
 - **Reminders and class-time quietness:** By default, Focusdesk reminds you **30 minutes** before the start of a class or a block of simultaneous/back-to-back classes, stays quiet during the rest of that block (or when your laptop is shut down), and pauses automatic study starts while scheduled classes are active. Configure this in **Settings → Rules & schedule**.
 - **Courses & Progress:** Only classes marked **Present** count toward your attendance target (cancelled classes are excluded from held classes). Each course card shows how many more classes you can miss or must attend in a row to reach your target, lets you link a weekly self-study goal, and tracks syllabus topics (**Not started**, **In class**, **Reviewed**, **Mastered**) plus exams/assessments.
-- **Tasks & Deadlines:** Track assignments, labs, readings, and exam prep with deadlines and subtasks. Future course tasks stay in **Classes → Tasks** without cluttering **Today** until they are due today or you start working on them.
+
+Open **Tasks** directly from the top bar to find plain tasks and coursework. Use **Focus → Study plan** for suggested blocks around classes. **Review → Insights** shows weekly progress and courses without logged time.
 
 ## Habits, courses and long-term goals
 
 Open **Goals**. Choose a template for CP practice, a semester course or a daily habit. You can also use **New goal**. Give it a practical first step, choose a daily or weekly target in minutes or results, and select your practice days. An optional end date includes that day. For example, plan 30 minutes of CP practice each day and 180 minutes per week for one course.
 
-- **Start 10 min** launches a short session linked to that goal. For a more specific result, write it in Focus and select the goal beside **Plan ahead**. When you choose an unfinished item, its linked goal comes with it. **Edit** on an earlier work item can link all its timers to a goal.
+- **Start 10 min** launches a short session linked to that goal. For a more specific result, write it in Focus and select the goal in the duration options. When you choose an unfinished item, its linked goal comes with it. **Edit** on an earlier work item can link all its timers to a goal.
 - **Log work** adds time outside timers, including on a past date. Enter only additional minutes. A result counts when you explicitly mark an item **Done**. Use **Mark done** for a quick result without starting a timer. Each work item counts once, even if you resume it several times.
 - **History and unfinished work** shows four calendar weeks, the timer and manual totals, and the linked work log. Weeks start on Monday in local time. Each daily tile represents one of the last seven days. Green means the daily target was met, or that work was recorded on that day for a weekly goal. Daily consistency uses the current target and selected weekdays since creation.
 - Time totals count elapsed timer time and manually entered minutes. They exclude breaks recorded before a five-minute extension and timers marked **Didn't start**. Timers cannot establish whether you were attentive. A timer ending never marks a result done.
@@ -55,10 +58,10 @@ The panel shows a green focus dot or a blue break dot. If your panel hides the c
 The centered start card shows your task, next step, duration and mode. **Enter** or **Esc** dismisses it, and **Open work** opens a pinned resource. Scheduled prompts and breaks leave your keyboard with the current app until you focus the prompt. Use the numbered buttons or keys, including **1** for Done, **2** for Progress and **3** for Blocked on a break. Disable **Centered focus transitions** in Rules to use compact notices.
 
 1. In **Focus**, name a result such as “Save a comparison plot.” Optionally enter a first action such as “Load run 12.” Expand the duration row to change the timer, break or protection profile. Use **Just 10 min** for a short start without changing your usual duration.
-2. Choose **Plan ahead** to save a first action and optionally pin an existing absolute document path, folder or HTTP(S) link. Enter a local time for the next occurrence today or tomorrow, or leave it blank for manual use. The default for a new plan is reminder only. Automatic protection is opt-in. **Open work** launches the pinned resource only when clicked.
+2. Choose **Set reminder** to save a first action and optionally pin an existing absolute document path, folder or HTTP(S) link. Enter a local time for the next occurrence today or tomorrow, or leave it blank for manual use. The default for a new plan is reminder only. Automatic protection is opt-in. Use **Open work** to launch pinned resources. In **Tasks → Edit** you can opt into opening your workspace at manual start.
 3. When real work begins, **I’ve started** records the first confirmed start for this item. This is optional. **Make it smaller** offers an editable local suggestion. **Step done** retires the action and shows the next unfinished checklist step. **Save for later** captures a thought from the desktop or a blocked tab. Review the list outside focus.
 4. Choose **Finish and log** for a break. One click records **Done**, **Progress**, **Blocked** or **Didn't start**. Skipping leaves that attempt unreported. You can add a result or next action, continue the same work or set up the next start. Every fourth completed timer gives a longer break. Ending the timer alone never marks the work Done.
-5. **Today** groups timers by work item. Use **Continue** to resume an existing item and **Log work** for work without a timer, including paper or whiteboard work. Edit results under Today or **Review → Insights**.
+5. **Today’s log** groups timers by work item. Use **Continue** to resume an existing item and **Log work** for work without a timer, including paper or whiteboard work. Edit results under Today’s log or **Review → Insights**.
 
 Use **Make task** beside a saved thought to add a course, deadline or first step. Cancelling keeps the thought open. Saving the task marks the thought handled.
 
@@ -90,11 +93,11 @@ Data stays in `~/.local/share/focusdesk/history.sqlite`. **Export JSON** include
 
 Expand **First steps, resources and day notes** to attach an action, link or folder, course, goal and short note to each day. The note stays in the local comparison and history export.
 
-Open **Review → Insights → Compare study days → Plan two days**. Pick two similar tasks on separate future dates and choose the same starting time and available minutes. Saving randomly assigns one date to your usual routine and the other to a Focusdesk reminder. Both appear in Today on their respective dates. Choose a time outside existing automatic sessions if you want an uninterrupted comparison. Existing schedules stay enabled.
+Open **Review → Insights → Compare study days → Plan two days**. Pick two similar tasks on separate future dates and choose the same starting time and available minutes. Saving randomly assigns one date to your usual routine and the other to a Focusdesk reminder. Both appear in Today’s log on their respective dates. Choose a time outside existing automatic sessions if you want an uninterrupted comparison. Existing schedules stay enabled.
 
 After each deadline, use **Report result** in the comparison. Enter what you achieved by the deadline, optionally adding the delay before you started and any unwanted interruptions from the app. Enter zero when you know it was zero. Leave unknown values blank. You can also fill in a blank work log from the report. Later edits to your work log won't rewrite that report.
 
-The comparison includes all pairs whose two deadlines have passed, independently of the history time filter. Skipped and unreported days stay in the totals. The comparison and reports are local and included in export and deletion. See [the next-phase plan](NEXT_PHASE.md) for how to interpret results and what comes next.
+The comparison includes all pairs whose two deadlines have passed, independently of the history time filter. Skipped and unreported days stay in the totals. The comparison and reports are local and included in export and deletion. See the [original comparison design](NEXT_PHASE.md) for background.
 
 ## Recovery, verification, and removal
 
