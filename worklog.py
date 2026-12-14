@@ -6,6 +6,8 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import study
+
 
 OUTCOMES = ('Done', 'Progress', 'Blocked', "Didn't start")
 
@@ -36,6 +38,7 @@ def migrate(db):
         CREATE INDEX IF NOT EXISTS appointment_due ON appointments(decision, due);
         CREATE INDEX IF NOT EXISTS appointment_work ON appointments(work_id);
     """)
+    study.migrate(db)
     for table, column, spec in (
         ('sessions', 'work_id', 'INTEGER'),
         ('sessions', 'result', "TEXT DEFAULT ''"),
@@ -83,18 +86,21 @@ def update(db, work_id, **values):
                           AND decision IN ('planned','snoozed','missed')""", (work_id,))
 
 
-def list_work(db, since=0):
+def list_work(db, since=0, today=None):
     return rows(db, """
         SELECT w.*, count(s.start) AS timers,
-            a.key AS appointment, a.planned, a.automatic, a.decision
+            a.key AS appointment, a.planned, a.automatic, a.decision,
+            d.day AS study_date, d.routine AS routine, d.planned AS study_start, d.deadline
         FROM work_items w LEFT JOIN sessions s ON s.work_id=w.id
+        LEFT JOIN study_days d ON d.work_id=w.id
         LEFT JOIN appointments a ON a.key=(
             SELECT key FROM appointments WHERE work_id=w.id ORDER BY rowid DESC LIMIT 1)
-        WHERE w.updated>=? OR s.start>=? OR EXISTS (
+        WHERE (d.day IS NULL OR ? IS NULL OR d.day<=?)
+          AND (d.day=? OR w.updated>=? OR s.start>=? OR EXISTS (
             SELECT 1 FROM appointments a WHERE a.work_id=w.id AND a.planned>=?
-            AND a.planned<=?)
+            AND a.planned<=?))
         GROUP BY w.id ORDER BY w.updated DESC, w.id DESC
-    """, (since, since, since, int(time.time())))
+    """, (today, today, today, since, since, since, int(time.time())))
 
 
 def summary(db, since):
@@ -181,7 +187,7 @@ def smaller_step(task):
 
 def erase(db):
     with db:
-        for table in ('sessions', 'activity', 'events', 'appointments', 'work_items', 'subtasks', 'parking_lot'):
+        for table in ('study_days', 'sessions', 'activity', 'events', 'appointments', 'work_items', 'subtasks', 'parking_lot'):
             db.execute(f'DELETE FROM {table}')
     db.execute('VACUUM')
 
@@ -195,7 +201,7 @@ def pending_for(db, work_id):
 def resume_candidate(db):
     """Only suggest explicitly prepared or unfinished work. Don't guess by title."""
     found = rows(db, """SELECT * FROM work_items
-        WHERE outcome != 'Done' AND source != 'manual log'
+        WHERE outcome != 'Done' AND source NOT IN ('manual log', 'study')
         AND (action != '' OR source = 'plan' OR outcome IN ('Progress', 'Blocked'))
         AND NOT EXISTS (SELECT 1 FROM appointments WHERE work_id=work_items.id
             AND decision IN ('planned', 'snoozed', 'skipped', 'cancelled', 'missed'))

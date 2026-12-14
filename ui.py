@@ -3,6 +3,7 @@ import datetime as dt
 import time
 import gi
 import worklog
+import study
 
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
@@ -729,6 +730,12 @@ class DashboardWindow(Gtk.Window):
         self.outcome_summary = Gtk.Label(xalign=0, wrap=True)
         self.outcome_summary.get_style_context().add_class('fd-note-box')
         box.pack_start(self.outcome_summary, False, False, 0)
+        self._next_deadline = None
+        self.study_expand = Gtk.Expander(label='Compare study days')
+        self.study_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.study_box.get_style_context().add_class('fd-card')
+        self.study_expand.add(self.study_box)
+        box.pack_start(self.study_expand, False, False, 0)
         self.history_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.pack_start(self.history_box, False, False, 0)
         self.rhythm_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -799,6 +806,8 @@ class DashboardWindow(Gtk.Window):
             self._refresh_setup()
 
     def tick_update(self):
+        if self._next_deadline and self._next_deadline <= time.time() and self.notebook.get_current_page() == 2:
+            self._refresh_study()
         if self._day != dt.date.today():
             self._day = dt.date.today()
             self._refresh_today_card()
@@ -1290,6 +1299,10 @@ class DashboardWindow(Gtk.Window):
                 lines.append(item['result'])
             if item['action'] and status != 'Done':
                 lines.append('Next · ' + item['action'])
+            if item['routine']:
+                start = dt.datetime.fromtimestamp(item['study_start']).strftime('%d %b %H:%M')
+                end = dt.datetime.fromtimestamp(item['deadline']).strftime('%H:%M')
+                lines.append(f"{item['routine']} · {start}–{end}")
             if item['planned']:
                 date = dt.datetime.fromtimestamp(item['planned']).strftime('%a %H:%M')
                 mode = 'Automatic' if item['automatic'] else 'Reminder'
@@ -1308,7 +1321,10 @@ class DashboardWindow(Gtk.Window):
             if item['decision'] in ('planned', 'snoozed', 'missed'):
                 row.pack_end(make_button('Skip', lambda k=item['appointment']: self.app.schedule_action(k, 'skipped'),
                                          'fd-mini'), False, False, 0)
-            if status != 'Done' and not self.app.state:
+            study_ready = not item['routine'] or (
+                item['routine'] == 'Focusdesk' and item['study_date'] <= dt.date.today().isoformat()
+            )
+            if status != 'Done' and not self.app.state and study_ready:
                 row.pack_end(make_button('Continue', lambda w=item: self._resume(w), 'fd-pill'), False, False, 0)
             box.pack_start(row, False, False, 0)
         box.show_all()
@@ -1323,7 +1339,7 @@ class DashboardWindow(Gtk.Window):
 
     def _refresh_today_card(self):
         start = int(dt.datetime.combine(dt.date.today(), dt.time.min).timestamp())
-        items = worklog.list_work(self.app.db, start)
+        items = worklog.list_work(self.app.db, start, today=dt.date.today().isoformat())
         done = sum(w['outcome'] == 'Done' for w in items)
         self.today_summary_label.set_text(f'Today   ·   {done} done' if items else 'Today   ·   No work logged yet')
         self._render_work(self.today_slot_box, items)
@@ -1554,6 +1570,174 @@ class DashboardWindow(Gtk.Window):
     # ------------------------------------------------------------------
     # Insights Tab
     # ------------------------------------------------------------------
+    def _refresh_study(self):
+        clear_children(self.study_box)
+        entries = study.days(self.app.db)
+        now = int(time.time())
+        self._next_deadline = min((d['deadline'] for d in entries if d['deadline'] > now), default=None)
+        pending = sum(d['deadline'] <= now and not d['outcome'] for d in entries)
+        title = 'Compare study days'
+        if pending:
+            title += f'   ·   {pending} awaiting review'
+        self.study_expand.set_label(title)
+        header = Gtk.Box(spacing=12)
+        description = Gtk.Label(label='Compare similar work with your usual routine and with Focusdesk.',
+                                xalign=0, wrap=True, max_width_chars=50)
+        header.pack_start(description, True, True, 0)
+        header.pack_end(make_button('Plan two days', self._plan_study, 'suggested-action'), False, False, 0)
+        self.study_box.pack_start(header, False, False, 0)
+
+        totals = study.compare(entries, now)
+        if totals[study.ROUTINES[0]]['days']:
+            grid = Gtk.Grid(column_spacing=16, row_spacing=6, column_homogeneous=True)
+            for index, routine in enumerate(study.ROUTINES, start=1):
+                values = totals[routine]
+                delay = '—' if not values['starts'] else (
+                    f"{values['median_delay']:g} min · {values['starts']}/{values['days']} days"
+                )
+                interruptions = '—' if not values['interruption_reports'] else (
+                    f"{values['interruptions']} total · {values['interruption_reports']}/{values['days']} days"
+                )
+                cells = [
+                    ('All study pairs', routine),
+                    ('Done on time', f"{values['on_time']} of {values['days']}"),
+                    ('Finished later', values['late']),
+                    ('Didn’t start', values['missed']),
+                    ('Unreported', values['unknown']),
+                    ('Median start delay', delay),
+                    ('Unwanted interruptions', interruptions),
+                ]
+                for row, (label, value) in enumerate(cells):
+                    if index == 1:
+                        grid.attach(Gtk.Label(label=label, xalign=0, wrap=True), 0, row, 1, 1)
+                    cell = Gtk.Label(label=str(value), xalign=0, wrap=True)
+                    if row < 2:
+                        cell.get_style_context().add_class('fd-section')
+                    grid.attach(cell, index, row, 1, 1)
+            self.study_box.pack_start(grid, False, False, 0)
+        if entries:
+            note = 'All pairs · Both deadlines must pass before a pair counts.'
+            if any(stats['unknown'] for stats in totals.values()):
+                note += ' Missing reports can change the comparison.'
+            info = Gtk.Label(label=note, xalign=0, wrap=True)
+            info.get_style_context().add_class('fd-muted')
+            self.study_box.pack_start(info, False, False, 0)
+
+        for entry in entries:
+            row = Gtk.Box(spacing=8)
+            row.get_style_context().add_class('fd-row')
+            start = dt.datetime.fromtimestamp(entry['planned']).strftime('%a %d %b · %H:%M')
+            end = dt.datetime.fromtimestamp(entry['deadline']).strftime('%H:%M')
+            label = f"{start}–{end}   ·   {entry['routine']}\n{entry['task']}"
+            row.pack_start(Gtk.Label(label=label, xalign=0, wrap=True, max_width_chars=44), True, True, 0)
+            if entry['deadline'] <= now:
+                button = make_button(entry['outcome'] or 'Report result', lambda d=entry: self._report_study(d))
+                button.set_tooltip_text('Review or correct the result at the deadline')
+                row.pack_end(button, False, False, 0)
+            else:
+                row.pack_end(make_button('Work details', lambda d=entry: self.edit_work(d['work_id'])), False, False, 0)
+            self.study_box.pack_start(row, False, False, 0)
+        self.study_box.show_all()
+
+    def _study_dialog(self, title, intro, fields, save):
+        dialog = Gtk.Dialog(title=title, transient_for=self, modal=True)
+        dialog.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
+        dialog.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
+        area = dialog.get_content_area()
+        area.set_border_width(16)
+        area.set_spacing(12)
+        area.pack_start(Gtk.Label(label=intro, wrap=True, xalign=0, max_width_chars=52), False, False, 0)
+        grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        for row, (label, widget) in enumerate(fields):
+            grid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
+            widget.set_hexpand(True)
+            grid.attach(widget, 1, row, 1, 1)
+        area.pack_start(grid, False, False, 0)
+        error = Gtk.Label(xalign=0, wrap=True, max_width_chars=52)
+        area.pack_start(error, False, False, 0)
+        dialog.show_all()
+        try:
+            while dialog.run() == Gtk.ResponseType.OK:
+                try:
+                    save()
+                except ValueError as exc:
+                    error.set_text(str(exc))
+                    continue
+                self.refresh_all()
+                break
+        finally:
+            dialog.destroy()
+
+    def _plan_study(self):
+        dates = [Gtk.Entry(text=(dt.date.today() + dt.timedelta(days=n)).isoformat()) for n in (1, 2)]
+        tasks = [Gtk.Entry(placeholder_text='One concrete result', max_length=180) for _ in dates]
+        clock = Gtk.Entry(text='09:30')
+        duration = Gtk.SpinButton.new_with_range(1, 1440, 1)
+        duration.set_value(90)
+        fields = [
+            ('First date', dates[0]), ('First result', tasks[0]),
+            ('Second date', dates[1]), ('Second result', tasks[1]),
+            ('Start time on both days', clock), ('Minutes available', duration),
+        ]
+
+        def save():
+            study.plan_pair(self.app.db, [w.get_text().strip() for w in dates],
+                            [w.get_text() for w in tasks], clock.get_text().strip(),
+                            duration.get_value_as_int(), self.app.cfg['profile'])
+
+        self._study_dialog(
+            'Plan two study days',
+            'Choose two similar tasks. After you save, one day is randomly assigned a Focusdesk reminder. '
+            'Use your usual routine on the other day. Existing schedules stay on both days.',
+            fields, save,
+        )
+
+    def _report_study(self, entry):
+        outcome = Gtk.ComboBoxText()
+        outcome.append_text('Unreported')
+        for label in study.OUTCOMES:
+            outcome.append_text(label)
+        outcome.set_active(study.OUTCOMES.index(entry['outcome']) + 1 if entry['outcome'] else 0)
+        delay = Gtk.Entry(placeholder_text='Minutes, optional')
+        interruptions = Gtk.Entry(placeholder_text='Count, optional')
+        if entry['delay'] is not None:
+            delay.set_text(str(entry['delay']))
+        elif entry['first_work'] and entry['first_work'] <= entry['deadline']:
+            minutes = max(0, entry['first_work'] - entry['planned']) // 60
+            delay.set_placeholder_text(f'Confirmed start +{minutes} min')
+        if entry['interruptions'] is not None:
+            interruptions.set_text(str(entry['interruptions']))
+
+        fill = Gtk.CheckButton(label='Also fill in my blank work log')
+        fill.set_active(True)
+        fields = [('Result by deadline', outcome), ('Start delay', delay), ('Unwanted interruptions', interruptions)]
+        if not worklog.get(self.app.db, entry['work_id'])['outcome']:
+            fields.append(('', fill))
+
+        def number(widget):
+            text = widget.get_text().strip()
+            if not text:
+                return None
+            if not text.isdecimal() or len(text) > 6:
+                raise ValueError('Enter whole numbers from 0 to 999999, or leave blank.')
+            return int(text)
+
+        def save():
+            choice = outcome.get_active_text() if outcome.get_active() else ''
+            wid = entry['work_id']
+            study.report(self.app.db, wid, choice, number(delay), number(interruptions))
+            if choice and fill.get_active() and not worklog.get(self.app.db, wid)['outcome']:
+                status = 'Done' if choice in ('Done on time', 'Finished later') else choice
+                self.app.update_work(wid, outcome=status)
+
+        deadline = dt.datetime.fromtimestamp(entry['deadline']).strftime('%a %d %b · %H:%M')
+        self._study_dialog(
+            'Review study day',
+            f"{entry['task']}\nDeadline · {deadline}\nLater work log edits won’t change this report.",
+            fields,
+            save,
+        )
+
     def _set_insights_days(self, days):
         self.insights_days = days
         self._refresh_insights()
@@ -1573,6 +1757,7 @@ class DashboardWindow(Gtk.Window):
         self.kpi_labels['results'].set_text(str(sum(w['outcome'] == 'Done' for w in items)))
         self.outcome_summary.set_text(worklog.summary(self.app.db, data['since']))
         self._render_work(self.history_box, items, history=True)
+        self._refresh_study()
         self.kpi_labels['active'].set_text(format_duration(data['active_seconds']))
         self.kpi_labels['paper'].set_text(
             f"{format_duration(data['paper_seconds'])} / {format_duration(data['idle_seconds'])}"
@@ -1801,7 +1986,7 @@ class DashboardWindow(Gtk.Window):
             buttons=Gtk.ButtonsType.NONE,
             text='Delete saved local activity and session history?',
         )
-        dlg.format_secondary_text('This clears activity, work plans, results, events, steps and saved thoughts. Recurring schedules and rules are preserved.')
+        dlg.format_secondary_text('This clears activity, plans, results, study comparisons, events, steps and saved thoughts. Recurring schedules and rules are preserved.')
         dlg.add_buttons('Keep History', Gtk.ResponseType.CANCEL, 'Delete History', Gtk.ResponseType.OK)
         if dlg.run() == Gtk.ResponseType.OK:
             if self.app.state or self.app.starting:

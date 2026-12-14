@@ -34,11 +34,19 @@ Use **Rules & Schedule** or edit `~/.config/focusdesk/settings.json`. Settings r
 
 ## Review and privacy
 
-**Insights** shows results and the work log for today, seven days or thirty days. The scheduled summary counts unique work items due in the period, including skipped plans. Unknown outcomes remain visible. Median delay uses confirmed starts only, measured from the first due time in the period. Snoozing preserves that time. This is a current progress view. For a deadline-based personal comparison, use the trial in [the product plan](PRODUCT_PLAN.md).
+**Insights** shows results and the work log for today, seven days or thirty days. The scheduled summary counts unique work items due in the period, including skipped plans. Unknown outcomes remain visible. Median delay uses confirmed starts only, measured from the first due time in the period. Snoozing preserves that time. This is a current progress view. For a deadline-based personal comparison, use **Compare study days**.
 
 Timer history, app and site breakdowns, editable session logs and energy ratings remain available. **Timeline** groups activity and lets you relabel a recent idle period as paper or whiteboard work.
 
 Data stays in `~/.local/share/focusdesk/history.sqlite`. **Export JSON** includes work records, pinned paths and links, schedules for recorded attempts, thoughts, steps, events, up to 10,000 recent sessions and 50,000 activity samples. Treat it as private. **Delete History** clears these records when no timer or break is active. Recurring schedules, settings and processed slot keys are preserved.
+
+## Compare study days
+
+Open **Insights → Compare study days → Plan two days**. Pick two similar tasks on separate future dates and choose the same starting time and available minutes. Saving randomly assigns one date to your usual routine and the other to a Focusdesk reminder. Both appear in Today on their respective dates. Choose a time outside existing automatic sessions if you want an uninterrupted comparison. Existing schedules stay enabled.
+
+After each deadline, use **Report result** in the comparison. Enter what you achieved by the deadline, optionally adding the delay before you started and any unwanted interruptions from the app. Enter zero when you know it was zero. Leave unknown values blank. You can also fill in a blank work log from the report. Later edits to your work log won't rewrite that report.
+
+The comparison includes all pairs whose two deadlines have passed, independently of the history time filter. Skipped and unreported days stay in the totals. The comparison and reports are local and included in export and deletion. See [the next-phase plan](NEXT_PHASE.md) for how to interpret results and what comes next.
 
 ## Recovery, verification, and removal
 

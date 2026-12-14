@@ -640,6 +640,7 @@ def export_history(db, dest_path):
         'exported_at': dt.datetime.now().isoformat(timespec='seconds'),
         'sessions': sessions,
         'work_items': worklog.list_work(db),
+        'study_days': worklog.rows(db, 'SELECT * FROM study_days ORDER BY planned'),
         'appointments': worklog.rows(db, 'SELECT * FROM appointments ORDER BY planned'),
         'events': worklog.rows(db, 'SELECT * FROM events ORDER BY stamp'),
         'steps': worklog.rows(db, 'SELECT * FROM subtasks ORDER BY id'),

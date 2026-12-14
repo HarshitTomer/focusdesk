@@ -17,6 +17,7 @@ from gi.repository import Gtk, GLib
 
 import core
 import worklog
+import study
 import desk
 import ui
 
@@ -245,6 +246,36 @@ class UiSmokeTests(unittest.TestCase):
             win.emergency_btn.clicked()
             self.assertEqual(guard_end[0], 0)
             self.assertFalse(app.state)
+
+            # Plan and review a comparison through the actual Insights dialogs.
+            win.notebook.set_current_page(2)
+            win.study_expand.set_expanded(True)
+
+            def submit_study(title, changes):
+                dialog = next(d for d in Gtk.Window.list_toplevels() if d.get_title() == title)
+                grid = next(w for w in dialog.get_content_area().get_children() if isinstance(w, Gtk.Grid))
+                for row, value in changes.items():
+                    widget = grid.get_child_at(1, row)
+                    if isinstance(widget, Gtk.Entry):
+                        widget.set_text(value)
+                    else:
+                        widget.set_active(value)
+                dialog.response(Gtk.ResponseType.OK)
+                return False
+
+            GLib.idle_add(submit_study, 'Plan two study days', {1: 'Plot A', 3: 'Plot B'})
+            win._plan_study()
+            self.assertEqual(len(study.days(app.db)), 2)
+            days = [(dt.date.today() - dt.timedelta(days=n)).isoformat() for n in (4, 2)]
+            study.plan_pair(app.db, days, ['Plot C', 'Plot D'], '10:00', 50, 'research', now=0)
+            win._refresh_study()
+            self.assertIn('2 awaiting review', win.study_expand.get_label())
+            day = study.days(app.db)[2]
+            GLib.idle_add(submit_study, 'Review study day', {0: 2, 1: '9', 2: '0'})
+            win._report_study(day)
+            self.assertEqual(study.days(app.db)[2]['outcome'], 'Finished later')
+            self.assertEqual(worklog.get(app.db, day['work_id'])['outcome'], 'Done')
+            self.assertIn('1 awaiting review', win.study_expand.get_label())
 
             # Switch across all tabs and exercise Timeline paper relabel
             for idx in range(win.notebook.get_n_pages()):
