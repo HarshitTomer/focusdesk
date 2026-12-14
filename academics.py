@@ -16,6 +16,12 @@ TOPIC_LABELS = {
     'reviewed': 'Reviewed',
     'mastered': 'Mastered',
 }
+TOPIC_ICONS = {
+    'not_started': '○',
+    'in_class': '◐',
+    'reviewed': '◑',
+    'mastered': '●',
+}
 ASSESSMENT_KINDS = ('Quiz', 'Assignment', 'Midsem', 'Endsem', 'Project', 'Exam', 'Other')
 DAY_NAMES = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
 
@@ -817,6 +823,14 @@ def list_topics(db, course_id):
         'SELECT * FROM course_topics WHERE course_id=? ORDER BY position ASC, id ASC',
         (course_id,),
     )
+
+
+def unfinished_topics(db, course_id, limit=4):
+    """Return up to `limit` topics for a course that are not yet finished."""
+    if not course_id:
+        return []
+    items = [t for t in list_topics(db, course_id) if t.get('status') not in ('mastered', 'done')]
+    return items[:limit] if limit is not None else items
 
 
 def add_topic(db, course_id, title, resource='', status='not_started', now=None):

@@ -64,6 +64,7 @@ def migrate(db):
         ('work_items', 'kind', "TEXT NOT NULL DEFAULT ''"),
         ('work_items', 'due_at', 'INTEGER'),
         ('work_items', 'estimate_minutes', 'INTEGER NOT NULL DEFAULT 0'),
+        ('work_items', 'waiting_on', "TEXT NOT NULL DEFAULT ''"),
     ):
         if column not in {r[1] for r in db.execute(f'PRAGMA table_info({table})')}:
             db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {spec}')
@@ -90,7 +91,7 @@ def _has_table(db, name):
 
 
 def create(db, task, profile, source='manual', action='', resource='', now=None, goal_id=None,
-           course_id=None, kind='', due_at=None, estimate_minutes=0):
+           course_id=None, kind='', due_at=None, estimate_minutes=0, waiting_on=''):
     stamp = int(time.time() if now is None else now)
     if not task.strip() or profile not in ('closed', 'research'):
         raise ValueError('Choose a task and profile.')
@@ -109,10 +110,10 @@ def create(db, task, profile, source='manual', action='', resource='', now=None,
     with db:
         return db.execute(
             """INSERT INTO work_items
-               (task, profile, created, updated, source, action, resource, goal_id, course_id, kind, due_at, estimate_minutes)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+               (task, profile, created, updated, source, action, resource, goal_id, course_id, kind, due_at, estimate_minutes, waiting_on)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (task.strip(), profile, stamp, stamp, source, action.strip(), resource.strip(),
-             goal_id, course_id, kind, due_at, estimate_minutes),
+             goal_id, course_id, kind, due_at, estimate_minutes, (waiting_on or '').strip()),
         ).lastrowid
 
 
@@ -120,8 +121,10 @@ def update(db, work_id, **values):
     """Only write explicitly supplied fields. Empty outcome means unreported."""
     if values.keys() - {'action', 'profile', 'resource', 'outcome', 'result', 'first_work',
                         'goal_id', 'manual_day', 'manual_minutes', 'course_id', 'kind',
-                        'due_at', 'estimate_minutes', 'task'}:
+                        'due_at', 'estimate_minutes', 'task', 'waiting_on'}:
         raise ValueError('Unknown work field')
+    if 'waiting_on' in values:
+        values['waiting_on'] = (values['waiting_on'] or '').strip()
     if 'task' in values:
         values['task'] = (values['task'] or '').strip()
         if not values['task']:
@@ -332,10 +335,18 @@ def pending_for(db, work_id):
     return found[0] if found else None
 
 
+def list_waiting(db):
+    """Return open work items currently blocked waiting on someone or something."""
+    return rows(
+        db,
+        "SELECT * FROM work_items WHERE trim(waiting_on) != '' AND outcome != 'Done' ORDER BY updated DESC, id DESC",
+    )
+
+
 def resume_candidate(db):
     """Only suggest explicitly prepared or unfinished work. Don't guess by title."""
     found = rows(db, """SELECT * FROM work_items
-        WHERE outcome != 'Done' AND source NOT IN ('manual log', 'study')
+        WHERE outcome != 'Done' AND trim(waiting_on) = '' AND source NOT IN ('manual log', 'study')
         AND (source != 'course' OR outcome IN ('Progress', 'Blocked'))
         AND (action != '' OR source = 'plan' OR outcome IN ('Progress', 'Blocked'))
         AND NOT EXISTS (SELECT 1 FROM appointments WHERE work_id=work_items.id
@@ -430,6 +441,9 @@ def next_up(db, now=None, limit=6):
     open_work_ids = set()
     for w in list_work(db):
         if w['outcome'] == 'Done':
+            continue
+        if (w.get('waiting_on') or '').strip():
+            open_work_ids.add(w['id'])
             continue
         if w.get('routine') == 'Usual routine':
             continue

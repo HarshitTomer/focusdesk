@@ -406,6 +406,57 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertEqual(core.list_park_items(cli_db)[0]['text'], 'Review lecture slides')
         cli_db.close()
 
+    def test_offer_includes_open_work_and_make_it_smaller(self):
+        app = self.app
+        now = int(time.time())
+        wid_res = worklog.create(
+            app.db,
+            'Read paper on scheduling',
+            'research',
+            resource='https://arxiv.org/abs/1234.5678',
+            now=now,
+        )
+        key_res = worklog.book(app.db, wid_res, now, False)
+        appt_res = worklog.appointment(app.db, key_res)
+
+        with patch.object(desk, 'overlay') as popup:
+            app._offer(appt_res, 'Ready to start?')
+            popup.assert_called_once()
+            actions = dict(popup.call_args.args[2])
+            self.assertIn('Start now', actions)
+            self.assertIn('Open work', actions)
+            self.assertIn('Make it smaller', actions)
+            self.assertIn('Snooze 10 min', actions)
+            self.assertIn('Skip', actions)
+
+            # Invoking Open work opens the pinned resource and starts the scheduled session
+            with patch.object(app, 'open_resource') as open_res, patch.object(app, 'schedule_action') as sched_act:
+                actions['Open work']()
+                open_res.assert_called_once_with(wid_res)
+                sched_act.assert_called_once_with(key_res, 'requested')
+
+            # Invoking Make it smaller fills smaller_step when action is empty and opens Focus tab
+            with patch.object(app, '_show_focus') as show_focus:
+                actions['Make it smaller']()
+                show_focus.assert_called_once()
+            self.assertEqual(
+                worklog.get(app.db, wid_res)['action'],
+                worklog.smaller_step('Read paper on scheduling'),
+            )
+
+        # Without a resource, Open work is omitted while Make it smaller remains
+        wid_plain = worklog.create(app.db, 'Draft summary', 'research', now=now)
+        key_plain = worklog.book(app.db, wid_plain, now, False)
+        appt_plain = worklog.appointment(app.db, key_plain)
+        with patch.object(desk, 'overlay') as popup:
+            app._offer(appt_plain, 'Ready to start?')
+            actions = dict(popup.call_args.args[2])
+            self.assertNotIn('Open work', actions)
+            self.assertIn('Make it smaller', actions)
+            self.assertIn('Start now', actions)
+            self.assertIn('Snooze 10 min', actions)
+            self.assertIn('Skip', actions)
+
 
 if __name__ == '__main__':
     unittest.main()

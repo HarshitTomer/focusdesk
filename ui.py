@@ -342,15 +342,17 @@ def overlay(title, message, actions=(), duration=7, *, detail=''):
     if detail:
         box.pack_start(styled(Gtk.Label(label=detail, xalign=0), 'fd-muted'), False, False, 0)
     if actions:
-        row = Gtk.Box(spacing=6)
-        box.pack_start(row, False, False, 0)
-        for i, (caption, fn) in enumerate(actions):
-            def click(callback=fn):
-                w.destroy()
-                callback()
+        chunks = [actions] if len(actions) <= 3 else [actions[:2], actions[2:]]
+        for chunk_idx, chunk in enumerate(chunks):
+            row = Gtk.Box(spacing=6)
+            box.pack_start(row, False, False, 0)
+            for i, (caption, fn) in enumerate(chunk):
+                def click(callback=fn):
+                    w.destroy()
+                    callback()
 
-            button = make_button(caption, click, 'suggested-action' if not i else 'fd-plain')
-            row.pack_start(button, False, False, 0)
+                button = make_button(caption, click, 'suggested-action' if chunk_idx == 0 and i == 0 else 'fd-plain')
+                row.pack_start(button, False, False, 0)
 
     timeout = None
 
@@ -839,8 +841,10 @@ class DashboardWindow(Gtk.Window):
         step_actions = Gtk.Box(spacing=6)
         self.advance_btn = make_button('Step done', self.app.advance, 'suggested-action')
         self.open_btn = make_button('Open work', lambda: self.app.open_resource(self.app.state['work_id']))
+        self.waiting_btn = make_button('Waiting on…', self._prompt_waiting_on, 'fd-plain')
         self.started_btn = make_button('I’ve started', self._confirm_start, 'fd-plain')
-        for btn in (self.open_btn, self.advance_btn, make_button('Make it smaller', self.make_smaller, 'fd-plain'), self.started_btn):
+        for btn in (self.open_btn, self.advance_btn, make_button('Make it smaller', self.make_smaller, 'fd-plain'),
+                    self.waiting_btn, self.started_btn):
             step_actions.pack_start(btn, False, False, 0)
         context.pack_start(step_actions, False, False, 0)
         self.note_row = Gtk.Box(spacing=6)
@@ -909,6 +913,8 @@ class DashboardWindow(Gtk.Window):
         for entry in (self.break_result, self.break_note):
             ref_card.pack_start(entry, False, False, 0)
             entry.connect('activate', lambda *_: self._save_break_reflection())
+        self.break_topics_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        ref_card.pack_start(self.break_topics_box, False, False, 0)
         save_row = Gtk.Box(spacing=8)
         self.break_feedback = Gtk.Label(xalign=0)
         self.break_feedback.get_style_context().add_class('fd-muted')
@@ -964,6 +970,10 @@ class DashboardWindow(Gtk.Window):
         self.next_up_box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 'fd-card')
         self.next_goal = self.next_up_box
         self.today_card.pack_start(self.next_up_box, False, False, 0)
+        self.waiting_expand = Gtk.Expander(label='Waiting on (0)')
+        self.waiting_list_box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 'fd-card')
+        self.waiting_expand.add(self.waiting_list_box)
+        self.today_card.pack_start(self.waiting_expand, False, False, 0)
         self.today_card.set_margin_top(4)
         today_head = Gtk.Box(spacing=8)
         self.today_summary_label = Gtk.Label(label='Today', xalign=0, wrap=True)
@@ -1381,6 +1391,7 @@ class DashboardWindow(Gtk.Window):
             self.break_extend_btn.set_visible(not done and not self.app.state.get('extended', False))
             self.continue_btn.set_visible(not done and bool(item))
             self.plan_next_btn.set_visible(not done and bool(item))
+            self._refresh_break_topics(item)
             if self._last_mode != 'break':
                 self.break_note.set_text(self.app.state.get('carry_note', ''))
                 self.break_result.set_text('')
@@ -1959,6 +1970,101 @@ class DashboardWindow(Gtk.Window):
         self.active_note_entry.grab_focus()
         self.active_note_entry.select_region(0, -1)
 
+    def focus_smaller(self, work_id):
+        self.notebook.set_current_page(0)
+        item = worklog.get(self.app.db, work_id)
+        if not item:
+            return
+        if self.app.state.get('phase') == 'focus' and self.app.state.get('work_id') == work_id:
+            self.make_smaller()
+            return
+        if not self.app.state:
+            self._select_work(item)
+            if not self.first_entry.get_text().strip():
+                self.first_entry.set_text(worklog.smaller_step(item['task']))
+            self.first_entry.grab_focus()
+            self.first_entry.select_region(0, -1)
+
+    def _prompt_waiting_on(self):
+        wid = self._work_id()
+        if not wid:
+            return
+        item = worklog.get(self.app.db, wid)
+        dlg = Gtk.Dialog(title='Waiting on…', transient_for=self, modal=True)
+        dlg.set_default_size(420, -1)
+        dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
+        dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
+        area = dlg.get_content_area()
+        area.set_spacing(8)
+        area.set_border_width(16)
+        area.pack_start(Gtk.Label(label='What or who are you waiting on?', xalign=0, wrap=True), False, False, 0)
+        entry = Gtk.Entry(placeholder_text='e.g. Feedback from advisor, dataset access…')
+        if item and item.get('waiting_on'):
+            entry.set_text(item['waiting_on'])
+        entry.connect('activate', lambda *_: dlg.response(Gtk.ResponseType.OK))
+        area.pack_start(entry, False, False, 0)
+        err = Gtk.Label(xalign=0)
+        err.get_style_context().add_class('fd-muted')
+        area.pack_start(err, False, False, 0)
+        dlg.show_all()
+        entry.grab_focus()
+        while dlg.run() == Gtk.ResponseType.OK:
+            reason = entry.get_text().strip()
+            if not reason:
+                err.set_text('Enter what or who you are waiting on.')
+                continue
+            if self.app.state.get('phase') == 'focus' and self.app.state.get('start'):
+                self.app.update_session(self.app.state['start'], outcome='Blocked')
+            self.app.update_work(wid, waiting_on=reason, outcome='Blocked')
+            if self.app.state.get('phase') == 'focus':
+                self.app.stop()
+            self.feedback('Waiting on saved', f"{item['task'] if item else 'Task'} · {reason}")
+            break
+        dlg.destroy()
+
+    def _unblock_work(self, work_id):
+        updates = {'waiting_on': ''}
+        item = worklog.get(self.app.db, work_id)
+        if item and item.get('outcome') == 'Blocked':
+            updates['outcome'] = ''
+        self.app.update_work(work_id, **updates)
+
+    def _refresh_break_topics(self, item=None):
+        clear_children(self.break_topics_box)
+        if item is None:
+            item = worklog.get(self.app.db, self.app.state.get('work_id'))
+        course_id = item.get('course_id') if item else None
+        topics = academics.unfinished_topics(self.app.db, course_id, limit=4) if course_id else []
+        if not topics:
+            self.break_topics_box.set_visible(False)
+            return
+        self.break_topics_box.pack_start(styled(Gtk.Label(label='Course topics', xalign=0), 'fd-muted'), False, False, 0)
+        flow = Gtk.FlowBox()
+        flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        flow.set_max_children_per_line(4)
+        flow.set_row_spacing(6)
+        flow.set_column_spacing(6)
+        for topic in topics:
+            icon = academics.TOPIC_ICONS.get(topic['status'], '○')
+            title = topic['title'] if len(topic['title']) <= 36 else topic['title'][:33] + '…'
+            btn = make_button(f'{icon} {title}', lambda tid=topic['id']: self._cycle_break_topic(tid), 'fd-pill')
+            if topic['status'] in ('in_class', 'reviewed'):
+                btn.get_style_context().add_class('fd-pill-active')
+            btn.set_tooltip_text(
+                f"{topic['title']} · {academics.TOPIC_LABELS.get(topic['status'], topic['status'])} (click to advance)"
+            )
+            flow.add(btn)
+        self.break_topics_box.pack_start(flow, False, False, 0)
+        self.break_topics_box.set_visible(True)
+        self.break_topics_box.show_all()
+
+    def _cycle_break_topic(self, topic_id):
+        new_status = academics.cycle_topic_status(self.app.db, topic_id)
+        if new_status:
+            label = academics.TOPIC_LABELS.get(new_status, new_status)
+            self.break_feedback.set_text(f'Topic updated · {label}')
+        self._refresh_break_topics()
+
     def _save_active_note(self):
         note = self.active_note_entry.get_text().strip()
         if note and self.app.state.get('phase') == 'focus':
@@ -2177,6 +2283,8 @@ class DashboardWindow(Gtk.Window):
                 lines.append(item['result'])
             if item['action'] and status != 'Done':
                 lines.append('Next · ' + item['action'])
+            if item.get('waiting_on') and status != 'Done':
+                lines.append('Waiting on · ' + item['waiting_on'])
             if item['routine']:
                 start = dt.datetime.fromtimestamp(item['study_start']).strftime('%d %b %H:%M')
                 end = dt.datetime.fromtimestamp(item['deadline']).strftime('%H:%M')
@@ -2275,6 +2383,29 @@ class DashboardWindow(Gtk.Window):
         self.next_up_box.set_visible(bool(self.next_up_box.get_children()))
         if self.next_up_box.get_visible():
             self.next_up_box.show_all()
+        clear_children(self.waiting_list_box)
+        waiting_items = worklog.list_waiting(self.app.db) if not self.app.state else []
+        if waiting_items:
+            self.waiting_expand.set_label(f'Waiting on ({len(waiting_items)})')
+            for item in waiting_items:
+                row = styled(Gtk.Box(spacing=8), 'fd-row')
+                text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                text.pack_start(
+                    styled(Gtk.Label(label=item['task'], xalign=0, wrap=True, max_width_chars=48), 'fd-goal-line'),
+                    False, False, 0,
+                )
+                text.pack_start(
+                    styled(Gtk.Label(label=f"Waiting on · {item['waiting_on']}", xalign=0, wrap=True, max_width_chars=48), 'fd-muted'),
+                    False, False, 0,
+                )
+                row.pack_start(text, True, True, 0)
+                row.pack_end(make_button('Unblock', lambda wid=item['id']: self._unblock_work(wid), 'fd-mini'), False, False, 0)
+                self.waiting_list_box.pack_start(row, False, False, 0)
+            self.waiting_list_box.show_all()
+            self.waiting_expand.set_visible(True)
+        else:
+            self.waiting_expand.set_expanded(False)
+            self.waiting_expand.set_visible(False)
         start = int(dt.datetime.combine(dt.date.today(), dt.time.min).timestamp())
         items = worklog.list_work(self.app.db, start, today=dt.date.today().isoformat())
         done = sum(w['outcome'] == 'Done' for w in items)

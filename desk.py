@@ -521,6 +521,16 @@ class App:
             self._show_focus()
             self.window.make_smaller()
 
+    def shrink_scheduled(self, work_id):
+        item = worklog.get(self.db, work_id)
+        if not item:
+            return
+        if not item['action']:
+            self.update_work(work_id, action=worklog.smaller_step(item['task']))
+        self._show_focus()
+        if self.window:
+            self.window.focus_smaller(work_id)
+
     def extend_focus(self, minutes=5):
         if self.state.get('phase') != 'focus':
             return
@@ -683,9 +693,10 @@ class App:
 
     def update_work(self, work_id, **changes):
         worklog.update(self.db, work_id, **changes)
-        if changes.get('outcome') == 'Done' and self.resume_id == work_id:
+        if (changes.get('outcome') == 'Done' or (changes.get('waiting_on') or '').strip()) and self.resume_id == work_id:
             self.resume_id = None
-            self._break_ended_at = 0
+            if changes.get('outcome') == 'Done':
+                self._break_ended_at = 0
         if self.state.get('phase') and self.state.get('work_id') == work_id:
             item = worklog.get(self.db, work_id)
             if item:
@@ -929,11 +940,18 @@ class App:
         profile = 'Closed work' if item['profile'] == 'closed' else 'Research'
         if '/goal-' in key:
             profile += '  ·  10 min'
-        overlay(title, message, [
-            ('Start now', lambda: self.schedule_action(key, 'requested')),
+        actions = [('Start now', lambda: self.schedule_action(key, 'requested'))]
+        if item['resource']:
+            def open_and_start():
+                self.open_resource(item['id'])
+                self.schedule_action(key, 'requested')
+            actions.append(('Open work', open_and_start))
+        actions.extend([
+            ('Make it smaller', lambda: self.shrink_scheduled(item['id'])),
             ('Snooze 10 min', lambda: self.schedule_action(key, 'snoozed')),
             ('Skip', lambda: self.schedule_action(key, 'skipped')),
-        ], duration, detail=f'{profile}  ·  {mode}')
+        ])
+        overlay(title, message, actions, duration, detail=f'{profile}  ·  {mode}')
 
     def schedule(self, now, gap):
         stamp = int(now.timestamp())

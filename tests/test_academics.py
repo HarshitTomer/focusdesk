@@ -220,6 +220,28 @@ class AcademicsTests(unittest.TestCase):
             self.assertEqual(by_id[cid]['attendance']['unmarked'], expected)
             self.assertGreaterEqual(expected, 1)
 
+    def test_unfinished_topics_caps_and_excludes_mastered(self):
+        cid = academics.save_course(self.db, 'Compilers', code='CS 302', today=self.monday)
+        tids = academics.add_topics_bulk(
+            self.db,
+            cid,
+            'Lexing\nParsing\nType checking\nIR generation\nCodegen',
+        )
+        self.assertEqual(len(academics.unfinished_topics(self.db, cid, limit=4)), 4)
+        self.assertEqual([t['id'] for t in academics.unfinished_topics(self.db, cid, limit=4)], tids[:4])
+
+        # Cycling Lexing through not_started -> in_class -> reviewed -> mastered removes it
+        self.assertEqual(academics.cycle_topic_status(self.db, tids[0]), 'in_class')
+        self.assertEqual(academics.cycle_topic_status(self.db, tids[0]), 'reviewed')
+        self.assertEqual(academics.cycle_topic_status(self.db, tids[0]), 'mastered')
+        remaining = academics.unfinished_topics(self.db, cid, limit=4)
+        self.assertEqual([t['id'] for t in remaining], tids[1:])
+
+        for tid in tids[1:]:
+            academics.set_topic_status(self.db, tid, 'mastered')
+        self.assertEqual(academics.unfinished_topics(self.db, cid, limit=4), [])
+        self.assertEqual(academics.unfinished_topics(self.db, None, limit=4), [])
+
 
 if __name__ == '__main__':
     unittest.main()

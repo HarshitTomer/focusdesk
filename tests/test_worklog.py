@@ -215,3 +215,34 @@ class WorkLogTests(unittest.TestCase):
         # Check limit enforcement
         self.assertEqual(len(worklog.next_up(self.db, now=now, limit=2)), 2)
         self.assertEqual(worklog.next_up(self.db, now=now, limit=0), [])
+
+    def test_waiting_on_migration_update_list_and_next_up_exclusion(self):
+        # Idempotent migration on existing database
+        cols = {r[1] for r in self.db.execute('PRAGMA table_info(work_items)')}
+        self.assertIn('waiting_on', cols)
+        worklog.migrate(self.db)
+
+        now = dt.datetime(2026, 12, 14, 10, 0)
+        wid_open = worklog.create(self.db, 'Write draft', 'research', now=int(now.timestamp()))
+        wid_wait = worklog.create(self.db, 'Submit report', 'research', now=int(now.timestamp()))
+        wid_done_wait = worklog.create(self.db, 'Old blocked task', 'research', now=int(now.timestamp()))
+
+        worklog.update(self.db, wid_wait, waiting_on='  Advisor feedback  ', outcome='Blocked')
+        worklog.update(self.db, wid_done_wait, waiting_on='Something', outcome='Done')
+
+        self.assertEqual(worklog.get(self.db, wid_wait)['waiting_on'], 'Advisor feedback')
+        waiting = worklog.list_waiting(self.db)
+        self.assertEqual([w['id'] for w in waiting], [wid_wait])
+
+        # next_up excludes blocked items (and resume_candidate skips them too)
+        up_ids = [i['work_id'] for i in worklog.next_up(self.db, now=now, limit=10)]
+        self.assertIn(wid_open, up_ids)
+        self.assertNotIn(wid_wait, up_ids)
+        self.assertNotIn(wid_done_wait, up_ids)
+        self.assertNotEqual(worklog.resume_candidate(self.db), wid_wait)
+
+        # Unblocking restores the item to next_up and clears list_waiting
+        worklog.update(self.db, wid_wait, waiting_on='', outcome='')
+        self.assertEqual(worklog.list_waiting(self.db), [])
+        up_ids_after = [i['work_id'] for i in worklog.next_up(self.db, now=now, limit=10)]
+        self.assertIn(wid_wait, up_ids_after)
