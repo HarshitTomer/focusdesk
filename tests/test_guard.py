@@ -61,6 +61,17 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(g.end, 0)
         self.assertFalse(self.lease.exists())
 
+    def test_failed_extend_retains_original_lease_and_rules(self):
+        g = guard.Guard(self.domains, self.hosts, self.lease, self.journal)
+        original = g.act({'op': 'start', 'minutes': 10})
+        hosts = self.hosts.read_bytes()
+        self.domains.write_text('bad domain')
+        with self.assertRaises(ValueError):
+            g.act({'op': 'extend', 'minutes': 5})
+        self.assertEqual(g.act({'op': 'status'}), original)
+        self.assertEqual(int(self.lease.read_text()), original['end'])
+        self.assertEqual(self.hosts.read_bytes(), hosts)
+
     def test_corrupt_lease_recovers_cleanly(self):
         self.lease.write_text('corrupted-text')
         g = guard.Guard(self.domains, self.hosts, self.lease, self.journal)

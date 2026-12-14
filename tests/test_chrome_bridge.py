@@ -8,6 +8,21 @@ from pathlib import Path
 
 
 class BridgeTests(unittest.TestCase):
+    def test_missing_and_refused_bridge_have_clean_diagnostics(self):
+        with tempfile.TemporaryDirectory() as root:
+            script = Path(root) / 'chrome_bridge.py'
+            script.write_bytes(Path('chrome_bridge.py').read_bytes())
+            script.chmod(0o700)
+            for stale in (False, True):
+                if stale:
+                    with socket.socket(socket.AF_UNIX) as peer:
+                        peer.bind(str(script.with_name('native.sock')))
+                proc = subprocess.run([script], capture_output=True, timeout=3)
+                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(proc.stdout, b'')
+                self.assertIn(b'bridge socket unavailable', proc.stderr)
+                self.assertNotIn(b'Traceback', proc.stderr)
+
     def test_flatpak_host_relays_native_frames_and_disconnects(self):
         with tempfile.TemporaryDirectory() as root, socket.socket(socket.AF_UNIX) as listener:
             script = Path(root) / 'chrome_bridge.py'

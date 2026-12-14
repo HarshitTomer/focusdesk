@@ -45,6 +45,8 @@ install -m 644 firefox-host.json "$HOME/.mozilla/native-messaging-hosts/org.focu
 install -m 644 focusdesk-user.service "$configdir/systemd/user/focusdesk.service"
 if command -v flatpak >/dev/null && flatpak info com.google.Chrome >/dev/null 2>&1; then
     bash setup-flatpak-chrome.sh
+else
+    systemctl --user try-restart 'focusdesk-chrome@*.service'
 fi
 cat > "$datadir/applications/org.focusdesk.desktop" <<'EOF'
 [Desktop Entry]

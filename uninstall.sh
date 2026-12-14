@@ -13,7 +13,9 @@ if [[ -f "$configdir/systemd/user/focusdesk-chrome.socket" ]]; then
 fi
 sudo systemctl disable --now focusdesk-guard.service || true
 # Check cleanup before removing the recovery tool.
-sudo /usr/bin/python3 -I /usr/local/lib/focusdesk/guard.py clean
+if [[ -f /usr/local/lib/focusdesk/guard.py ]]; then
+    sudo /usr/bin/python3 -I /usr/local/lib/focusdesk/guard.py clean
+fi
 sudo rm -f /etc/systemd/system/focusdesk-guard.service
 if [[ $(readlink /usr/local/bin/focusdesk || true) == /usr/local/lib/focusdesk/desk.py ]]; then sudo rm /usr/local/bin/focusdesk; fi
 sudo rm -rf /usr/local/lib/focusdesk

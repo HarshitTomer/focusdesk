@@ -36,3 +36,6 @@ if __name__ == '__main__':
         main()
     except (BrokenPipeError, ConnectionResetError):
         pass
+    except (FileNotFoundError, ConnectionRefusedError) as e:
+        print(f'Focusdesk bridge socket unavailable: {e}', file=sys.stderr)
+        raise SystemExit(1)

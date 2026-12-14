@@ -26,4 +26,5 @@ manifest['path'] = sys.argv[1]
 target = Path(sys.argv[2]) / 'org.focusdesk.local.json'
 target.write_text(json.dumps(manifest, indent=2))
 PY
+systemctl --user try-restart 'focusdesk-chrome@*.service'
 echo 'Configured Focusdesk for Flatpak Chrome. Reload the extension if it was already open.'

@@ -178,8 +178,23 @@ class Guard:
             new_end = max(self.end, now) + minutes * 60
             if new_end - now > MAX_LEASE_MINUTES * 60:
                 raise ValueError(f'Focus lease cannot exceed {MAX_LEASE_MINUTES} minutes remaining')
+            old_end = self.end
+            old_domains = list(self.domains)
+            try:
+                old_lease = self.lease_path.read_bytes()
+            except FileNotFoundError:
+                old_lease = None
             atomic(self.lease_path, str(new_end).encode(), 0o600)
-            self.domains = self._apply_rules(True)
+            try:
+                self.domains = self._apply_rules(True)
+            except Exception:
+                self.end = old_end
+                self.domains = old_domains
+                if old_lease is None:
+                    self.lease_path.unlink(missing_ok=True)
+                else:
+                    atomic(self.lease_path, old_lease, 0o600)
+                raise
             self.end = new_end
         elif op == 'stop':
             self.stop()
