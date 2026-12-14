@@ -153,6 +153,24 @@ class ExtensionTests(unittest.TestCase):
         self.js("ask('getPolicy')")
         self.assertEqual(self.js('answer.repeated'), 'true')
 
+    def test_session_entry_sweeps_background_tabs_without_native_hits(self):
+        self.js("""
+            let swept = [];
+            browser.tabs.query = async () => [
+                {id: 11, url: 'https://youtube.com/watch'},
+                {id: 12, url: 'https://arxiv.org/abs/123'},
+                {id: 13, url: 'https://other.example/'}
+            ];
+            browser.tabs.update = async id => swept.push(id);
+            receive({...current, session:'new'});
+        """)
+        self.assertEqual(self.js('swept.join()'), '11,13')
+        self.js("receive({...policy, next_step:'New step'})")
+        self.assertEqual(self.js('swept.length'), '2')
+        self.assertEqual(self.js('messages.filter(m => m.blocked_hit).length'), '0')
+        self.js("checkTab({id: 15, url: 'https://youtube.com/'})")
+        self.assertEqual(self.js('messages.filter(m => m.blocked_hit).length'), '1')
+
     def test_peek_research_site_expiry_and_system_domain_rejection(self):
         self.js("""
             receive({...current, profile: 'research', blocked_sites: ['reddit.com'], domains: ['youtube.com']});

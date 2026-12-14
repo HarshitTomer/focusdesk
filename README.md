@@ -26,6 +26,8 @@ With Flatpak Google Chrome installed after Focusdesk, run `bash setup-flatpak-ch
 
 ## Classes, timetable, attendance and tasks
 
+Use **Ctrl+N** or **+ Task** in Next Up to capture a task. **Ctrl+K** also offers **New assessment** and **New course by slot**. In the grid, **Shift+click** marks a class Present and preserves its note. A regular click opens details. New assessment prep tasks pick up the first unfinished topic and the course resource.
+
 Open **Classes** to keep your academic schedule separate from Focus timers and self-study rules:
 
 - **Timetable:** Add courses and weekly Lecture, Lab, Tutorial, or Seminar slots. Mark today’s or past occurrences **Present**, **Absent**, **Excused**, or **No class** in one tap, add extra make-up classes, or mark an entire day as a holiday.
@@ -46,17 +48,27 @@ Open **Goals**. Choose a template for CP practice, a semester course or a daily 
 
 ## One work session
 
+**Start Next Up** runs from the panel, **Ctrl+K**, **Ctrl+Shift+Enter**, or `focusdesk next`. It takes the first available item in the queue and shortens your usual duration to fit the timetable’s free window, keeping a ten-minute buffer. During a class or when there is no room for a ten-minute session, it leaves the timer off. **Super+Shift+F** still starts or resumes your own selection.
+
+The panel shows a green focus dot or a blue break dot. If your panel hides the countdown label, open the menu to see the time or enable **Floating timer during focus and breaks**. The floating timer opens Focusdesk when clicked. Its × button switches it off.
+
+The centered start card shows your task, next step, duration and mode. **Enter** or **Esc** dismisses it, and **Open work** opens a pinned resource. Scheduled prompts and breaks leave your keyboard with the current app until you focus the prompt. Use the numbered buttons or keys, including **1** for Done, **2** for Progress and **3** for Blocked on a break. Disable **Centered focus transitions** in Rules to use compact notices.
+
 1. In **Focus**, name a result such as “Save a comparison plot.” Optionally enter a first action such as “Load run 12.” Expand the duration row to change the timer, break or protection profile. Use **Just 10 min** for a short start without changing your usual duration.
 2. Choose **Plan ahead** to save a first action and optionally pin an existing absolute document path, folder or HTTP(S) link. Enter a local time for the next occurrence today or tomorrow, or leave it blank for manual use. The default for a new plan is reminder only. Automatic protection is opt-in. **Open work** launches the pinned resource only when clicked.
 3. When real work begins, **I’ve started** records the first confirmed start for this item. This is optional. **Make it smaller** offers an editable local suggestion. **Step done** retires the action and shows the next unfinished checklist step. **Save for later** captures a thought from the desktop or a blocked tab. Review the list outside focus.
 4. Choose **Finish and log** for a break. One click records **Done**, **Progress**, **Blocked** or **Didn't start**. Skipping leaves that attempt unreported. You can add a result or next action, continue the same work or set up the next start. Every fourth completed timer gives a longer break. Ending the timer alone never marks the work Done.
 5. **Today** groups timers by work item. Use **Continue** to resume an existing item and **Log work** for work without a timer, including paper or whiteboard work. Edit results under Today or **Review → Insights**.
 
+Use **Make task** beside a saved thought to add a course, deadline or first step. Cancelling keeps the thought open. Saving the task marks the thought handled.
+
 **Pause tracking** stops foreground activity sampling. Timers and restrictions continue, and explicit saves, sessions and restriction events are still recorded. **End early** has a configurable delay. **Emergency Stop** releases protection immediately without a reflection form.
 
 ## Protection and schedules
 
 Use **Settings → Rules & schedule** or edit `~/.config/focusdesk/settings.json`. Settings reload automatically.
+
+At focus entry, Focusdesk minimizes restricted COSMIC windows and redirects blocked browser tabs, including background tabs. Save unsent work in those tabs before starting. The entry sweep does not count as a detour. The browser companion does not keep the original URLs.
 
 - **Research** applies the system hostnames in `/etc/focusdesk/domains` (initially YouTube-related names, editable via `sudoedit /etc/focusdesk/domains`), redirects browser-level `blocked_sites` and minimizes `blocked_apps`.
 - In **Open apps**, click **Block in Research** beside the app you want to minimize. Clicking the highlighted button removes that rule. For a tray-only app, open its window first or add its app ID under **Research Blocked Apps**. Rules take effect during a focus timer.
@@ -75,6 +87,8 @@ Timer history, app and site breakdowns, editable session logs and energy ratings
 Data stays in `~/.local/share/focusdesk/history.sqlite`. **Export JSON** includes courses, timetables, attendance logs, syllabus progress, assessments, goals, manual durations, work records, pinned paths and links, schedules for recorded attempts, thoughts, steps, events, up to 10,000 recent sessions and 50,000 activity samples. Treat it as private. **Delete History** clears logs, attendance, assessments, tasks, goals and their reminders, when no timer or break is active. Recurring schedules, settings, processed slot keys and your class timetable definitions are preserved.
 
 ## Compare study days
+
+Expand **First steps, resources and day notes** to attach an action, link or folder, course, goal and short note to each day. The note stays in the local comparison and history export.
 
 Open **Review → Insights → Compare study days → Plan two days**. Pick two similar tasks on separate future dates and choose the same starting time and available minutes. Saving randomly assigns one date to your usual routine and the other to a Focusdesk reminder. Both appear in Today on their respective dates. Choose a time outside existing automatic sessions if you want an uninterrupted comparison. Existing schedules stay enabled.
 

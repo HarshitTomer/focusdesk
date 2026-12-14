@@ -1284,14 +1284,15 @@ def create_prep_task(db, aid, profile='research'):
     if item['due_day']:
         clock = item['due_time'] or '23:59'
         due_at = int(dt.datetime.combine(dt.date.fromisoformat(item['due_day']), dt.time.fromisoformat(clock)).timestamp())
+    topics = unfinished_topics(db, item['course_id'], limit=1)
     title = f"{short_course(course)} · Prepare for {item['title']}"
     wid = worklog.create(
         db,
         title,
         profile,
         source='course',
-        action=f"Review syllabus and solve one past problem for {item['title']}",
-        resource=course['resource'] if course else '',
+        action=topics[0]['title'] if topics else f"Review syllabus and solve one past problem for {item['title']}",
+        resource=item.get('resource') or (course['resource'] if course else ''),
         goal_id=course['goal_id'] if course else None,
         course_id=item['course_id'],
         kind='exam_prep',

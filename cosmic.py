@@ -42,7 +42,7 @@ class Desktop:
         self.idle = False
         self.ready = self.can_minimize = False
         self.active = 0
-        self._last_minimize = (0, 0.0)
+        self._last_minimize = {}
         self.send(1, 1, ints(2))  # wl_display.get_registry
 
     def send(self, obj, op, args=b''):
@@ -95,6 +95,7 @@ class Desktop:
             win = self.windows[obj]
             if op == 0:
                 del self.windows[obj]
+                self._last_minimize.pop(obj, None)
                 if self.active == obj:
                     self.active = 0
                 self.send(obj, 0)
@@ -134,12 +135,19 @@ class Desktop:
         }
 
     def minimize(self, cooldown=1.0):
-        if not (self.active and self.can_minimize):
+        return self._minimize(self.active, cooldown)
+
+    def _minimize(self, obj, cooldown=1.0):
+        if not self.can_minimize or not obj or self.windows.get(obj, {}).get('minimized'):
             return False
         now = time.monotonic()
-        last_obj, last_ts = self._last_minimize
-        if last_obj == self.active and now - last_ts < cooldown:
+        if now - self._last_minimize.get(obj, -cooldown) < cooldown:
             return False
-        self._last_minimize = (self.active, now)
-        self.send(self.ids['zcosmic_toplevel_manager_v1'], 5, ints(self.active))
+        self.send(self.ids['zcosmic_toplevel_manager_v1'], 5, ints(obj))
+        self._last_minimize[obj] = now
         return True
+
+    def sweep(self, restricted):
+        """Minimize matching toplevels without changing the foreground pointer."""
+        return [win['app'] for obj, win in self.windows.items()
+                if win['app'] and restricted(win['app']) and self._minimize(obj)]

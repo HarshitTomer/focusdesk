@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,6 +34,22 @@ class WorkLogTests(unittest.TestCase):
         worklog.update(again, wid, outcome='Done')
         self.assertEqual(worklog.appointment(again, key)['decision'], 'closed')
         self.assertEqual(len(worklog.list_work(again)), 2)
+
+    def test_convert_parked_thought_once_and_roll_back_on_insert_failure(self):
+        pid = core.add_park_item(self.db, 'Read paper', source='browser')
+        self.db.execute("""CREATE TRIGGER fail_task BEFORE INSERT ON work_items
+                           BEGIN SELECT RAISE(ABORT, 'insertion failed'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            worklog.create(self.db, 'Read', 'research', parked_id=pid)
+        self.assertEqual(core.list_park_items(self.db)[0]['id'], pid)
+        self.db.execute('DROP TRIGGER fail_task')
+        wid = worklog.create(self.db, 'Read', 'research', parked_id=pid)
+        self.assertEqual(worklog.get(self.db, wid)['task'], 'Read')
+        self.assertFalse(core.list_park_items(self.db))
+        for invalid in (pid, True, pid + 1):
+            with self.assertRaises(ValueError):
+                worklog.create(self.db, 'Duplicate', 'research', parked_id=invalid)
+        self.assertEqual(len(worklog.list_work(self.db)), 1)
 
     def test_resource_and_clock(self):
         self.assertEqual(worklog.resource_uri(str(self.root)), self.root.as_uri())

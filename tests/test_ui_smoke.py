@@ -108,6 +108,54 @@ class UiSmokeTests(unittest.TestCase):
         self.assertFalse(second.get_visible())
         self.assertIsNone(ui._current_popup)
 
+    def test_centered_prompt_keybindings_and_timeout(self):
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        self.addCleanup(ui.dismiss_popup)
+        called = []
+        actions = [('Open work', lambda: called.append('open'))]
+
+        def key(window, keyval):
+            event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            event.keyval = keyval
+            event.state = 0
+            self.assertTrue(window.emit('key-press-event', event))
+            self.assertFalse(window.get_visible())
+
+        transition = ui.overlay('Focus', 'Task', actions, center=True, transition=True, step='x' * 500)
+        self.assertTrue(transition.get_accept_focus())
+        self.assertTrue(transition.get_focus_on_map())
+        key(transition, Gdk.KEY_Return)
+        self.assertFalse(called)
+        invitation = ui.overlay('Start?', 'Task', actions, center=True)
+        self.assertFalse(invitation.get_focus_on_map())
+        key(invitation, Gdk.KEY_Return)
+        prompt = ui.overlay('Break', 'Task', actions, center=True,
+                            shortcuts=[('Done', lambda: called.append('done'))])
+        key(prompt, Gdk.KEY_1)
+        key(ui.overlay('Focus', 'Task', actions, center=True), Gdk.KEY_Escape)
+        self.assertEqual(called, ['open', 'done'])
+        with patch.object(GLib, 'timeout_add', return_value=0) as timer:
+            prompt = ui.overlay('Focus', 'Task', actions, 4, center=True, transition=True)
+            self.assertEqual(timer.call_args.args[0], 4000)
+            timer.call_args.args[1]()
+            self.assertFalse(prompt.get_visible())
+
+    def test_grid_shift_click_preserves_note_and_plain_click_opens_details(self):
+        from types import SimpleNamespace
+        page = SimpleNamespace(app=MagicMock(), _occurrence_dialog=MagicMock())
+        occ = {'attendance_note': 'Lecture 5', 'attendance_status': 'Present'}
+        event = Gdk.Event.new(Gdk.EventType.BUTTON_RELEASE)
+        event.button = 1
+        event.state = Gdk.ModifierType.SHIFT_MASK
+        with patch.object(Gtk, 'get_current_event', return_value=event):
+            academics_ui.TimetablePage._grid_clicked(page, occ)
+            page.app.mark_class_attendance.assert_called_once_with(occ, 'Present', note='Lecture 5')
+            page._occurrence_dialog.assert_not_called()
+            event.state = 0
+            academics_ui.TimetablePage._grid_clicked(page, occ)
+            page._occurrence_dialog.assert_called_once_with(occ)
+
     def test_cli_help_status_and_unknown(self):
         res = subprocess.run([sys.executable, 'desk.py', '--help'], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0)
@@ -165,6 +213,18 @@ class UiSmokeTests(unittest.TestCase):
             app.dashboard()
             win = app.window
             self.addCleanup(win.destroy)
+            win.nav_buttons[5].clicked()
+            with patch.object(win, '_refresh_today_card') as today, patch.object(app, 'clients', return_value=[]) as clients:
+                win.refresh_all()
+                today.assert_not_called()
+                self.assertIn(0, win._dirty_pages)
+                clients.reset_mock()
+                win.tick_update()
+                win.tick_update()
+                clients.assert_called_once()
+                win.nav_buttons[0].clicked()
+                today.assert_called_once()
+                self.assertNotIn(0, win._dirty_pages)
             win.nav_buttons[5].clicked()
 
             def respond(title, update):
@@ -342,6 +402,9 @@ class UiSmokeTests(unittest.TestCase):
             self.assertTrue(win.inline.get_visible())
             self.assertEqual(app.cfg['daily_goal_minutes'], 180)
             self.assertEqual(app.cfg['stop_cooldown_seconds'], 5)
+            with patch.object(app, 'update_config', return_value=False), patch.object(win, 'feedback') as feedback:
+                win._save_behavior_settings()
+                self.assertIn('Could not save', feedback.call_args.args[0])
 
             # Focus lifecycle & stop cooldown circuit breaker
             app.start(overrides={'task': 'Check CS747 syllabus', 'minutes': 10, 'profile': 'research'}, sync=True)
@@ -623,7 +686,9 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual({i['kind'] for i in by_course_code}, {'work', 'assessment', 'course'})
 
             by_kind = ui.palette_items(db, 'assessment')
-            self.assertEqual([i['title'] for i in by_kind], ['CS 218 · Midterm Exam'])
+            self.assertCountEqual([i['title'] for i in by_kind], ['CS 218 · Midterm Exam', 'New assessment'])
+            for title in ('New task', 'New assessment', 'New course by slot'):
+                self.assertIn(title, focus_titles)
 
             by_goal = ui.palette_items(db, 'DAILY READING')
             self.assertEqual([i['goal_id'] for i in by_goal], [gid])
@@ -658,6 +723,7 @@ class UiSmokeTests(unittest.TestCase):
             },
             get_focus=lambda: focus_widget[0],
             open_palette=lambda: events.append('palette'),
+            tasks_page=SimpleNamespace(_task_dialog=lambda: events.append('new task')),
             _focus_park_entry=lambda: events.append('park'),
             _on_start_clicked=lambda: events.append('start'),
         )
@@ -673,6 +739,8 @@ class UiSmokeTests(unittest.TestCase):
         self.assertTrue(press(Gdk.KEY_k, ctrl))
         self.assertTrue(press(Gdk.KEY_p, ctrl))
         self.assertEqual(events, ['palette', 'park'])
+        self.assertTrue(press(Gdk.KEY_n, ctrl))
+        self.assertEqual(events[-1], 'new task')
 
         # Alt+1..9 map to visible nav order
         for idx, expected_page in enumerate(ui.NAV_TAB_ORDER):

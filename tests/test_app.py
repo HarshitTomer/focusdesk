@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -207,6 +208,7 @@ class AppIntegrationTests(unittest.TestCase):
 
     def test_running_build_and_quiet_popups(self):
         app = self.app
+        app.cfg['focus_overlays'] = False
         status = core.read(self.run / 'status.json', {})
         self.assertEqual(status['version'], version.VERSION)
         self.assertEqual(status['build'], version.BUILD)
@@ -231,6 +233,62 @@ class AppIntegrationTests(unittest.TestCase):
             self.app.start()
             popup.assert_called_once()
             self.assertIn('Partial protection', popup.call_args.args)
+            self.assertIn('Open Setup', dict(popup.call_args.args[2]))
+
+    def test_transition_sweep_and_break_shortcuts(self):
+        app = self.app
+        restricted = []
+        apps = ('discord', 'focusdesk', 'code', 'org.focusdesk')
+        app.desktop.sweep = lambda rule: restricted.extend(name for name in apps if rule(name))
+        with patch.object(desk, 'overlay') as popup, patch.object(app, 'clients', return_value=[{}]), \
+                patch.object(desk.GLib, 'idle_add', side_effect=lambda fn: fn()):
+            app.start(overrides=dict(task='Plot', action='Load data', resource='https://lab.example/'))
+            self.assertEqual(restricted, ['discord'])
+            self.assertEqual(popup.call_args.args[1], 'Plot')
+            self.assertTrue(popup.call_args.kwargs['center'])
+            self.assertTrue(popup.call_args.kwargs['transition'])
+            self.assertIn('Open work', dict(popup.call_args.args[2]))
+            self.assertEqual(popup.call_args.kwargs['step'], 'Load data')
+            app.finish_early()
+            shortcuts = dict(popup.call_args.kwargs['shortcuts'])
+            self.assertEqual(list(shortcuts), ['Done', 'Progress', 'Blocked'])
+            shortcuts['Progress']()
+            self.assertEqual(core.recent_sessions(app.db)[0]['outcome'], 'Progress')
+            app.skip_break()
+            shortcuts['Done']()
+            self.assertEqual(core.recent_sessions(app.db)[0]['outcome'], 'Progress')
+
+    def test_next_skips_snooze_and_fits_before_class(self):
+        app = self.app
+        now = dt.datetime.combine(dt.date.today(), dt.time(9))
+        cid = academics.save_course(app.db, 'ML')
+        academics.save_slot(app.db, cid, now.weekday(), '09:30', '10:30')
+        wid = worklog.create(app.db, 'Later', 'research', due_at=int(now.timestamp()))
+        key = worklog.book(app.db, wid, int(now.timestamp()), False)
+        worklog.decide(app.db, key, 'snoozed', int(now.timestamp()) + 600)
+        ready = worklog.create(app.db, 'Ready', 'closed')
+        with patch.object(app, 'start') as start, patch.object(desk, 'overlay') as popup:
+            app.start_next(now)
+            start.assert_called_once_with(overrides={'work_id': ready, 'minutes': 15})
+            app.start_next(now + dt.timedelta(minutes=19))
+            app.start_next(now + dt.timedelta(minutes=35))
+            self.assertEqual(start.call_count, 1)
+            self.assertEqual(popup.call_count, 2)
+        self.assertEqual(worklog.appointment(app.db, key)['decision'], 'snoozed')
+
+    def test_lock_probe_is_background_cached_and_fails_closed(self):
+        release = threading.Event()
+        with patch.object(desk, '_lock_sample', (float('-inf'), True)), patch.object(desk, '_lock_probe', None), \
+                patch.object(desk, '_query_locked', side_effect=lambda: not release.wait(2)) as query:
+            try:
+                self.assertTrue(desk.locked())
+                self.assertTrue(desk._lock_probe.is_alive())
+                self.assertTrue(desk.locked())
+            finally:
+                release.set()
+                desk._lock_probe.join(3)
+            self.assertFalse(desk.locked())
+            query.assert_called_once()
 
     def test_warning_survives_expiry_if_guard_is_unreachable(self):
         import ui
@@ -359,6 +417,8 @@ class AppIntegrationTests(unittest.TestCase):
             self.app.icon('focus', sec)
         pngs = list(self.run.glob('*.png'))
         self.assertLessEqual(len(pngs), 2)
+        self.assertEqual(len(self.app.tray.icons), 1)
+        self.assertEqual(self.app.tray.labels[-1][0], '24:46')
 
     def test_panel_initializes_tray_without_name_error(self):
         self.app.panel()

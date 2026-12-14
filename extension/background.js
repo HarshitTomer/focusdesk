@@ -112,7 +112,7 @@ async function checkTab(tab, countDetour = true) {
     // Never store the original URL. Only the reviewed hostname stays in memory.
     redirects.set(tab.id, host);
     saveState();
-    if (port) {
+    if (countDetour && port) {
       try { port.postMessage({family, blocked_hit: true}); } catch {}
     }
     try { await api.tabs.update(tab.id, {url: extensionPage}); }
@@ -165,6 +165,7 @@ async function receive(next) {
   }
   let cleared = false;
   const nextActive = (next.end || 0) > Date.now() / 1000;
+  const starting = nextActive && (!active() || next.session !== policy.session);
   if (!nextActive || (policy.session && next.session !== policy.session)) {
     if (temporary.size || redirects.size || detours || lastWorkTab.size) cleared = true;
     temporary.clear();
@@ -177,8 +178,13 @@ async function receive(next) {
   if (changed || cleared) saveState();
   if (changed) broadcast();
   if (changed && active()) {
-    const tabs = await api.tabs.query({});
-    await Promise.all(tabs.filter(tab => tab.active || tab.audible).map(tab => checkTab(tab, false)));
+    try {
+      const tabs = await api.tabs.query({});
+      if (policy.session !== next.session || !active()) return;
+      // Sweep background tabs once at entry. Cue edits should not revisit them.
+      await Promise.all(tabs.filter(tab => starting || tab.active || tab.audible)
+        .map(tab => checkTab(tab, false)));
+    } catch {}
   }
   if (Date.now() - lastSampleAt >= 4000) sample();
 }

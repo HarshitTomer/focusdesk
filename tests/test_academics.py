@@ -221,6 +221,20 @@ class AcademicsTests(unittest.TestCase):
             self.assertEqual(by_id[cid]['attendance']['unmarked'], expected)
             self.assertGreaterEqual(expected, 1)
 
+    def test_prep_uses_first_open_topic_and_course_resource_once(self):
+        cid = academics.save_course(self.db, 'Algorithms', resource='https://algo.example/')
+        academics.add_topic(self.db, cid, 'Sorting', status='mastered')
+        academics.add_topic(self.db, cid, 'Flow networks')
+        academics.add_topic(self.db, cid, 'Matchings')
+        aid = academics.save_assessment(self.db, cid, 'Quiz')
+        wid = academics.create_prep_task(self.db, aid)
+        item = worklog.get(self.db, wid)
+        self.assertEqual(item['action'], 'Flow networks')
+        self.assertEqual(item['resource'], 'https://algo.example/')
+        worklog.update(self.db, wid, action='Practice Q2')
+        self.assertEqual(academics.create_prep_task(self.db, aid), wid)
+        self.assertEqual(worklog.get(self.db, wid)['action'], 'Practice Q2')
+
     def test_unfinished_topics_caps_and_excludes_mastered(self):
         cid = academics.save_course(self.db, 'Compilers', code='CS 302', today=self.monday)
         tids = academics.add_topics_bulk(

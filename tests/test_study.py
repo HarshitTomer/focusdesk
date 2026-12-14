@@ -5,7 +5,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import academics
 import core
+import goals
 import study
 import worklog
 
@@ -25,6 +27,26 @@ class StudyComparisonTests(unittest.TestCase):
             study.plan_pair(self.db, dates or self.dates, ['Paper A', 'Paper B'],
                             '09:30', 90, 'research', self.now)
         return study.days(self.db)
+
+    def test_pair_contexts_migrate_validate_and_keep_one_reminder(self):
+        self.db.execute('ALTER TABLE study_days DROP COLUMN note')
+        study.migrate(self.db)
+        study.migrate(self.db)
+        gid = goals.save(self.db, 'Papers', 'daily', 'minutes', 30)
+        cid = academics.save_course(self.db, 'ML', goal_id=gid)
+        first = dict(course_id=cid, action=' Read abstract ', resource='https://arxiv.org/', note=' TA duty ')
+        args = (self.db, self.dates, ['A', 'B'], '10:00', 45, 'research', self.now)
+        for bad in [dict(resource='relative'), dict(course_id=999), dict(goal_id=True), dict(note='a'*241)]:
+            with self.assertRaises(ValueError):
+                study.plan_pair(*args, contexts=[first, bad])
+        self.assertEqual(worklog.list_work(self.db), [])
+        study.plan_pair(*args, contexts=[first, dict(goal_id=gid, note='Lab')])
+        second, saved = study.days(self.db)
+        self.assertEqual((saved['action'], saved['note'], saved['resource']),
+                         ('Read abstract', 'TA duty', 'https://arxiv.org/'))
+        self.assertEqual((saved['goal_id'], saved['course_id']), (gid, cid))
+        self.assertEqual((second['note'], second['goal_id'], second['course_id']), ('Lab', gid, None))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM appointments').fetchone()[0], 1)
 
     def test_no_enrollment_or_profile_changes(self):
         original = core.config(self.root)

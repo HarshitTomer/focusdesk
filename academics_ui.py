@@ -2,7 +2,7 @@
 import datetime as dt
 import time
 
-from gi.repository import Gio, GLib, Gtk, Pango
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 import academics
 import core
@@ -464,8 +464,18 @@ class TimetablePage(Gtk.ScrolledWindow):
             ctx.add_class('fd-tt-cancelled')
         if is_now:
             ctx.add_class('fd-tt-now')
-        btn.connect('clicked', lambda *_, o=occ: self._occurrence_dialog(o))
+        if not occ.get('cancelled'):
+            btn.set_tooltip_text('Click for details · Shift+click to mark Present')
+        btn.connect('clicked', lambda _: self._grid_clicked(occ))
         return btn
+
+    def _grid_clicked(self, occ):
+        event = Gtk.get_current_event()
+        if (event and event.type == Gdk.EventType.BUTTON_RELEASE and event.get_button()[1] == 1
+                and event.get_state()[1] & Gdk.ModifierType.SHIFT_MASK and not occ.get('cancelled')):
+            self.app.mark_class_attendance(occ, 'Present', note=occ.get('attendance_note', ''))
+        else:
+            self._occurrence_dialog(occ)
 
     def _shift_week(self, delta, reset=False):
         self.week_offset = 0 if reset else self.week_offset + delta
@@ -1016,7 +1026,12 @@ class CoursesPage(Gtk.ScrolledWindow):
         self.win.refresh_all()
         self.win.edit_work(wid)
 
-    def _edit_assessment(self, cid, item=None):
+    def _edit_assessment(self, cid=None, item=None):
+        if cid is None and not academics.all_courses(self.db, include_archived=False):
+            self.win.feedback('Add a course first', 'An assessment needs a course.')
+            self.edit_course()
+            if not academics.all_courses(self.db, include_archived=False):
+                return
         item = item or {}
         aid = item.get('id')
         dlg = Gtk.Dialog(title='Edit assessment' if aid else 'Add exam / assessment', transient_for=self.win, modal=True)
@@ -1055,8 +1070,11 @@ class CoursesPage(Gtk.ScrolledWindow):
         score_row.pack_start(mx_e, True, True, 0)
         field(4, 'Marks (opt.)', score_row)
         notes_e = field(5, 'Notes', Gtk.Entry(text=item.get('notes', ''), placeholder_text='Syllabus, room, or remarks…'))
+        if cid is None:
+            course = field(6, 'Course', Gtk.ComboBoxText())
+            course_choices(course, self.db, include_none=False)
         error = label('')
-        grid.attach(error, 0, 6, 2, 1)
+        grid.attach(error, 0, 7, 2, 1)
         dlg.show_all()
 
         def opt_float(txt):
@@ -1074,7 +1092,7 @@ class CoursesPage(Gtk.ScrolledWindow):
             try:
                 academics.save_assessment(
                     self.db,
-                    cid,
+                    cid if cid is not None else selected_course_id(course),
                     title_e.get_text(),
                     kind=kind_c.get_active_id(),
                     due_day=day_e.get_text(),
@@ -1089,7 +1107,7 @@ class CoursesPage(Gtk.ScrolledWindow):
             except ValueError as exc:
                 error.set_text(str(exc))
         dlg.destroy()
-        self.refresh()
+        self.win.refresh_all()
 
     def edit_course(self, item=None):
         item = item or {}
@@ -1417,10 +1435,10 @@ class TasksPage(Gtk.ScrolledWindow):
         dlg.destroy()
         self.refresh()
 
-    def _task_dialog(self, item=None):
-        item = item or {}
+    def _task_dialog(self, item=None, *, parked=None):
+        item = dict(task=parked['text'], course_id=None, kind='study') if parked else (item or {})
         wid = item.get('id')
-        dlg = Gtk.Dialog(title='Edit task' if wid else 'New course task', transient_for=self.win, modal=True)
+        dlg = Gtk.Dialog(title='Edit task' if wid else 'New task', transient_for=self.win, modal=True)
         dlg.set_default_size(500, -1)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save task', Gtk.ResponseType.OK)
         dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
@@ -1435,7 +1453,8 @@ class TasksPage(Gtk.ScrolledWindow):
             grid.attach(widget, 1, row, 1, 1)
             return widget
 
-        title_e = field(0, 'Task', Gtk.Entry(text=item.get('task', ''), placeholder_text='Assignment 2: Value iteration'))
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        title_e = field(0, 'Task', Gtk.Entry(activates_default=True, text=item.get('task', ''), placeholder_text='Assignment 2: Value iteration'))
         course_c = Gtk.ComboBoxText()
         course_choices(course_c, self.db, item.get('course_id', self.filter_course))
         field(1, 'Course', course_c)
@@ -1505,6 +1524,7 @@ class TasksPage(Gtk.ScrolledWindow):
                         task_name,
                         self.win.selected_profile,
                         source='course',
+                        parked_id=parked['id'] if parked else None,
                         action=action_e.get_text().strip(),
                         resource=res,
                         course_id=cid,

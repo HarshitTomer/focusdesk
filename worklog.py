@@ -91,7 +91,7 @@ def _has_table(db, name):
 
 
 def create(db, task, profile, source='manual', action='', resource='', now=None, goal_id=None,
-           course_id=None, kind='', due_at=None, estimate_minutes=0, waiting_on=''):
+           course_id=None, kind='', due_at=None, estimate_minutes=0, waiting_on='', *, parked_id=None):
     stamp = int(time.time() if now is None else now)
     if not task.strip() or profile not in ('closed', 'research'):
         raise ValueError('Choose a task and profile.')
@@ -101,6 +101,10 @@ def create(db, task, profile, source='manual', action='', resource='', now=None,
         raise ValueError('Estimated minutes must be between 0 and 1440.')
     if due_at is not None and type(due_at) is not int:
         raise ValueError('Invalid due timestamp.')
+    if parked_id is not None and (
+        type(parked_id) is not int or not -(1 << 63) <= parked_id < (1 << 63)
+    ):
+        raise ValueError('Invalid saved thought.')
     if course_id is not None:
         row = db.execute('SELECT goal_id FROM courses WHERE id=?', (course_id,)).fetchone()
         if not row:
@@ -108,6 +112,12 @@ def create(db, task, profile, source='manual', action='', resource='', now=None,
         if goal_id is None and row[0] is not None:
             goal_id = row[0]
     with db:
+        if parked_id is not None:
+            if not _has_table(db, 'parking_lot') or db.execute(
+                'UPDATE parking_lot SET done = 1 WHERE id = ? AND done = 0',
+                (parked_id,),
+            ).rowcount != 1:
+                raise ValueError('Choose an open saved thought.')
         return db.execute(
             """INSERT INTO work_items
                (task, profile, created, updated, source, action, resource, goal_id, course_id, kind, due_at, estimate_minutes, waiting_on)
@@ -192,7 +202,7 @@ def list_work(db, since=0, today=None, goal_id=None, course_id=None):
     course_join = 'LEFT JOIN courses c ON c.id=w.course_id' if has_courses else ''
     items = rows(db, f"""
         SELECT w.*, count(s.start) AS timers, g.name AS goal_name,
-            a.key AS appointment, a.planned, a.automatic, a.decision,
+            a.key AS appointment, a.planned, a.due AS reminder_due, a.automatic, a.decision,
             d.day AS study_date, d.routine AS routine, d.planned AS study_start, d.deadline
             {course_cols}
         FROM work_items w LEFT JOIN sessions s ON s.work_id=w.id
@@ -389,7 +399,7 @@ def _goal_remaining_text(goal):
     return f'{amount} left {when}'
 
 
-def next_up(db, now=None, limit=6):
+def next_up(db, now=None, limit=6, *, ready_only=False):
     """Build a deduplicated, urgency-ranked queue across work items, assessments, and goals."""
     if limit is not None and limit <= 0:
         return []
@@ -439,8 +449,18 @@ def next_up(db, now=None, limit=6):
 
     candidates = []
     open_work_ids = set()
+    deferred_goals = set()
     for w in list_work(db):
         if w['outcome'] == 'Done':
+            continue
+        # A manual pick can start a future plan. The one-key shortcut must
+        # respect skips and snoozes, including linked assessment/goal entries.
+        if ready_only and (w['decision'] in ('skipped', 'cancelled')
+                           or (w['decision'] in ('planned', 'snoozed') and w['reminder_due'] > now_ts)
+                           or assessment_by_work.get(w['id'], {}).get('score') is not None):
+            open_work_ids.add(w['id'])
+            if w['source'] == 'goal reminder' and w['planned'] and dt.date.fromtimestamp(w['planned']) == today:
+                deferred_goals.add(w['goal_id'])
             continue
         if (w.get('waiting_on') or '').strip():
             open_work_ids.add(w['id'])
@@ -586,7 +606,7 @@ def next_up(db, now=None, limit=6):
         }))
 
     for g in goal_reports:
-        if not g['current'] or g['met']:
+        if not g['current'] or g['met'] or g['id'] in deferred_goals:
             continue
         if g['period'] == 'daily' and not g['due']:
             continue

@@ -16,6 +16,24 @@ def pack_msg(obj, op, payload=b''):
 
 
 class CosmicTests(unittest.TestCase):
+    def test_sweep_targets_background_windows_and_keeps_active_pointer(self):
+        left, right = socket.socketpair()
+        with left, right:
+            desk = cosmic.Desktop(sock=left)
+            right.recv(1024)
+            desk.ids['zcosmic_toplevel_manager_v1'] = 7
+            desk.active = 10
+            desk.windows = {10: {'app': 'editor'}, 11: {'app': 'chat'},
+                            12: {'app': 'chat', 'minimized': True}, 13: {'app': ''}}
+            restricted = lambda app: app == 'chat'
+            self.assertEqual(desk.sweep(restricted), [])
+            desk.can_minimize = True
+            self.assertEqual(desk.sweep(restricted), ['chat'])
+            self.assertEqual(desk.active, 10)
+            self.assertEqual(desk.sweep(restricted), [])
+            right.settimeout(1)
+            self.assertEqual(right.recv(1024), pack_msg(7, 5, cosmic.ints(11)))
+
     def test_wayland_event_parsing_and_minimize(self):
         client_sock, server_sock = socket.socketpair()
         try:

@@ -29,6 +29,7 @@ BASE = {
     'winddown_nudge': False,
     'drift_alerts': False,
     'quiet_popups': True,
+    'focus_overlays': True,
     'class_reminder_minutes': 30,
     'pause_auto_during_classes': True,
     'task': 'Advance my current research task',
@@ -122,8 +123,9 @@ def validate_config(raw):
         raise ValueError('Daily goal minutes must be between 15 and 600')
     if type(c.get('stop_cooldown_seconds', 8)) is not int or not 0 <= c.get('stop_cooldown_seconds', 8) <= 30:
         raise ValueError('Stop cooldown seconds must be between 0 and 30')
-    for flag in ('halfway_nudge', 'winddown_nudge', 'drift_alerts', 'quiet_popups', 'pause_auto_during_classes'):
-        if not isinstance(c.get(flag, True), bool):
+    for flag in ('halfway_nudge', 'winddown_nudge', 'drift_alerts', 'quiet_popups', 'focus_overlays',
+                 'pause_auto_during_classes'):
+        if not isinstance(c[flag], bool):
             raise ValueError('Expected boolean for ' + flag)
     if type(c.get('class_reminder_minutes', 30)) is not int or not 0 <= c.get('class_reminder_minutes', 30) <= 120:
         raise ValueError('Class reminder minutes must be between 0 and 120')
