@@ -74,3 +74,14 @@ class WorkLogTests(unittest.TestCase):
         for table in ('events', 'work_items', 'appointments', 'subtasks', 'parking_lot'):
             self.assertFalse(self.db.execute(f'SELECT * FROM {table}').fetchall())
         self.assertTrue(core.config(self.root)['schedule'])
+
+    def test_rename_work_item_preserves_and_syncs_subtasks(self):
+        wid = worklog.create(self.db, 'Old title', 'research')
+        core.add_subtask(self.db, 'Old title', 'Step one', work_id=wid)
+        worklog.update(self.db, wid, task='New title')
+        steps = core.list_subtasks(self.db, task='New title', work_id=wid)
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(steps[0]['title'], 'Step one')
+        self.assertEqual(steps[0]['task'], 'New title')
+        # Calling with work_id still finds subtasks even if caller passes a different task label.
+        self.assertEqual(len(core.list_subtasks(self.db, task='Stale title', work_id=wid)), 1)

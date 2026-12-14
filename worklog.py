@@ -164,6 +164,8 @@ def update(db, work_id, **values):
     fields = ', '.join(f'{key}=?' for key in values)
     with db:
         db.execute(f'UPDATE work_items SET {fields} WHERE id=?', (*values.values(), work_id))
+        if 'task' in values:
+            db.execute('UPDATE subtasks SET task=? WHERE work_id=?', (values['task'], work_id))
         if values.get('outcome') == 'Done':
             db.execute("""UPDATE appointments SET decision='closed' WHERE work_id=?
                           AND decision IN ('planned','snoozed','missed','offered')""", (work_id,))

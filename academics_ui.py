@@ -842,8 +842,9 @@ class CoursesPage(Gtk.ScrolledWindow):
         score_row.pack_start(Gtk.Label(label='/'), False, False, 0)
         score_row.pack_start(mx_e, True, True, 0)
         field(4, 'Marks (opt.)', score_row)
+        notes_e = field(5, 'Notes', Gtk.Entry(text=item.get('notes', ''), placeholder_text='Syllabus, room, or remarks…'))
         error = label('')
-        grid.attach(error, 0, 5, 2, 1)
+        grid.attach(error, 0, 6, 2, 1)
         dlg.show_all()
 
         def opt_float(txt):
@@ -869,6 +870,7 @@ class CoursesPage(Gtk.ScrolledWindow):
                     weight=opt_float(wt_e.get_text()),
                     max_score=opt_float(mx_e.get_text()),
                     score=opt_float(sc_e.get_text()),
+                    notes=notes_e.get_text(),
                     aid=aid,
                 )
                 break
@@ -1214,7 +1216,9 @@ class TasksPage(Gtk.ScrolledWindow):
                 elif t_txt:
                     raise ValueError('Enter a due date with the time.')
                 cid = selected_course_id(course_c)
-                kind = kind_c.get_active_id() or 'assignment'
+                kind = kind_c.get_active_id()
+                if kind is None:
+                    kind = 'assignment'
                 est = est_spin.get_value_as_int()
                 if wid:
                     self.app.update_work(

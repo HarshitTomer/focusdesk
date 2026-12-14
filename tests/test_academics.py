@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import academics
 import core
@@ -200,6 +201,24 @@ class AcademicsTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM assessments').fetchone()[0], 0)
         self.assertEqual(self.db.execute('SELECT count(*) FROM work_items').fetchone()[0], 0)
         self.assertTrue(all(t['status'] == 'not_started' for t in academics.list_topics(self.db, cid)))
+
+    def test_course_reports_single_pass_unmarked_matches_attendance_stats(self):
+        cids = []
+        for idx, code in enumerate(('CS 101', 'CS 102', 'CS 103')):
+            cid = academics.save_course(
+                self.db, f'Course {idx}', code=code, start_day='2026-12-01', today=self.monday
+            )
+            academics.save_slot(self.db, cid, 0, f'{9 + idx:02d}:00', f'{9 + idx:02d}:50')
+            cids.append(cid)
+        now = dt.datetime.combine(self.monday, dt.time(15, 0))
+        with patch('academics.unmarked_classes', wraps=academics.unmarked_classes) as spy:
+            reports = academics.course_reports(self.db, now=now)
+            self.assertEqual(spy.call_count, 1)
+        by_id = {r['id']: r for r in reports}
+        for cid in cids:
+            expected = academics.attendance_stats(self.db, cid, now=now)['unmarked']
+            self.assertEqual(by_id[cid]['attendance']['unmarked'], expected)
+            self.assertGreaterEqual(expected, 1)
 
 
 if __name__ == '__main__':

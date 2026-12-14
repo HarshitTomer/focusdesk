@@ -1,3 +1,4 @@
+import copy
 import datetime as dt
 import hashlib
 import json
@@ -102,16 +103,15 @@ def write(path, obj):
         Path(tmp).unlink(missing_ok=True)
 
 
-def read(path, default):
+def read(path, default=None):
     try:
         return json.loads(Path(path).read_text())
-    except FileNotFoundError:
-        return default
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return copy.deepcopy(default)
 
 
-def config(conf_dir=None):
-    target = Path(conf_dir) if conf_dir is not None else CONF
-    c = BASE | read(target / 'settings.json', {})
+def validate_config(raw):
+    c = BASE | raw
     if c['profile'] not in ('research', 'closed') or any(
         type(c[k]) is not int or not 1 <= c[k] <= 120 for k in ('minutes', 'break_minutes')
     ):
@@ -152,6 +152,11 @@ def config(conf_dir=None):
         normalized_schedule.append(entry)
     c['schedule'] = normalized_schedule
     return c
+
+
+def config(conf_dir=None):
+    target = Path(conf_dir) if conf_dir is not None else CONF
+    return validate_config(read(target / 'settings.json', {}))
 
 
 def setup(data_dir=None, conf_dir=None, run_dir=None):
@@ -451,13 +456,16 @@ def add_subtask(db, task, title, now_ts=None, work_id=None):
 
 
 def list_subtasks(db, task='', only_open=False, work_id=None):
-    clauses, params = ['work_id IS ?'], [work_id]
-    if task:
-        clauses.append('task = ?')
-        params.append(task)
+    if work_id is not None:
+        clauses, params = ['work_id = ?'], [work_id]
+    else:
+        clauses, params = ['work_id IS NULL'], []
+        if task:
+            clauses.append('task = ?')
+            params.append(task)
     if only_open:
         clauses.append('done = 0')
-    where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
+    where = ' WHERE ' + ' AND '.join(clauses)
     rows = db.execute(f'SELECT id, created, task, title, done FROM subtasks{where} ORDER BY done ASC, id ASC', params).fetchall()
     return [{'id': r[0], 'created': r[1], 'task': r[2], 'title': r[3], 'done': bool(r[4])} for r in rows]
 

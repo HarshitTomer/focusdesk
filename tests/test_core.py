@@ -167,6 +167,16 @@ class CoreTests(unittest.TestCase):
         rhythm = core.seven_day_rhythm(self.db)
         self.assertEqual(len(rhythm), 7)
 
+    def test_read_handles_corrupt_json_and_returns_copy(self):
+        bad_file = self.root / 'corrupt.json'
+        bad_file.write_text('{broken json')
+        sentinel = {'nested': [1]}
+        loaded = core.read(bad_file, sentinel)
+        self.assertEqual(loaded, {'nested': [1]})
+        loaded['nested'].append(2)
+        self.assertEqual(sentinel['nested'], [1])
+        self.assertIsNone(core.read(bad_file))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -38,6 +38,7 @@ from core import (
     slot_identifier,
     toggle_park_item,
     toggle_subtask,
+    validate_config,
     write,
 )
 from cosmic import Desktop
@@ -685,8 +686,13 @@ class App:
         if changes.get('outcome') == 'Done' and self.resume_id == work_id:
             self.resume_id = None
             self._break_ended_at = 0
-        if self.state.get('work_id') == work_id and 'action' in changes:
-            self.state['carry_note'] = changes['action']
+        if self.state.get('phase') and self.state.get('work_id') == work_id:
+            item = worklog.get(self.db, work_id)
+            if item:
+                self.state['task'] = item['task']
+                self.state['profile'] = item['profile']
+                if 'action' in changes:
+                    self.state['carry_note'] = item['action']
         self.save()
 
     def park_thought(self, text, source='desktop'):
@@ -704,7 +710,11 @@ class App:
         self.refresh_dashboard()
 
     def add_step(self, task, title, work_id=None):
-        rid = add_subtask(self.db, task, title, work_id=work_id or self.state.get('work_id'))
+        if work_id is None and self.state.get('work_id'):
+            cleaned_task = (task or '').strip()
+            if not cleaned_task or cleaned_task == self.state.get('task'):
+                work_id = self.state.get('work_id')
+        rid = add_subtask(self.db, task, title, work_id=work_id)
         if rid:
             self.publish()
             self.refresh_dashboard()
@@ -729,8 +739,9 @@ class App:
         try:
             data = config(self.conf_dir)
             updater(data)
+            validated = validate_config(data)
             write(self.conf_dir / 'settings.json', data)
-            self.cfg = config(self.conf_dir)
+            self.cfg = validated
             self.cfgstamp = self._settings_mtime()
             self.publish()
             self.refresh_dashboard()

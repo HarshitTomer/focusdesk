@@ -759,7 +759,7 @@ def _remaining_scheduled_classes(db, course, today, now_ts):
     return count
 
 
-def attendance_stats(db, course_id, now=None):
+def attendance_stats(db, course_id, now=None, unmarked_count=None):
     course = get_course(db, course_id)
     if not course:
         return None
@@ -786,7 +786,8 @@ def attendance_stats(db, course_id, now=None):
                 num = target * held - 100 * attended
                 den = 100 - target
                 need_attend = (num + den - 1) // den
-    unmarked = [u for u in unmarked_classes(db, now=now) if u['course_id'] == course_id]
+    if unmarked_count is None:
+        unmarked_count = sum(1 for u in unmarked_classes(db, now=now) if u['course_id'] == course_id)
     remaining = _remaining_scheduled_classes(db, course, now.date(), now.timestamp())
     feasible = True
     if remaining is not None and need_attend is not None and need_attend > remaining:
@@ -804,7 +805,7 @@ def attendance_stats(db, course_id, now=None):
         'met': met,
         'can_miss': can_miss,
         'need_attend': need_attend,
-        'unmarked': len(unmarked),
+        'unmarked': unmarked_count,
         'remaining': remaining,
         'feasible': feasible,
     }
@@ -1054,6 +1055,9 @@ def course_reports(db, now=None):
     for w in worklog.list_work(db, since=0):
         if w.get('course_id'):
             tasks_by_course[w['course_id']].append(w)
+    unmarked_counts = defaultdict(int)
+    for u in unmarked_classes(db, now=now):
+        unmarked_counts[u['course_id']] += 1
 
     out = []
     for course in all_courses(db, include_archived=True):
@@ -1066,7 +1070,7 @@ def course_reports(db, now=None):
                 label=course_label(course),
                 short=short_course(course),
                 slots=slots_by_course[cid],
-                attendance=attendance_stats(db, cid, now=now),
+                attendance=attendance_stats(db, cid, now=now, unmarked_count=unmarked_counts[cid]),
                 topics=topics,
                 topic_summary=topic_summary(topics),
                 assessments=assess_by_course[cid],
