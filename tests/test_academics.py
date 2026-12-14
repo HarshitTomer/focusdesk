@@ -568,6 +568,99 @@ class AcademicsTests(unittest.TestCase):
         thursday = self.monday + dt.timedelta(days=3)
         self.assertEqual([o['slot_code'] for o in week[thursday]], ['8'])
 
+    def test_timetable_grid_bands_lunch_and_optional_rows(self):
+        # Empty schedule: Mon-Fri (5 days) and fixed core bands + lunch, no optional rows.
+        empty_grid = academics.timetable_grid(self.db, ref_day=self.monday)
+        self.assertEqual(len(empty_grid['days']), 5)
+        self.assertEqual([d.weekday() for d in empty_grid['days']], [0, 1, 2, 3, 4])
+        self.assertEqual([r['key'] for r in empty_grid['rows']], ['m1', 'm2', 'lunch', 'a1', 'a2'])
+        lunch_row = next(r for r in empty_grid['rows'] if r['key'] == 'lunch')
+        self.assertEqual((lunch_row['kind'], lunch_row['start'], lunch_row['end']), ('lunch', '12:30', '14:00'))
+        self.assertEqual(lunch_row['cells'], {0: [], 1: [], 2: [], 3: [], 4: []})
+
+        # Slot 5 (Wed/Fri 09:30-10:55 -> m1) and Slot 8 (Mon/Thu 14:00-15:25 -> a1): still no evening rows.
+        c5 = academics.save_course(self.db, 'Algorithms', code='CS 218', today=self.monday)
+        academics.apply_iitb_slot(self.db, c5, '5')
+        c8 = academics.save_course(self.db, 'RL', code='CS 747', today=self.monday)
+        academics.apply_iitb_slot(self.db, c8, '8')
+
+        grid1 = academics.timetable_grid(self.db, ref_day=self.monday)
+        self.assertEqual([r['key'] for r in grid1['rows']], ['m1', 'm2', 'lunch', 'a1', 'a2'])
+        by_key1 = {r['key']: r for r in grid1['rows']}
+        self.assertEqual([o['course_id'] for o in by_key1['m1']['cells'][2]], [c5])
+        self.assertEqual([o['course_id'] for o in by_key1['m1']['cells'][4]], [c5])
+        self.assertEqual([o['course_id'] for o in by_key1['a1']['cells'][0]], [c8])
+        self.assertEqual([o['course_id'] for o in by_key1['a1']['cells'][3]], [c8])
+
+        # Add Slot 14 (Tue/Fri 17:30-18:55 -> e1): e1 appears while e2 stays hidden.
+        c14 = academics.save_course(self.db, 'Robotics', code='ME 601', today=self.monday)
+        academics.apply_iitb_slot(self.db, c14, '14')
+        grid2 = academics.timetable_grid(self.db, ref_day=self.monday)
+        self.assertEqual([r['key'] for r in grid2['rows']], ['m1', 'm2', 'lunch', 'a1', 'a2', 'e1'])
+        by_key2 = {r['key']: r for r in grid2['rows']}
+        self.assertEqual([o['course_id'] for o in by_key2['e1']['cells'][1]], [c14])
+        self.assertEqual([o['course_id'] for o in by_key2['e1']['cells'][4]], [c14])
+
+        # Add Saturday class -> expands days to 7 columns.
+        c_sat = academics.save_course(self.db, 'Workshop', code='CS 790', today=self.monday)
+        academics.save_slot(self.db, c_sat, 5, '19:00', '20:00')
+        grid3 = academics.timetable_grid(self.db, ref_day=self.monday)
+        self.assertEqual(len(grid3['days']), 7)
+        self.assertEqual([r['key'] for r in grid3['rows']], ['m1', 'm2', 'lunch', 'a1', 'a2', 'e1', 'e2'])
+        by_key3 = {r['key']: r for r in grid3['rows']}
+        self.assertEqual([o['course_id'] for o in by_key3['e2']['cells'][5]], [c_sat])
+
+    def test_timetable_grid_lab_rowspan_and_no_dropped_or_duplicated_classes(self):
+        # L1 (Mon 14:00-16:55) gets rowspan=2 when a2 on Mon is free.
+        c_lab = academics.save_course(self.db, 'Systems Lab', code='CS 699', today=self.monday)
+        academics.apply_iitb_slot(self.db, c_lab, 'L1')
+        # L5 (Wed 09:30-12:30) gets rowspan=2 when m1b is hidden and m2 on Wed is free.
+        c_mlab = academics.save_course(self.db, 'Hardware Lab', code='EE 230', today=self.monday)
+        academics.apply_iitb_slot(self.db, c_mlab, 'L5')
+
+        grid_free = academics.timetable_grid(self.db, ref_day=self.monday)
+        rows_free = {r['key']: r for r in grid_free['rows']}
+        self.assertEqual(rows_free['a1']['cells'][0][0]['rowspan'], 2)
+        self.assertEqual(rows_free['m1']['cells'][2][0]['rowspan'], 2)
+
+        # Adding a Slot 9 class on Mon 15:30-16:55 (a2) forces L1 rowspan back to 1 so cells never collide.
+        c9 = academics.save_course(self.db, 'Graphics', code='CS 475', today=self.monday)
+        academics.apply_iitb_slot(self.db, c9, '9')
+        grid_busy_a2 = academics.timetable_grid(self.db, ref_day=self.monday)
+        rows_busy_a2 = {r['key']: r for r in grid_busy_a2['rows']}
+        self.assertEqual(rows_busy_a2['a1']['cells'][0][0]['rowspan'], 1)
+        self.assertEqual(rows_busy_a2['a2']['cells'][0][0]['course_id'], c9)
+        self.assertEqual(rows_busy_a2['m1']['cells'][2][0]['rowspan'], 2)
+
+        # Adding mixed 55-min Slot 1 (which enables m1b) + Slot 15 (e2) + Slot 6 (m2 on Wed)
+        # drops L5 rowspan to 1 and places every single occurrence exactly once.
+        c1 = academics.save_course(self.db, 'Calculus', code='MA 105', today=self.monday)
+        academics.apply_iitb_slot(self.db, c1, '1')
+        c6 = academics.save_course(self.db, 'Discrete Math', code='CS 207', today=self.monday)
+        academics.apply_iitb_slot(self.db, c6, '6')
+        c15 = academics.save_course(self.db, 'NLP', code='CS 626', today=self.monday)
+        academics.apply_iitb_slot(self.db, c15, '15')
+
+        grid_mixed = academics.timetable_grid(self.db, ref_day=self.monday)
+        rows_mixed = {r['key']: r for r in grid_mixed['rows']}
+        self.assertEqual([r['key'] for r in grid_mixed['rows']], ['m0', 'm1', 'm1b', 'm2', 'lunch', 'a1', 'a2', 'e2'])
+        self.assertEqual(rows_mixed['m1']['cells'][2][0]['rowspan'], 1)
+
+        # Verify every occurrence from week_schedule[:5] appears exactly once in grid_mixed.
+        week_occs = [
+            (d_idx, occ['slot_id'], occ['day'], occ['start_time'], occ['course_id'])
+            for d_idx, (_day, items) in enumerate(academics.week_schedule(self.db, ref_day=self.monday)[:5])
+            for occ in items
+        ]
+        grid_occs = [
+            (d_idx, occ['slot_id'], occ['day'], occ['start_time'], occ['course_id'])
+            for row in grid_mixed['rows']
+            for d_idx, items in row['cells'].items()
+            for occ in items
+        ]
+        self.assertEqual(sorted(grid_occs), sorted(week_occs))
+        self.assertEqual(len(grid_occs), len(week_occs))
+
 
 if __name__ == '__main__':
     unittest.main()

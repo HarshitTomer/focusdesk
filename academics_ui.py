@@ -119,6 +119,7 @@ class TimetablePage(Gtk.ScrolledWindow):
         self.app = window.app
         self.db = self.app.db
         self.week_offset = 0
+        self.view_mode = 'grid'
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.box.set_border_width(18)
         self.add(self.box)
@@ -177,18 +178,37 @@ class TimetablePage(Gtk.ScrolledWindow):
         if earlier_unmarked:
             self._render_unmarked_card(earlier_unmarked)
 
-        week = academics.week_schedule(self.db, ref_day=ref_day, now=now)
-        show_days = 7 if any(classes for _, classes in week[5:]) else 5
         grid_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         grid_card.get_style_context().add_class('fd-card')
         grid_head = Gtk.Box(spacing=8)
         grid_head.pack_start(label(f"Week of {monday.strftime('%d %b %Y')}", 'fd-section'), True, True, 0)
+        mode_box = Gtk.Box(spacing=4)
+        for mode_key, mode_cap in (('grid', 'Grid'), ('list', 'List')):
+            btn = button(mode_cap, lambda m=mode_key: self._set_view_mode(m), 'fd-pill')
+            if self.view_mode == mode_key:
+                btn.get_style_context().add_class('fd-pill-active')
+            mode_box.pack_start(btn, False, False, 0)
+        grid_head.pack_end(mode_box, False, False, 0)
         lead = self.app.cfg.get('class_reminder_minutes', 30)
         quiet_txt = 'Auto-focus paused in class' if self.app.cfg.get('pause_auto_during_classes', True) else 'Auto-focus unchanged'
         rem_txt = f'Remind {lead}m before class block' if lead else 'Class reminders off'
         grid_head.pack_end(label(f'{rem_txt} · {quiet_txt}'), False, False, 0)
         grid_card.pack_start(grid_head, False, False, 0)
 
+        if self.view_mode == 'list':
+            self._render_list_schedule(grid_card, ref_day, today, now)
+        else:
+            self._render_time_grid(grid_card, ref_day, today, now)
+        self.box.pack_start(grid_card, False, False, 0)
+        self.box.show_all()
+
+    def _set_view_mode(self, mode):
+        self.view_mode = mode
+        self.refresh()
+
+    def _render_list_schedule(self, grid_card, ref_day, today, now):
+        week = academics.week_schedule(self.db, ref_day=ref_day, now=now)
+        show_days = 7 if any(classes for _, classes in week[5:]) else 5
         cols = Gtk.Box(spacing=8, homogeneous=True)
         for day_obj, items in week[:show_days]:
             col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -203,8 +223,75 @@ class TimetablePage(Gtk.ScrolledWindow):
                 col.pack_start(self._tile(occ), False, False, 0)
             cols.pack_start(col, True, True, 0)
         grid_card.pack_start(cols, False, False, 0)
-        self.box.pack_start(grid_card, False, False, 0)
-        self.box.show_all()
+
+    def _render_time_grid(self, grid_card, ref_day, today, now):
+        grid_data = academics.timetable_grid(self.db, ref_day=ref_day, now=now)
+        days = grid_data['days']
+        grid = Gtk.Grid(column_spacing=6, row_spacing=6)
+        grid.set_column_homogeneous(False)
+
+        corner = label('Time', 'fd-tt-time')
+        corner.set_xalign(1.0)
+        grid.attach(corner, 0, 0, 1, 1)
+
+        for day_idx, day_obj in enumerate(days):
+            hdr = Gtk.Label(label=day_obj.strftime('%a %d %b'), xalign=0.5)
+            hdr_box = Gtk.Box()
+            hdr_box.set_hexpand(True)
+            hdr_box.get_style_context().add_class('fd-day')
+            if day_obj == today:
+                hdr_box.get_style_context().add_class('fd-day-met')
+            hdr_box.pack_start(hdr, True, True, 0)
+            grid.attach(hdr_box, day_idx + 1, 0, 1, 1)
+
+        covered = set()
+        for row_idx, row in enumerate(grid_data['rows'], start=1):
+            if row['kind'] == 'lunch':
+                lunch_lbl = Gtk.Label(label='🍽  Lunch Recess · 12:30–14:00', xalign=0.5)
+                lunch_lbl.set_hexpand(True)
+                lunch_lbl.get_style_context().add_class('fd-tt-lunch')
+                grid.attach(lunch_lbl, 0, row_idx, len(days) + 1, 1)
+                continue
+
+            time_lbl = Gtk.Label(label=row['label'], xalign=1.0, valign=Gtk.Align.CENTER)
+            time_lbl.get_style_context().add_class('fd-tt-time')
+            grid.attach(time_lbl, 0, row_idx, 1, 1)
+
+            for day_idx, day_obj in enumerate(days):
+                if (row_idx, day_idx) in covered:
+                    continue
+                cell_items = row['cells'].get(day_idx, [])
+                if not cell_items:
+                    empty_btn = Gtk.Button(label='+')
+                    empty_btn.set_hexpand(True)
+                    empty_btn.set_tooltip_text('Add class in this slot')
+                    empty_btn.get_style_context().add_class('fd-tt-empty')
+                    empty_btn.connect(
+                        'clicked',
+                        lambda *_, wd=day_obj.weekday(), st=row['start'], en=row['end']: self.edit_slot(
+                            default_weekday=wd, default_start=st, default_end=en
+                        ),
+                    )
+                    grid.attach(empty_btn, day_idx + 1, row_idx, 1, 1)
+                elif len(cell_items) == 1:
+                    occ = cell_items[0]
+                    span = occ.get('rowspan', 1)
+                    tile = self._grid_tile(occ)
+                    tile.set_hexpand(True)
+                    if span > 1:
+                        for extra in range(1, span):
+                            covered.add((row_idx + extra, day_idx))
+                    grid.attach(tile, day_idx + 1, row_idx, 1, span)
+                else:
+                    stack = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                    stack.set_hexpand(True)
+                    for occ in cell_items:
+                        tile = self._grid_tile(occ)
+                        tile.set_hexpand(True)
+                        stack.pack_start(tile, False, False, 0)
+                    grid.attach(stack, day_idx + 1, row_idx, 1, 1)
+
+        grid_card.pack_start(grid, False, False, 0)
 
     def _render_today_card(self, today_list):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -283,6 +370,56 @@ class TimetablePage(Gtk.ScrolledWindow):
             btn.get_style_context().add_class('fd-pill-active')
         elif occ['cancelled']:
             btn.get_style_context().add_class('fd-muted')
+        btn.connect('clicked', lambda *_, o=occ: self._occurrence_dialog(o))
+        return btn
+
+    def _grid_tile(self, occ):
+        course_name = occ.get('short') or occ['label']
+        line1 = f"{course_name} · Slot {occ['slot_code']}" if occ.get('slot_code') else course_name
+        meta = [f"{occ['start_time']}–{occ['end_time']}"]
+        if occ.get('room'):
+            meta.append(occ['room'])
+        kind = occ.get('kind', 'Lecture')
+        if kind != 'Lecture':
+            meta.append({'Lab': 'Lab', 'Tutorial': 'Tut', 'Seminar': 'Sem'}.get(kind, kind))
+        if occ.get('extra'):
+            meta.append('Extra')
+        lines = [line1, ' · '.join(meta)]
+
+        status_parts = []
+        if occ.get('cancelled'):
+            status_parts.append('Cancelled')
+        else:
+            att = occ.get('attendance_status', '')
+            if att == 'Present':
+                status_parts.append('✓ Present')
+            elif att == 'Absent':
+                status_parts.append('✗ Absent')
+            elif att == 'Excused':
+                status_parts.append('Excused')
+            elif occ.get('state') == 'ended':
+                status_parts.append('○ Unmarked')
+            elif occ.get('state') == 'ongoing':
+                status_parts.append('In class')
+            if occ.get('conflict'):
+                status_parts.append('Overlap')
+        if status_parts:
+            lines.append(' · '.join(status_parts))
+
+        btn = Gtk.Button()
+        lbl = Gtk.Label(
+            label='\n'.join(lines),
+            xalign=0,
+            valign=Gtk.Align.START,
+            wrap=True,
+            wrap_mode=Pango.WrapMode.WORD_CHAR,
+        )
+        btn.add(lbl)
+        ctx = btn.get_style_context()
+        ctx.add_class('fd-tt-cell')
+        ctx.add_class(f"fd-course-{occ['course_id'] % 6}")
+        if occ.get('cancelled'):
+            ctx.add_class('fd-tt-cancelled')
         btn.connect('clicked', lambda *_, o=occ: self._occurrence_dialog(o))
         return btn
 
@@ -378,7 +515,7 @@ class TimetablePage(Gtk.ScrolledWindow):
         except Exception as exc:
             self.win.feedback('Could not open resource', str(exc))
 
-    def edit_slot(self, slot=None, course_id=None):
+    def edit_slot(self, slot=None, course_id=None, default_weekday=None, default_start=None, default_end=None):
         slot = slot or {}
         sid = slot.get('id')
         dlg = Gtk.Dialog(title='Edit class slot' if sid else 'Add class slot', transient_for=self.win, modal=True)
@@ -411,12 +548,12 @@ class TimetablePage(Gtk.ScrolledWindow):
         day_combo = Gtk.ComboBoxText()
         for idx, name in enumerate(('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')):
             day_combo.append(str(idx), name)
-        day_combo.set_active_id(str(slot.get('weekday', 0)))
+        day_combo.set_active_id(str(slot.get('weekday', 0 if default_weekday is None else default_weekday)))
         field(2, 'Weekday', day_combo)
 
         time_row = Gtk.Box(spacing=6)
-        start_e = Gtk.Entry(text=slot.get('start_time', '09:30'), placeholder_text='HH:MM')
-        end_e = Gtk.Entry(text=slot.get('end_time', '10:30'), placeholder_text='HH:MM')
+        start_e = Gtk.Entry(text=slot.get('start_time', default_start or '09:30'), placeholder_text='HH:MM')
+        end_e = Gtk.Entry(text=slot.get('end_time', default_end or '10:30'), placeholder_text='HH:MM')
         time_row.pack_start(start_e, True, True, 0)
         time_row.pack_start(Gtk.Label(label='to'), False, False, 0)
         time_row.pack_start(end_e, True, True, 0)

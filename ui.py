@@ -147,6 +147,24 @@ menuitem:hover { background: #eeedfb; }
 .fd-palette-row:selected, .fd-palette-row:selected label { background: #594aca; color: #ffffff; }
 .fd-palette-kind { background: #ededfb; color: #5046ad; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 600; }
 .fd-palette-row:selected .fd-palette-kind { background: rgba(255,255,255,0.22); color: #ffffff; }
+.fd-tt-time { font-size: 12px; color: #575d77; padding: 6px; }
+.fd-tt-lunch { background: #f6f4ec; border-radius: 8px; padding: 6px 10px; color: #7a6230; font-weight: 600; }
+button.fd-tt-empty { background: #f8f8fc; border: 1px dashed #e2e2ee; border-radius: 8px; min-height: 54px; color: #9ea3b8; }
+button.fd-tt-empty:hover { background: #efeffa; border-color: #c9c7ef; color: #5955a2; }
+button.fd-tt-cell, .fd-tt-cell { border-radius: 8px; padding: 6px 8px; border-width: 1px; border-style: solid; min-height: 54px; }
+button.fd-tt-cell.fd-course-0, .fd-course-0 { background: #ebe9ff; border-color: #c9c3f7; color: #2e2678; }
+button.fd-tt-cell.fd-course-0:hover { background: #e1defe; border-color: #a79ef2; color: #2e2678; }
+button.fd-tt-cell.fd-course-1, .fd-course-1 { background: #e2f5f0; border-color: #b3e2d5; color: #145c4b; }
+button.fd-tt-cell.fd-course-1:hover { background: #d5efe8; border-color: #8fd2bf; color: #145c4b; }
+button.fd-tt-cell.fd-course-2, .fd-course-2 { background: #fef3dc; border-color: #f0d39a; color: #6f4b0c; }
+button.fd-tt-cell.fd-course-2:hover { background: #fcebc8; border-color: #e4bc6f; color: #6f4b0c; }
+button.fd-tt-cell.fd-course-3, .fd-course-3 { background: #fde8ee; border-color: #f1bccb; color: #7a223a; }
+button.fd-tt-cell.fd-course-3:hover { background: #fbdbe4; border-color: #e89bb1; color: #7a223a; }
+button.fd-tt-cell.fd-course-4, .fd-course-4 { background: #e4f1fe; border-color: #b8d7f9; color: #1b4d82; }
+button.fd-tt-cell.fd-course-4:hover { background: #d6e9fd; border-color: #91bff5; color: #1b4d82; }
+button.fd-tt-cell.fd-course-5, .fd-course-5 { background: #eaf4e4; border-color: #c2dfb3; color: #2c5920; }
+button.fd-tt-cell.fd-course-5:hover { background: #dfeed7; border-color: #a2ce8c; color: #2c5920; }
+.fd-tt-cancelled { opacity: 0.55; }
 """
 
 

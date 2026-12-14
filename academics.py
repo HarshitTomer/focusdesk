@@ -757,6 +757,86 @@ def week_schedule(db, ref_day=None, now=None):
     return [(monday + dt.timedelta(days=i), day_classes(db, monday + dt.timedelta(days=i), now=now)) for i in range(7)]
 
 
+_TIMETABLE_BANDS = (
+    ('m0', '08:30–09:25', '08:30', '09:25', 'band', False),
+    ('m1', '09:30–10:55', '09:30', '10:55', 'band', True),
+    ('m1b', '10:35–11:30', '10:35', '11:30', 'band', False),
+    ('m2', '11:05–12:30', '11:05', '12:30', 'band', True),
+    ('lunch', '12:30–14:00', '12:30', '14:00', 'lunch', True),
+    ('a1', '14:00–15:25', '14:00', '15:25', 'band', True),
+    ('a2', '15:30–16:55', '15:30', '16:55', 'band', True),
+    ('e1', '17:30–18:55', '17:30', '18:55', 'band', False),
+    ('e2', '19:00–20:25', '19:00', '20:25', 'band', False),
+)
+
+
+def _band_for_start(start_min):
+    if start_min < 570:
+        return 'm0'
+    if start_min < 630:
+        return 'm1'
+    if start_min < 665:
+        return 'm1b'
+    if start_min < 750:
+        return 'm2'
+    if start_min < 925:
+        return 'a1'
+    if start_min < 1035:
+        return 'a2'
+    if start_min < 1135:
+        return 'e1'
+    return 'e2'
+
+
+def timetable_grid(db, ref_day=None, now=None):
+    """Build a time-aligned weekly timetable grid with lunch band and multi-band lab spans."""
+    week = week_schedule(db, ref_day=ref_day, now=now)
+    show_days = 7 if any(classes for _, classes in week[5:]) else 5
+    days = [day_obj for day_obj, _ in week[:show_days]]
+
+    rows_by_key = {}
+    ordered_rows = []
+    for key, lbl, start, end, kind, always in _TIMETABLE_BANDS:
+        row = {
+            'key': key,
+            'label': lbl,
+            'start': start,
+            'end': end,
+            'kind': kind,
+            'always': always,
+            'cells': {i: [] for i in range(show_days)},
+        }
+        rows_by_key[key] = row
+        ordered_rows.append(row)
+
+    for day_idx, (_, classes) in enumerate(week[:show_days]):
+        for occ in classes:
+            start_min = occ['start_min'] if 'start_min' in occ else _to_minutes(occ['start_time'])
+            band_key = _band_for_start(start_min)
+            item = dict(occ)
+            item['rowspan'] = 1
+            rows_by_key[band_key]['cells'][day_idx].append(item)
+
+    has_m1b = any(rows_by_key['m1b']['cells'].values())
+    for day_idx in range(show_days):
+        for item in rows_by_key['a1']['cells'][day_idx]:
+            end_min = item['end_min'] if 'end_min' in item else _to_minutes(item['end_time'])
+            if end_min >= 975 and not rows_by_key['a2']['cells'][day_idx]:
+                item['rowspan'] = 2
+        if not has_m1b:
+            for item in rows_by_key['m1']['cells'][day_idx]:
+                end_min = item['end_min'] if 'end_min' in item else _to_minutes(item['end_time'])
+                if end_min >= 720 and not rows_by_key['m2']['cells'][day_idx]:
+                    item['rowspan'] = 2
+
+    visible_rows = [
+        {k: row[k] for k in ('key', 'label', 'start', 'end', 'kind', 'cells')}
+        for row in ordered_rows
+        if row['always'] or any(row['cells'].values())
+    ]
+    return {'days': days, 'rows': visible_rows}
+
+
 def class_blocks(db, day, gap_minutes=15):
     """Group simultaneous, overlapping, or back-to-back non-cancelled classes into contiguous stretches."""
     day_obj = dt.date.fromisoformat(day) if isinstance(day, str) else day
