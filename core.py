@@ -25,6 +25,7 @@ BASE = {
     'halfway_nudge': False,
     'winddown_nudge': False,
     'drift_alerts': False,
+    'quiet_popups': True,
     'task': 'Advance my current research task',
     'blocked_apps': ['discord', 'com.discordapp.Discord', 'steam'],
     'allowed_apps': [
@@ -116,7 +117,7 @@ def config(conf_dir=None):
         raise ValueError('Daily goal minutes must be between 15 and 600')
     if type(c.get('stop_cooldown_seconds', 8)) is not int or not 0 <= c.get('stop_cooldown_seconds', 8) <= 30:
         raise ValueError('Stop cooldown seconds must be between 0 and 30')
-    for flag in ('halfway_nudge', 'winddown_nudge', 'drift_alerts'):
+    for flag in ('halfway_nudge', 'winddown_nudge', 'drift_alerts', 'quiet_popups'):
         if not isinstance(c.get(flag, True), bool):
             raise ValueError('Expected boolean for ' + flag)
     for k in ('blocked_apps', 'allowed_apps', 'blocked_sites', 'allowed_sites', 'excluded_sites'):

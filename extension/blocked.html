@@ -5,30 +5,41 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Focusdesk · Return to work</title>
   <style>
-    :root { color-scheme: dark; font: 16px/1.55 system-ui, sans-serif; color: #eef8f3; background: #101d1a; }
-    * { box-sizing: border-box }
-    body { display:grid; place-items:center; margin:0; min-height:100vh; padding:24px }
-    main { width:min(100%, 36rem); min-width:0; overflow-wrap:anywhere }
+    :root { color-scheme:light; font:16px/1.5 "Fira Sans",system-ui,sans-serif; color:#22263e; background:#f6f6fa }
+    * { box-sizing:border-box }
+    body { display:grid; place-items:center; margin:0; min-height:100vh; padding:20px }
+    main { width:min(100%,38rem); min-width:0; overflow-wrap:anywhere; background:white; border-radius:20px;
+           border:1px solid #e0e1ec; padding:clamp(20px,5vw,38px); box-shadow:0 6px 30px #27274908 }
     header, form, nav { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
-    header { color:#91e4c6; font-weight:600; justify-content:space-between; border-bottom:1px solid #365048; padding-bottom:16px }
-    time { font-variant-numeric:tabular-nums }
-    p, summary, output { color:#abc4bb }
-    #goal { margin:32px 0 4px }
-    h1 { font-size:clamp(1.7rem, 4vw, 2.35rem); line-height:1.24; margin:8px 0 24px; letter-spacing:-.025em }
-    input, button { font:inherit; padding:11px 16px; border:1px solid #385148; border-radius:9px; color:inherit; background:#1a3029 }
-    input { min-width:0; flex:1 1 14rem; background:#0c1714 }
+    header { color:#5046ad; font-weight:600 }
+    header svg { width:30px; height:30px }
+    time { margin-left:auto; font-variant-numeric:tabular-nums }
+    p, summary, output { color:#646981 }
+    #goal { margin:34px 0 4px }
+    h1 { font-size:clamp(1.65rem,4vw,2.1rem); line-height:1.2; margin:8px 0 26px; letter-spacing:-.025em }
+    input, button { font:inherit; padding:10px 15px; border:1px solid #dedfea; border-radius:10px; color:inherit; background:white }
+    input { min-width:0; flex:1 1 14rem; background:#fafafd }
     button, summary { cursor:pointer }
-    button:hover { border-color:#8ce5c4 }
-    #back { background:#77deba; color:#10261e; font-weight:650; padding-inline:24px }
-    form { margin-top:32px }
+    button:hover { border-color:#594aca }
+    :focus-visible { outline:3px solid #a29be1; outline-offset:2px }
+    #back { background:#594aca; color:white; border-color:#594aca; font-weight:600; padding-inline:24px }
+    #back:hover { background:#4739b1 }
+    form { padding-top:24px; border-top:1px solid #ececf3; margin-top:28px }
     details { margin-top:22px }
-    output { display:block; min-height:1.6em; margin-top:10px }
+    output:not(:empty) { display:block; margin-top:10px }
     [hidden] { display:none }
   </style>
 </head>
 <body>
   <main>
-    <header><span id="label">Focusdesk</span><time id="timer"></time></header>
+    <header>
+      <svg aria-hidden="true" viewBox="0 0 32 32">
+        <circle cx="16" cy="16" r="15" fill="#594aca"/>
+        <path fill="#ffc47d" d="M10 16a6 6 0 0 1 12 0Z"/>
+        <path stroke="white" stroke-width="2" stroke-linecap="round" d="M7 18h18M11 22h10"/>
+      </svg>
+      <span id="label">Focusdesk</span><time id="timer"></time>
+    </header>
     <p id="goal">This site is paused.</p>
     <h1 id="step">Return to your work</h1>
     <nav>

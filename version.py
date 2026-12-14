@@ -1,0 +1,20 @@
+"""Identity of the desktop code on disk, independent of Git and installation path."""
+import hashlib
+from pathlib import Path
+
+VERSION = '1.3.0'
+ROOT = Path(__file__).resolve().parent
+DESKTOP_FILES = ('core.py', 'cosmic.py', 'desk.py', 'study.py', 'ui.py', 'version.py', 'worklog.py')
+
+
+def build_id(root=ROOT):
+    digest = hashlib.sha256()
+    for filename in DESKTOP_FILES:
+        digest.update(filename.encode() + b'\0')
+        digest.update((root / filename).read_bytes())
+    return digest.hexdigest()[:8]
+
+
+# Capture once at startup. Replacing files must not relabel a live daemon.
+BUILD = build_id()
+LABEL = f'Focusdesk {VERSION} · {BUILD}'

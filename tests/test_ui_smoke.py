@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import gi
 
@@ -20,6 +21,7 @@ import worklog
 import study
 import desk
 import ui
+import version
 
 
 class FakeDesktop:
@@ -63,6 +65,38 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(js_src.count('('), js_src.count(')'))
             self.assertEqual(js_src.count('['), js_src.count(']'))
 
+    def test_version_and_installed_files(self):
+        command = [sys.executable, 'desk.py', '--version']
+        self.assertEqual(subprocess.check_output(command, text=True).strip(), version.LABEL)
+        self.assertRegex(version.BUILD, r'^[a-f0-9]{8}$')
+        for manifest in ('extension/manifest.json', 'firefox-manifest.json'):
+            self.assertEqual(json.loads(Path(manifest).read_text())['version'], version.VERSION)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            installer = Path('install.sh').read_text()
+            for name in version.DESKTOP_FILES:
+                self.assertIn(name, installer)
+                (target / name).write_bytes((version.ROOT / name).read_bytes())
+            self.assertEqual(version.build_id(target), version.BUILD)
+            (target / 'ui.py').write_text('# another version')
+            self.assertNotEqual(version.build_id(target), version.BUILD)
+
+    def test_popup_replacement_dismissal_and_actions(self):
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        called = []
+        first = ui.overlay('One', 'First popup')
+        second = ui.overlay('Two', 'x' * 500, [('Start', lambda: called.append(1))], duration=0)
+        self.assertFalse(first.get_visible())
+        self.assertFalse(second.get_accept_focus())
+        self.assertFalse(second.get_focus_on_map())
+        self.assertLessEqual(second.get_preferred_width()[0], 420)
+        row = second.get_child().get_children()[-1]
+        row.get_children()[0].clicked()
+        self.assertEqual(called, [1])
+        self.assertFalse(second.get_visible())
+        self.assertIsNone(ui._current_popup)
+
     def test_cli_help_status_and_unknown(self):
         res = subprocess.run([sys.executable, 'desk.py', '--help'], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0)
@@ -95,6 +129,13 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(up.returncode, 0)
             self.assertIn('focus (02:05)', up.stdout)
             self.assertIn('Write tests', up.stdout)
+            self.assertIn('unversioned', up.stdout)
+            self.assertIn(version.LABEL, up.stdout)
+            (fdir / 'status.json').write_text(json.dumps({'updated_at': time.time() - 90}))
+            stale = subprocess.run([sys.executable, 'desk.py', 'status'], capture_output=True, text=True, env=env)
+            self.assertEqual(stale.returncode, 1)
+            self.assertIn('stale', stale.stdout)
+            self.assertNotIn('Running:', stale.stdout)
 
     def test_dashboard_interactive_callbacks_and_tabs(self):
         ok, _ = Gtk.init_check([])
@@ -141,6 +182,29 @@ class UiSmokeTests(unittest.TestCase):
             app.dashboard()
             win = app.window
 
+            self.assertEqual(win.version_btn.get_label(), 'v' + version.VERSION)
+            win.version_btn.clicked()
+            self.assertEqual(win.notebook.get_current_page(), 4)
+            about = win.setup_box.get_children()[0].get_children()[0]
+            self.assertEqual(about.get_text(), version.LABEL)
+            with patch.object(version, 'build_id', return_value='abc12345'):
+                win.version_btn.clicked()
+                build = win.setup_box.get_children()[0].get_children()
+                self.assertIn('abc12345', build[-1].get_text())
+                self.assertEqual(build[0].get_text(), version.LABEL)
+            ui.dismiss_popup()
+            win._preview_popup()
+            preview = ui._current_popup
+            self.assertFalse(preview.get_accept_focus())
+            win._preview_popup()
+            self.assertIs(ui._current_popup, preview)
+            ui.dismiss_popup()
+            self.assertEqual(app.state, {})
+            win.nav_buttons[0].clicked()
+            self.assertEqual(win.notebook.get_current_page(), 0)
+            self.assertFalse(win.subnav.get_visible())
+            self.assertIs(win.capture_row.get_parent(), win.saved_box)
+
             # Ready tab interactions: duration, profile, subtasks, parking lot
             win._set_duration(10)
             win._set_profile('closed')
@@ -172,9 +236,13 @@ class UiSmokeTests(unittest.TestCase):
             win._remove_schedule_slot(1)
             self.assertEqual(len(app.cfg['schedule']), 1)
 
+            self.assertTrue(win.quiet_chk.get_active())
+            win.quiet_chk.set_active(False)
             win.daily_goal_spin.set_value(180)
             win.cooldown_spin.set_value(5)
             win._save_behavior_settings()
+            self.assertFalse(app.cfg['quiet_popups'])
+            self.assertTrue(win.inline.get_visible())
             self.assertEqual(app.cfg['daily_goal_minutes'], 180)
             self.assertEqual(app.cfg['stop_cooldown_seconds'], 5)
 
@@ -182,6 +250,7 @@ class UiSmokeTests(unittest.TestCase):
             app.start(overrides={'task': 'Check CS747 syllabus', 'minutes': 10, 'profile': 'research'}, sync=True)
             self.assertFalse(win.today_card.get_visible())
             self.assertFalse(win.park_expand.get_visible())
+            self.assertIsNot(win.capture_row.get_parent(), win.saved_box)
             win.started_btn.clicked()
             self.assertFalse(win.started_btn.get_visible())
             win.make_smaller()
@@ -200,7 +269,11 @@ class UiSmokeTests(unittest.TestCase):
 
             # Break + reflection
             app.start(overrides={'task': 'Write proof', 'minutes': 25, 'profile': 'research'}, sync=True)
+            win.nav_buttons[1].clicked()
             app.finish_early()
+            actions = ui._current_popup.get_child().get_children()[-1]
+            actions.get_children()[0].clicked()
+            self.assertEqual(win.notebook.get_current_page(), 0)
             self.assertFalse(win.today_card.get_visible())
             self.assertFalse(win.active_box.get_visible())
             win.break_note.set_text('Continue Lemma 2')

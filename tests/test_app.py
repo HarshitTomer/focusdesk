@@ -9,6 +9,7 @@ from pathlib import Path
 
 import core
 import worklog
+import version
 import datetime as dt
 from unittest.mock import patch
 import desk
@@ -201,6 +202,47 @@ class AppIntegrationTests(unittest.TestCase):
             self.app.schedule(now + dt.timedelta(minutes=30), 1800)
             self.assertEqual(offer.call_count, 2)
             start.assert_not_called()
+
+    def test_running_build_and_quiet_popups(self):
+        app = self.app
+        status = core.read(self.run / 'status.json', {})
+        self.assertEqual(status['version'], version.VERSION)
+        self.assertEqual(status['build'], version.BUILD)
+        with patch.object(desk, 'overlay') as popup, patch.object(app, 'clients', return_value=[{}]), \
+             patch.object(desk.GLib, 'idle_add', side_effect=lambda fn: fn()):
+            app.start()
+            app.extend_focus()
+            popup.assert_not_called()
+            app.finish_early()
+            popup.assert_called_once()
+            popup.reset_mock()
+            app.skip_break()
+            app._break_ended_at = time.time() - 150
+            app._check_nudges(time.time())
+            popup.assert_not_called()
+            app.cfg['quiet_popups'] = False
+            app._check_nudges(time.time())
+            popup.assert_called_once()
+
+    def test_quiet_mode_still_warns_about_partial_protection(self):
+        with patch.object(desk, 'overlay') as popup, patch.object(desk.GLib, 'idle_add', side_effect=lambda fn: fn()):
+            self.app.start()
+            popup.assert_called_once()
+            self.assertIn('Partial protection', popup.call_args.args)
+
+    def test_warning_survives_expiry_if_guard_is_unreachable(self):
+        import ui
+        app = self.app
+        app.cfg['schedule'] = []
+        app.start(sync=True)
+        app.state['end'] = time.time() - 1
+        with patch.object(app, '_guard', side_effect=OSError('offline')):
+            app.step()
+        self.assertEqual(app.state, {})
+        self.assertIsNotNone(ui._current_popup)
+        self.addCleanup(ui.dismiss_popup)
+        heading = ui._current_popup.get_child().get_children()[0].get_children()[1]
+        self.assertEqual(heading.get_text(), 'Blocking service unavailable')
 
     def test_icon_rotation_does_not_leak_pngs(self):
         for sec in range(1500, 1485, -1):

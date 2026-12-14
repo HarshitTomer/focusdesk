@@ -2,14 +2,22 @@
 
 Plan one result, protect time for it, and record what changed. Focusdesk connects a COSMIC panel timer, browser and app restrictions, recurring reminders, and a local work log. It runs offline. Opening a pinned web link uses your browser as usual.
 
+See the [start screen](docs/previews/ready.png), [active timer](docs/previews/focus.png), [reminder](docs/previews/popup.png) and [blocked tab](docs/previews/blocked.png) with sample data.
+
 **Upgrading** — End active timers first. Run `bash install.sh` from this branch, then reload the extension in each browser. Existing settings and session history are retained. The first launch adds work records to the local database. Past sessions stay in session history without assigning them guessed results.
+
+## Check your build
+
+Click the version beside **Focusdesk** to open **Settings → Setup & version**. The footer shows the running desktop build on every screen. The setup page shows the application folder and warns if its files have changed since launch.
+
+From the project folder, run `python3 desk.py status` to compare the running service with this checkout. After installation, `focusdesk --version` identifies the installed files and `focusdesk status` identifies the running service. If the versions match, compare the eight-character build IDs too. They are calculated from the desktop code, independent of Git and the install path. This check works offline. It does not check GitHub for newer releases.
 
 ## Set up on your laptop
 
-1. Clone or extract the repository, open a terminal in the folder, and run `bash install.sh` as your regular user inside COSMIC. Review the scripts first if desired. The installer asks for sudo for Ubuntu packages, root-owned program files, and one system service. Suitable for a single-user laptop with systemd, COSMIC Wayland, and a normal writable `/etc/hosts`. The dashboard starts on login. The initial schedule is weekdays at **09:30 in your laptop's timezone**, in Research mode. Edit or remove it in the **Rules & Schedule** tab or in `~/.config/focusdesk/settings.json`.
+1. Clone or extract the repository, open a terminal in the folder, and run `bash install.sh` as your regular user inside COSMIC. Review the scripts first if desired. The installer asks for sudo for Ubuntu packages, root-owned program files, and one system service. Suitable for a single-user laptop with systemd, COSMIC Wayland, and a normal writable `/etc/hosts`. The dashboard starts on login. The initial schedule is weekdays at **09:30 in your laptop's timezone**, in Research mode. Edit or remove it in **Settings → Rules & schedule** or in `~/.config/focusdesk/settings.json`.
 2. Press **Super+Shift+F**. If you already had custom shortcuts, the installer preserves them. Open **COSMIC Settings → Input Devices → Keyboard → Keyboard Shortcuts → Custom**, choose an unused combination, and set the command to `/usr/local/bin/focusdesk start`. In a terminal, `focusdesk status`, `focusdesk start`, `focusdesk starter` (10m quick start), `focusdesk park "thought"`, `focusdesk stop`, `focusdesk pause`, `focusdesk resume`, and `focusdesk dashboard` are also available (`focusdesk --help` for full usage).
 3. Connect the browser you use. For a native `.deb` installation of Chromium, Chrome, or Brave, open its Extensions page, enable Developer mode, choose **Load unpacked**, and select `/usr/local/lib/focusdesk/extension`. Install it in every profile you plan to use. For native Firefox, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `/usr/local/lib/focusdesk/firefox/manifest.json`. Firefox requires reloading this unsigned development extension after each browser restart. Sandboxed Flatpak and Snap browser native messaging has not been validated.
-4. Open **Focusdesk** from the app launcher. Check the **Setup & Health** tab with your browser open to verify COSMIC Wayland protocols, the guard socket, and browser connections. Add **Status Area** to the COSMIC top panel if you normally hide it. During sessions, the panel icon shows minutes on top and seconds below (green for focus, blue for break).
+4. Open **Focusdesk** from the app launcher. Check **Settings → Setup & version** with your browser open to verify COSMIC Wayland protocols, the guard socket, and browser connections. Add **Status Area** to the COSMIC top panel if you normally hide it. During sessions, the panel icon shows minutes on top and seconds below (green for focus, blue for break).
 5. Try a one-minute session before starting your normal schedule. Set duration to `1` in the **Focus** tab and start a session with a YouTube tab open. Confirm the tab switches to the focus block page showing your current goal and live timer, ordinary research tabs stay usable, and the hostname resolves normally after expiry.
 
 ## One work session
@@ -18,31 +26,32 @@ Plan one result, protect time for it, and record what changed. Focusdesk connect
 2. Choose **Plan ahead** to save a first action and optionally pin an existing absolute document path, folder or HTTP(S) link. Enter a local time for the next occurrence today or tomorrow, or leave it blank for manual use. The default for a new plan is reminder only. Automatic protection is opt-in. **Open work** launches the pinned resource only when clicked.
 3. When real work begins, **I’ve started** records the first confirmed start for this item. This is optional. **Make it smaller** offers an editable local suggestion. **Step done** retires the action and shows the next unfinished checklist step. **Save for later** captures a thought from the desktop or a blocked tab. Review the list outside focus.
 4. Choose **Finish and log** for a break. One click records **Done**, **Progress**, **Blocked** or **Didn't start**. Skipping leaves that attempt unreported. You can add a result or next action, continue the same work or set up the next start. Every fourth completed timer gives a longer break. Ending the timer alone never marks the work Done.
-5. **Today** groups timers by work item. Use **Continue** to resume an existing item and **Log work** for work without a timer, including paper or whiteboard work. Edit results under Today or Insights.
+5. **Today** groups timers by work item. Use **Continue** to resume an existing item and **Log work** for work without a timer, including paper or whiteboard work. Edit results under Today or **Review → Insights**.
 
 **Pause tracking** stops foreground activity sampling. Timers and restrictions continue, and explicit saves, sessions and restriction events are still recorded. **End early** has a configurable delay. **Emergency Stop** releases protection immediately without a reflection form.
 
 ## Protection and schedules
 
-Use **Rules & Schedule** or edit `~/.config/focusdesk/settings.json`. Settings reload automatically.
+Use **Settings → Rules & schedule** or edit `~/.config/focusdesk/settings.json`. Settings reload automatically.
 
 - **Research** applies the system hostnames in `/etc/focusdesk/domains` (initially YouTube-related names, editable via `sudoedit /etc/focusdesk/domains`), redirects browser-level `blocked_sites` and minimizes `blocked_apps`.
 - **Closed work** requires browser and COSMIC window access. It permits `allowed_sites` and `allowed_apps`. On a blocked page, **Need this site for work?** lets you review an exact hostname and open its HTTPS homepage. The exception applies in that extension instance until the session ends or the extension restarts. It never overrides system domains or changes permanent settings.
 - **Return to work** switches to the last eligible work tab in that window when available. If it is gone or blocked, the page suggests switching windows. The extension keeps only tab IDs and blocked hostnames in memory for this purpose. The pinned resource and result notes stay on the desktop.
 - Recurring slots support weekdays, local `HH:MM`, profile, task, first action, pinned resource and automatic or reminder-only behavior. Existing slots without `automatic` retain automatic protection. The heads-up offers start, snooze or skip. Snoozes survive restarts. Missed starts prompt once when available instead of imposing a late timer.
-- Halfway, wind-down and rapid-switch alerts default to off on fresh setups. Existing saved preferences are respected. Turn off these options in **Rules & Schedule** for quiet research.
+- **Quiet popups** is on by default. The dashboard shows routine confirmations inline. Schedules, protection warnings and timer transitions still appear when needed. Reminders appear one at a time and leave keyboard focus in the app you are using.
+- Use **Settings → Rules & schedule → Preview popup** to try a reminder without starting a timer. Halfway, wind-down and rapid-switch alerts are separate options, off on fresh setups. Select **Save preferences** to apply changes.
 
 ## Review and privacy
 
-**Insights** shows results and the work log for today, seven days or thirty days. The scheduled summary counts unique work items due in the period, including skipped plans. Unknown outcomes remain visible. Median delay uses confirmed starts only, measured from the first due time in the period. Snoozing preserves that time. This is a current progress view. For a deadline-based personal comparison, use **Compare study days**.
+**Review → Insights** shows results and the work log for today, seven days or thirty days. The scheduled summary counts unique work items due in the period, including skipped plans. Unknown outcomes remain visible. Median delay uses confirmed starts only, measured from the first due time in the period. Snoozing preserves that time. This is a current progress view. For a deadline-based personal comparison, use **Compare study days**.
 
-Timer history, app and site breakdowns, editable session logs and energy ratings remain available. **Timeline** groups activity and lets you relabel a recent idle period as paper or whiteboard work.
+Timer history, app and site breakdowns, editable session logs and energy ratings remain available. **Review → Timeline** groups activity and lets you relabel a recent idle period as paper or whiteboard work.
 
 Data stays in `~/.local/share/focusdesk/history.sqlite`. **Export JSON** includes work records, pinned paths and links, schedules for recorded attempts, thoughts, steps, events, up to 10,000 recent sessions and 50,000 activity samples. Treat it as private. **Delete History** clears these records when no timer or break is active. Recurring schedules, settings and processed slot keys are preserved.
 
 ## Compare study days
 
-Open **Insights → Compare study days → Plan two days**. Pick two similar tasks on separate future dates and choose the same starting time and available minutes. Saving randomly assigns one date to your usual routine and the other to a Focusdesk reminder. Both appear in Today on their respective dates. Choose a time outside existing automatic sessions if you want an uninterrupted comparison. Existing schedules stay enabled.
+Open **Review → Insights → Compare study days → Plan two days**. Pick two similar tasks on separate future dates and choose the same starting time and available minutes. Saving randomly assigns one date to your usual routine and the other to a Focusdesk reminder. Both appear in Today on their respective dates. Choose a time outside existing automatic sessions if you want an uninterrupted comparison. Existing schedules stay enabled.
 
 After each deadline, use **Report result** in the comparison. Enter what you achieved by the deadline, optionally adding the delay before you started and any unwanted interruptions from the app. Enter zero when you know it was zero. Leave unknown values blank. You can also fill in a blank work log from the report. Later edits to your work log won't rewrite that report.
 
@@ -52,6 +61,6 @@ The comparison includes all pairs whose two deadlines have passed, independently
 
 - **Release now:** use **Emergency Stop** in the dashboard/panel or run `focusdesk release`. The root guard service independently releases its owned `/etc/hosts` entries at expiry or when stopped.
 - **Admin recovery:** `sudo systemctl stop focusdesk-guard.service`. Its cleanup removes only Focusdesk-tagged hosts lines. If needed, run `sudo /usr/bin/python3 -I /usr/local/lib/focusdesk/guard.py clean` and restart with `sudo systemctl start focusdesk-guard.service`.
-- **Diagnostics:** check the **Setup & Health** tab, or run `focusdesk status`, `systemctl --user status focusdesk`, `systemctl status focusdesk-guard`, and `journalctl --user -u focusdesk -b`.
+- **Diagnostics:** check **Settings → Setup & version**, or run `focusdesk status`, `systemctl --user status focusdesk`, `systemctl status focusdesk-guard`, and `journalctl --user -u focusdesk -b`.
 - **Tests:** run `python3 -m unittest discover -s tests -v` in a graphical session. Browser logic tests use JavaScriptCore 6.0 when available and simulate extension APIs.
 - **Uninstall:** run `bash uninstall.sh` from the repository folder. Remove the browser extension and keyboard shortcut in their settings. Personal history and settings are retained until deleted.

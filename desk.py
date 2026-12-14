@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import worklog
+import version
 
 from core import (
     BASE,
@@ -39,11 +40,11 @@ from core import (
 from cosmic import Desktop
 
 gi = Gtk = Gdk = GLib = cairo = None
-APP_CSS = DashboardWindow = overlay = None
+APP_CSS = DashboardWindow = overlay = dismiss_popup = None
 
 
 def _ensure_gui():
-    global gi, Gtk, Gdk, GLib, cairo, APP_CSS, DashboardWindow, overlay
+    global gi, Gtk, Gdk, GLib, cairo, APP_CSS, DashboardWindow, overlay, dismiss_popup
     if Gtk is not None:
         return
     import cairo as _cairo
@@ -52,12 +53,12 @@ def _ensure_gui():
     _gi.require_version('Gtk', '3.0')
     _gi.require_version('Gdk', '3.0')
     from gi.repository import Gtk as _Gtk, Gdk as _Gdk, GLib as _GLib
-    from ui import APP_CSS as _APP_CSS, DashboardWindow as _DashboardWindow, overlay as _overlay
+    from ui import APP_CSS as _APP_CSS, DashboardWindow as _DashboardWindow, overlay as _overlay, dismiss_popup as _dismiss_popup
 
     gi = _gi
     cairo = _cairo
     Gtk, Gdk, GLib = _Gtk, _Gdk, _GLib
-    APP_CSS, DashboardWindow, overlay = _APP_CSS, _DashboardWindow, _overlay
+    APP_CSS, DashboardWindow, overlay, dismiss_popup = _APP_CSS, _DashboardWindow, _overlay, _dismiss_popup
 
 
 class App:
@@ -165,7 +166,7 @@ class App:
         self.cue_menu_item.set_sensitive(False)
         menu.append(self.cue_menu_item)
         items = [
-            ('Open Focusdesk', self.dashboard),
+            (f'Open Focusdesk  ·  v{version.VERSION}', self.dashboard),
             ('Start focus', self.start),
             ('Start 10 min', lambda: self.start(overrides={'minutes': 10})),
             ('Emergency stop', self.stop),
@@ -302,6 +303,8 @@ class App:
         phase = self.state.get('phase', 'ready')
         end = self.state.get('end', 0)
         status = {
+            'version': version.VERSION,
+            'build': version.BUILD,
             'phase': phase,
             'remaining_seconds': max(0, int(end - now)) if phase in ('focus', 'break') else 0,
             'task': self.state.get('task', self.cfg['task']),
@@ -326,11 +329,28 @@ class App:
                 pass
         return rows
 
+    @property
+    def quiet(self):
+        return self.cfg.get('quiet_popups', True)
+
+    def _viewing_focus(self):
+        return self.window and self.window.is_active() and self.window.notebook.get_current_page() == 0
+
+    def _show_focus(self):
+        self.dashboard()
+        self.window.notebook.set_current_page(0)
+
+    def _confirmation(self, title, message):
+        if self.window and self.window.is_active():
+            self.window.feedback(title, message, duration=4)
+        elif not self.quiet:
+            overlay(title, message, duration=4)
+
     def start(self, slot=None, overrides=None, sync=False):
         if self.starting:
             return
         if self.state.get('phase') == 'focus':
-            overlay('Focus is active', self.cue())
+            self._confirmation('Focus is active', self.cue())
             return
         if self.state.get('phase') == 'break' and self.window:
             self.window.save_pending_break_notes()
@@ -360,12 +380,12 @@ class App:
                 self.refresh_dashboard()
             overlay(
                 'Closed work needs setup',
-                'Connect the browser extension and enable COSMIC window access first (see Setup & Health).',
+                'Connect the browser extension and enable COSMIC window access first (see Settings → Setup & version).',
             )
             return
         self.starting = True
         self._break_ended_at = 0
-        w = None if sync else overlay('Entering focus', 'Applying the ' + profile + ' profile…', duration=4)
+        dismiss_popup()
 
         def apply():
             try:
@@ -404,16 +424,20 @@ class App:
                 self.guard_ok = True
                 self.save()
                 if not sync:
-                    msg = task + ('\n' + self.cue() if self.cue() != task else '')
+                    warnings = []
+                    if not self.clients():
+                        warnings.append('Browser extension offline. Only exact system host rules apply.')
+                    if not self.desktop or not self.desktop.can_minimize:
+                        warnings.append('App minimization unavailable.')
+                    if self.quiet and not warnings and (self._viewing_focus() or not slot.get('appointment')):
+                        return False
+                    msg = ' '.join(warnings) if warnings else self.cue()
                     actions = [('Open work', lambda: self.open_resource(wid))] if worklog.get(self.db, wid)['resource'] else []
                     if not actions:
-                        actions.append(('Show task', self.dashboard))
+                        actions.append(('Show task', self._show_focus))
                     actions.append(('Make it smaller', lambda: self.simplify(wid)))
-                    if not self.clients():
-                        msg += '\nBrowser extension offline. Only exact system host rules apply.'
-                    if not self.desktop or not self.desktop.can_minimize:
-                        msg += '\nApp minimization unavailable.'
-                    overlay('Protection on', msg, actions, 15)
+                    title = 'Partial protection' if warnings else f'Focus started · {minutes} min'
+                    overlay(title, msg, actions, 10)
             except (OSError, ValueError) as e:
                 if slot.get('appointment'):
                     worklog.decide(self.db, slot['appointment'], 'offered')
@@ -424,8 +448,6 @@ class App:
                     raise
             finally:
                 self.starting = False
-                if w:
-                    w.destroy()
             return False
 
         if sync:
@@ -449,7 +471,7 @@ class App:
 
     def simplify(self, work_id):
         if work_id and self.state.get('work_id') == work_id and self.state.get('phase') == 'focus':
-            self.dashboard()
+            self._show_focus()
             self.window.make_smaller()
 
     def extend_focus(self, minutes=5):
@@ -465,7 +487,7 @@ class App:
         self.db.execute('UPDATE sessions SET finish=? WHERE start=?', (reply['end'], self.state['start']))
         self.db.commit()
         self.save()
-        overlay('Focus extended', f'Added {minutes} minutes to your current session.', duration=4)
+        self._confirmation('Focus extended', f'Added {minutes} minutes.')
 
     def finish_early(self):
         if self.state.get('phase') != 'focus':
@@ -499,7 +521,8 @@ class App:
         self.state = {}
         self._break_ended_at = 0
         self.save()
-        overlay('Session ended', 'Your focus rules have been released.')
+        dismiss_popup()
+        self._confirmation('Session ended', 'Focus rules released.')
 
     def rest(self, now):
         if self.state.get('start'):
@@ -518,12 +541,15 @@ class App:
             long_break=long_break,
         )
         self.save()
-        actions = [('Open dashboard', self.dashboard)]
+        dismiss_popup()
+        if self.quiet and self._viewing_focus():
+            return
+        actions = [('Log result', self._show_focus)]
         if not self.state.get('extended'):
             actions.append(('Finish step · 5 min', self.extend))
         overlay(
-            'Time for a break',
-            f'Step away for {minutes} minutes. You can record progress in the dashboard.',
+            f'Break · {minutes} min',
+            self.state.get('task', 'Time to step away.'),
             actions,
             18,
         )
@@ -541,6 +567,7 @@ class App:
             return
         if self.window:
             self.window.save_pending_break_notes()
+        dismiss_popup()
         self.state.update(phase='focus', end=reply['end'], extended=True, domains=reply['domains'])
         self.db.execute(
             "UPDATE sessions SET finish=?, status='active' WHERE start=?",
@@ -723,11 +750,11 @@ class App:
                     self._winddown_sent_for = start
                     overlay(
                         '5 minutes left',
-                        'Start wrapping up cleanly and jot a next-step breadcrumb.',
+                        'Save the next step while it’s fresh.',
                         [('Open Focusdesk', self.dashboard)],
                         7,
                     )
-        elif phase == 'ready' and self._break_ended_at:
+        elif phase == 'ready' and self._break_ended_at and not self.quiet:
             elapsed = now - self._break_ended_at
             if 120 <= elapsed <= 300 and self.desktop and not self.desktop.idle:
                 self._break_ended_at = 0
@@ -735,7 +762,7 @@ class App:
                     'Continue for ten minutes?',
                     (worklog.get(self.db, self.resume_id) or {}).get('action') or 'Pick up where you left off.',
                     [
-                        ('10m Starter', lambda: self.start(overrides={'minutes': 10})),
+                        ('Start 10 min', lambda: self.start(overrides={'minutes': 10})),
                         ('Open dashboard', self.dashboard),
                     ],
                     20,
@@ -758,7 +785,7 @@ class App:
             self._last_drift_toast = now
             self._switch_log.clear()
             overlay(
-                'Rapid context switching noticed',
+                'Back to your next step?',
                 self.cue(),
                 [('Open Focusdesk', self.dashboard)],
                 10,
@@ -790,7 +817,7 @@ class App:
         self.db.execute('INSERT INTO activity VALUES(?,?,?,?)', (int(now) - delta, delta, app, host))
         self.db.commit()
         self._check_drift(now, app, host)
-        if self.unbroken >= 3600 and not self.state.get('phase'):
+        if not self.quiet and self.unbroken >= 3600 and not self.state.get('phase'):
             overlay(
                 'A moment away',
                 'You have been active for about an hour. Stand up or look into the distance.',
@@ -835,11 +862,12 @@ class App:
             if steps:
                 message += '\n' + steps[0]['title']
         mode = 'Automatic protection' if appt['automatic'] else 'Reminder only'
-        overlay(title, f"{message}\n{mode} · {item['profile']}", [
+        profile = 'Closed work' if item['profile'] == 'closed' else 'Research'
+        overlay(title, message, [
             ('Start now', lambda: self.schedule_action(key, 'requested')),
             ('Snooze 10 min', lambda: self.schedule_action(key, 'snoozed')),
             ('Skip', lambda: self.schedule_action(key, 'skipped')),
-        ], duration)
+        ], duration, detail=f'{profile}  ·  {mode}')
 
     def schedule(self, now, gap):
         stamp = int(now.timestamp())
@@ -958,17 +986,17 @@ class App:
                         self.clear()
                         overlay('Focus stopped', 'System rules were released.')
             except (OSError, ValueError):
+                if now >= end:
+                    self.clear()
                 if self.guard_ok:
                     overlay(
                         'Blocking service unavailable',
                         'Check Focusdesk in the panel. System rules may still need recovery.',
                     )
                 self.guard_ok = False
-                if now >= end:
-                    self.clear()
         elif phase == 'break' and now >= end:
             self.clear()
-            if now - end < 120:
+            if now - end < 120 and not (self.quiet and self._viewing_focus()):
                 item = worklog.get(self.db, self.resume_id)
                 if item:
                     self._break_ended_at = now
@@ -996,7 +1024,7 @@ class App:
                 if self.desktop.minimize():
                     record_event(self.db, 'minimize', app, now_ts=now)
                     last_toast = self._last_minimize_toast.get(app, 0)
-                    if now - last_toast >= 20:
+                    if not self.quiet and now - last_toast >= 20:
                         self._last_minimize_toast[app] = now
                         overlay(
                             'Window minimized',
@@ -1020,6 +1048,7 @@ class App:
                 self._write_status()
 
     def clear(self):
+        dismiss_popup()
         self.unbroken = 0
         if self.state.get('phase') == 'break':
             if self.window:
@@ -1079,6 +1108,13 @@ def _print_status():
     if not st:
         print('Focusdesk daemon is not running (no live status found).')
         return 1
+    if 'updated_at' in st and time.time() - st['updated_at'] > 20:
+        print('Focusdesk status is stale. Cannot verify the running build.')
+        print(f'On disk:  {version.LABEL}')
+        return 1
+    print(f"Running:  Focusdesk {st.get('version', 'unversioned')} · {st.get('build', 'unknown build')}")
+    if st.get('build') != version.BUILD:
+        print(f"On disk:  {version.LABEL} (different from running service)")
     rem = st.get('remaining_seconds', 0)
     clock = f'{rem // 60:02d}:{rem % 60:02d}'
     print(f"Phase:    {st.get('phase', 'ready')} ({clock})")
@@ -1144,9 +1180,12 @@ def _park_cli(text):
 def main():
     os.umask(0o077)
     cmd = sys.argv[1] if len(sys.argv) > 1 else 'dashboard'
+    if cmd in ('--version', '-V', 'version'):
+        print(version.LABEL)
+        return
     if cmd in ('-h', '--help', 'help'):
         print(
-            'Usage: focusdesk [dashboard|start|starter|stop|pause|resume|toggle-pause|park <thought>|status|release|daemon]'
+            'Usage: focusdesk [--version|dashboard|start|starter|stop|pause|resume|toggle-pause|park <thought>|status|release|daemon]'
         )
         return
     if cmd == 'release':
