@@ -741,10 +741,11 @@ class DashboardWindow(Gtk.Window):
         self.park_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
 
         self.today_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.next_goal = styled(Gtk.Box(spacing=8), 'fd-note-box')
-        self.today_card.pack_start(self.next_goal, False, False, 0)
         self.class_banner = styled(Gtk.Box(spacing=8), 'fd-note-box')
         self.today_card.pack_start(self.class_banner, False, False, 0)
+        self.next_up_box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 'fd-card')
+        self.next_goal = self.next_up_box
+        self.today_card.pack_start(self.next_up_box, False, False, 0)
         self.today_card.set_margin_top(4)
         today_head = Gtk.Box(spacing=8)
         self.today_summary_label = Gtk.Label(label='Today', xalign=0, wrap=True)
@@ -1406,43 +1407,92 @@ class DashboardWindow(Gtk.Window):
                                   'profile': self.selected_profile, 'action': action,
                                   'work_id': self.selected_work, 'goal_id': gid})
 
-    def start_goal(self, goal):
+    def start_goal(self, goal, minutes=10, profile=None):
         if self.app.state or self.app.starting:
             return
         self.notebook.set_current_page(0)
+        mins = self.selected_minutes if minutes is None else minutes
+        prof = profile or self.selected_profile
         appt = goals.pending_today(self.app.db, goal['id'])
         if appt:
-            self.app.schedule_action(appt['key'], 'requested')
+            if mins == 10 and not profile:
+                self.app.schedule_action(appt['key'], 'requested')
+            else:
+                self.app.start(overrides={'work_id': appt['work_id'], 'minutes': mins, 'profile': prof})
             return
         self.app.start(overrides={'task': goal['name'], 'action': goal['action'],
-                                  'minutes': 10, 'goal_id': goal['id'], 'profile': self.selected_profile})
+                                  'minutes': mins, 'goal_id': goal['id'], 'profile': prof})
 
-    def start_course_work(self, task, course=None, action='', resource='', work_id=None, kind='', due_at=None, minutes=10):
+    def start_course_work(self, task, course=None, action='', resource='', work_id=None, kind='', due_at=None, minutes=None):
         if self.app.state or self.app.starting:
             return
         self.notebook.set_current_page(0)
+        mins = self.selected_minutes if minutes is None else minutes
         if work_id:
             item = worklog.get(self.app.db, work_id)
             if item:
                 self._select_work(item)
-                pending = worklog.pending_for(self.app.db, work_id)
-                if pending and pending['decision'] in ('planned', 'snoozed', 'missed', 'offered'):
-                    self.app.schedule_action(pending['key'], 'requested')
-                    return
-                self.app.start(overrides={'work_id': work_id, 'minutes': minutes or self.selected_minutes,
+                self._set_duration(mins)
+                self.app.start(overrides={'work_id': work_id, 'minutes': mins,
                                           'profile': self.selected_profile})
                 return
         self.app.start(overrides={
             'task': task,
             'action': action,
             'resource': resource or (course['resource'] if course else ''),
-            'minutes': minutes,
+            'minutes': mins,
             'profile': self.selected_profile,
             'goal_id': course['goal_id'] if course else None,
             'course_id': course['id'] if course else None,
             'kind': kind,
             'due_at': due_at,
         })
+
+    def _open_uri(self, raw):
+        try:
+            Gio.AppInfo.launch_default_for_uri(worklog.resource_uri(raw), None)
+        except Exception as exc:
+            self.feedback('Could not open resource', str(exc))
+
+    def _start_next_up(self, item):
+        if self.app.state or self.app.starting:
+            return
+        self.notebook.set_current_page(0)
+        mins = self.selected_minutes
+        profile = item.get('profile') or self.selected_profile
+        action = item.get('action') or ''
+        kind = item.get('kind')
+        if kind == 'work' and item.get('work_id'):
+            work = worklog.get(self.app.db, item['work_id'])
+            if work:
+                if action and not work.get('action'):
+                    worklog.update(self.app.db, work['id'], action=action)
+                    work = worklog.get(self.app.db, work['id'])
+                self._select_work(work)
+                self._set_duration(mins)
+                self._set_profile(profile)
+                self.app.start(overrides={'work_id': work['id'], 'minutes': mins,
+                                          'profile': profile, 'action': action or work['action']})
+                return
+        if kind == 'assessment' and item.get('assessment_id'):
+            wid = academics.create_prep_task(self.app.db, item['assessment_id'], profile=profile)
+            work = worklog.get(self.app.db, wid)
+            if work:
+                if action and not work.get('action'):
+                    worklog.update(self.app.db, wid, action=action)
+                    work = worklog.get(self.app.db, wid)
+                self._select_work(work)
+                self._set_duration(mins)
+                self._set_profile(profile)
+                self.app.start(overrides={'work_id': wid, 'minutes': mins,
+                                          'profile': profile, 'action': action or work['action']})
+                return
+        if kind == 'goal' and item.get('goal_id'):
+            goal = goals.get(self.app.db, item['goal_id'])
+            if goal:
+                if action and not goal.get('action'):
+                    goal = dict(goal, action=action)
+                self.start_goal(goal, minutes=mins, profile=profile)
 
     def _confirm_start(self):
         self.app.update_work(self.app.state['work_id'], first_work=int(time.time()))
@@ -1718,19 +1768,6 @@ class DashboardWindow(Gtk.Window):
             if not selected or not goals.current(selected, dt.date.today()):
                 gid = None
         goal_ui.choices(self.goal_choice, self.app.db, gid)
-        clear_children(self.next_goal)
-        if not self.app.state:
-            reports = goals.reports(self.app.db)
-            suggested = goal_ui.next_goal(reports)
-            if suggested:
-                title = f"{suggested['name']}   ·   {goal_ui.remaining(suggested)}"
-                self.next_goal.pack_start(goal_ui.label(title, 'fd-goal-line'), True, True, 0)
-                self.next_goal.pack_end(make_button('Start 10 min', lambda: self.start_goal(suggested), 'fd-mini'), False, False, 0)
-            elif any(g['due'] for g in reports):
-                self.next_goal.add(goal_ui.label('All of today’s targets met.', 'fd-goal-line'))
-        self.next_goal.set_visible(bool(self.next_goal.get_children()))
-        if self.next_goal.get_visible():
-            self.next_goal.show_all()
         clear_children(self.class_banner)
         if not self.app.state:
             now_dt = dt.datetime.now()
@@ -1751,6 +1788,39 @@ class DashboardWindow(Gtk.Window):
         self.class_banner.set_visible(bool(self.class_banner.get_children()))
         if self.class_banner.get_visible():
             self.class_banner.show_all()
+        clear_children(self.next_up_box)
+        if not self.app.state:
+            candidates = worklog.next_up(self.app.db, limit=5)
+            if candidates:
+                head = Gtk.Box(spacing=8)
+                head.pack_start(styled(Gtk.Label(label='Next Up', xalign=0), 'fd-section'), True, True, 0)
+                self.next_up_box.pack_start(head, False, False, 0)
+                for item in candidates:
+                    row = styled(Gtk.Box(spacing=8), 'fd-row')
+                    text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                    text.pack_start(
+                        styled(Gtk.Label(label=item['title'], xalign=0, wrap=True, max_width_chars=48), 'fd-goal-line'),
+                        False, False, 0,
+                    )
+                    if item.get('subtitle'):
+                        sub_cls = 'fd-badge-focus' if item.get('urgency') == 'high' else 'fd-muted'
+                        text.pack_start(
+                            styled(Gtk.Label(label=item['subtitle'], xalign=0, wrap=True, max_width_chars=48), sub_cls),
+                            False, False, 0,
+                        )
+                    row.pack_start(text, True, True, 0)
+                    start_cls = 'suggested-action' if item.get('urgency') == 'high' else 'fd-pill-active'
+                    row.pack_end(make_button('Start', lambda it=item: self._start_next_up(it), start_cls), False, False, 0)
+                    if item.get('resource'):
+                        row.pack_end(make_button('Open', lambda r=item['resource']: self._open_uri(r), 'fd-mini'), False, False, 0)
+                    self.next_up_box.pack_start(row, False, False, 0)
+            else:
+                reports = goals.reports(self.app.db)
+                if any(g['due'] for g in reports):
+                    self.next_up_box.pack_start(goal_ui.label('All of today’s targets met.', 'fd-goal-line'), False, False, 0)
+        self.next_up_box.set_visible(bool(self.next_up_box.get_children()))
+        if self.next_up_box.get_visible():
+            self.next_up_box.show_all()
         start = int(dt.datetime.combine(dt.date.today(), dt.time.min).timestamp())
         items = worklog.list_work(self.app.db, start, today=dt.date.today().isoformat())
         done = sum(w['outcome'] == 'Done' for w in items)

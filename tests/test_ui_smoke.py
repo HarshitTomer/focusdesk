@@ -462,6 +462,82 @@ class UiSmokeTests(unittest.TestCase):
             app.lock.close()
             app.db.close()
 
+    def test_next_up_start_and_course_work_duration(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = core.setup(root, root, root)
+            self.addCleanup(db.close)
+
+            calls = []
+            sched_calls = []
+            app = SimpleNamespace(
+                db=db,
+                state={},
+                starting=False,
+                cfg={'minutes': 25, 'profile': 'research'},
+                start=lambda overrides=None, **kw: calls.append(overrides),
+                schedule_action=lambda key, action, slot=None: sched_calls.append((key, action)),
+            )
+            win = SimpleNamespace(
+                app=app,
+                notebook=SimpleNamespace(set_current_page=lambda _i: None),
+                selected_minutes=45,
+                selected_profile='research',
+                feedback=lambda *_a: None,
+            )
+            win._select_work = lambda item: setattr(win, 'selected_minutes', app.cfg['minutes']) or setattr(
+                win, 'selected_profile', item['profile'] if item else app.cfg['profile']
+            )
+            win._set_duration = lambda m: setattr(win, 'selected_minutes', m)
+            win._set_profile = lambda p: setattr(win, 'selected_profile', p)
+            win.start_goal = lambda g, minutes=10, profile=None: ui.DashboardWindow.start_goal(
+                win, g, minutes=minutes, profile=profile
+            )
+
+            cid = academics.save_course(db, 'Systems', code='CS 601')
+            wid = worklog.create(db, 'Lab 1', 'closed', source='course', course_id=cid, action='Run tests')
+            aid = academics.save_assessment(
+                db, cid, 'Quiz 1', due_day=dt.date.today().isoformat(), due_time='20:00'
+            )
+            gid = goals.save(db, 'Daily reading', 'daily', 'minutes', 30, action='Read section 1')
+
+            # start_course_work uses selected_minutes by default (not 10)
+            ui.DashboardWindow.start_course_work(win, 'Lab 1', work_id=wid)
+            self.assertEqual(calls[-1]['work_id'], wid)
+            self.assertEqual(calls[-1]['minutes'], 45)
+
+            # start_goal keeps explicit 10 min default when called without minutes
+            goal = goals.get(db, gid)
+            ui.DashboardWindow.start_goal(win, goal)
+            self.assertEqual(calls[-1]['minutes'], 10)
+            self.assertEqual(calls[-1]['goal_id'], gid)
+
+            # _start_next_up handles work, assessment (creating prep task), and goal with selected_minutes
+            win.selected_minutes = 50
+            win.selected_profile = 'research'
+            ui.DashboardWindow._start_next_up(win, {
+                'kind': 'work', 'work_id': wid, 'profile': 'closed', 'action': 'Run tests',
+            })
+            self.assertEqual(calls[-1]['work_id'], wid)
+            self.assertEqual(calls[-1]['minutes'], 50)
+            self.assertEqual(calls[-1]['profile'], 'closed')
+
+            ui.DashboardWindow._start_next_up(win, {
+                'kind': 'assessment', 'assessment_id': aid, 'profile': 'research', 'action': 'Prep quiz',
+            })
+            prep_wid = academics.list_assessments(db, cid)[0]['work_id']
+            self.assertIsNotNone(prep_wid)
+            self.assertEqual(calls[-1]['work_id'], prep_wid)
+            self.assertEqual(calls[-1]['minutes'], 50)
+
+            ui.DashboardWindow._start_next_up(win, {
+                'kind': 'goal', 'goal_id': gid, 'profile': 'research', 'action': 'Read section 1',
+            })
+            self.assertEqual(calls[-1]['goal_id'], gid)
+            self.assertEqual(calls[-1]['minutes'], 50)
+
 
 if __name__ == '__main__':
     unittest.main()

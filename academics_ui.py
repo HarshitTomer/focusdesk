@@ -348,6 +348,7 @@ class TimetablePage(Gtk.ScrolledWindow):
                 f"{occ['label']} · Review {occ['day']}",
                 course=course,
                 action=f"Review notes from {occ['kind']} ({occ['day']})",
+                minutes=10,
             )
             return
         if res == 2 and occ.get('slot_id'):
@@ -692,7 +693,14 @@ class CoursesPage(Gtk.ScrolledWindow):
     def _start_study(self, course, topic=None):
         task = f"{course['short']} · {topic['title']}" if topic else f"{course['short']} · Study"
         action = f"Review {topic['title']}" if topic else f"Open latest lecture notes for {course['short']}"
-        self.win.start_course_work(task, course=course, action=action, resource=(topic['resource'] if topic else '') or course['resource'], kind='study')
+        self.win.start_course_work(
+            task,
+            course=course,
+            action=action,
+            resource=(topic['resource'] if topic else '') or course['resource'],
+            kind='study',
+            minutes=None if topic else 10,
+        )
 
     def _open_uri(self, raw):
         try:
@@ -1087,7 +1095,13 @@ class TasksPage(Gtk.ScrolledWindow):
         if item['outcome'] != 'Done':
             if not self.app.state:
                 row.pack_end(
-                    button('Start', lambda i=item: self.win.start_course_work(i['task'], work_id=i['id']), 'fd-pill-active'),
+                    button(
+                        'Start',
+                        lambda i=item: self.win.start_course_work(
+                            i['task'], work_id=i['id'], minutes=self.win.selected_minutes
+                        ),
+                        'fd-pill-active',
+                    ),
                     False,
                     False,
                     0,

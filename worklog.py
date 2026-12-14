@@ -342,3 +342,289 @@ def resume_candidate(db):
             AND decision IN ('planned', 'snoozed', 'skipped', 'cancelled', 'missed'))
         ORDER BY updated DESC, id DESC LIMIT 1""")
     return found[0]['id'] if found else None
+
+
+def _due_badge(due_at, now_ts, today):
+    due_dt = dt.datetime.fromtimestamp(due_at)
+    diff = due_at - now_ts
+    if diff < 0:
+        late = -diff
+        if late < 3600:
+            return f'Overdue {max(1, late // 60)}m'
+        if late < 86400:
+            return f'Overdue {late // 3600}h'
+        return f'Overdue {late // 86400}d'
+    if due_dt.date() == today:
+        return f"Due today {due_dt.strftime('%H:%M')}"
+    if due_dt.date() == today + dt.timedelta(days=1):
+        clock = due_dt.strftime('%H:%M')
+        return 'Due tomorrow' if clock == '23:59' else f'Due tomorrow {clock}'
+    return f"Due {due_dt.strftime('%a %d %b')}"
+
+
+def _goal_remaining_text(goal):
+    diff = max(0, goal['required'] - goal['progress'])
+    when = 'today' if goal['period'] == 'daily' else 'this week'
+    if goal['unit'] == 'minutes':
+        mins = max(1, (diff + 59) // 60)
+        if mins < 60:
+            amount = f'{mins} min'
+        elif mins % 60 == 0:
+            amount = f'{mins // 60}h'
+        else:
+            amount = f'{mins // 60}h {mins % 60}m'
+    else:
+        amount = f"{diff} result{'s' if diff != 1 else ''}"
+    return f'{amount} left {when}'
+
+
+def next_up(db, now=None, limit=6):
+    """Build a deduplicated, urgency-ranked queue across work items, assessments, and goals."""
+    if limit is not None and limit <= 0:
+        return []
+    if now is None:
+        now_dt = dt.datetime.now()
+        now_ts = int(now_dt.timestamp())
+    elif isinstance(now, dt.datetime):
+        now_dt = now
+        now_ts = int(now.timestamp())
+    else:
+        now_ts = int(now)
+        now_dt = dt.datetime.fromtimestamp(now_ts)
+    today = now_dt.date()
+    today_str = today.isoformat()
+    horizon_48h = now_ts + 48 * 3600
+    horizon_7d = now_ts + 7 * 86400
+    horizon_14d = now_ts + 14 * 86400
+
+    has_courses = _has_table(db, 'courses')
+    has_assessments = _has_table(db, 'assessments')
+    has_goals = _has_table(db, 'goals')
+
+    active_courses = {}
+    course_by_goal = {}
+    if has_courses:
+        import academics
+        for c in academics.all_courses(db, include_archived=False):
+            active_courses[c['id']] = c
+            if c.get('goal_id') and c['goal_id'] not in course_by_goal:
+                course_by_goal[c['goal_id']] = c
+
+    assessments = []
+    assessment_by_work = {}
+    if has_assessments:
+        import academics
+        assessments = academics.list_assessments(db)
+        for a in assessments:
+            if a.get('work_id') and a['work_id'] not in assessment_by_work:
+                assessment_by_work[a['work_id']] = a
+
+    goal_reports = []
+    inactive_goals = set()
+    if has_goals:
+        import goals
+        goal_reports = goals.reports(db, now=now_ts)
+        inactive_goals = {g['id'] for g in goal_reports if not g['current']}
+
+    candidates = []
+    open_work_ids = set()
+    for w in list_work(db):
+        if w['outcome'] == 'Done':
+            continue
+        if w.get('routine') == 'Usual routine':
+            continue
+        if w.get('routine') == 'Focusdesk' and w.get('study_date') and w['study_date'] > today_str:
+            continue
+        if w.get('source') == 'goal reminder':
+            if w.get('decision') in ('skipped', 'cancelled') or w.get('goal_id') in inactive_goals:
+                continue
+        if w.get('source') == 'manual log' and w.get('outcome') == "Didn't start" and not w.get('due_at'):
+            continue
+        if w.get('course_id') and has_courses and w['course_id'] not in active_courses:
+            continue
+
+        open_work_ids.add(w['id'])
+        linked_a = assessment_by_work.get(w['id'])
+        due_at = w.get('due_at')
+        if due_at is None and linked_a and linked_a.get('due_day'):
+            clock = linked_a['due_time'] or '23:59'
+            due_at = int(dt.datetime.combine(
+                dt.date.fromisoformat(linked_a['due_day']),
+                dt.time.fromisoformat(clock),
+            ).timestamp())
+
+        planned = w.get('planned')
+        sched_today = (
+            w.get('decision') in ('planned', 'snoozed', 'missed', 'offered')
+            and planned is not None
+            and dt.date.fromtimestamp(planned) <= today
+        )
+        study_today = (
+            w.get('routine') == 'Focusdesk'
+            and w.get('study_date')
+            and w['study_date'] <= today_str
+        )
+        course = active_courses.get(w.get('course_id')) if w.get('course_id') else None
+        course_tag = w.get('course_code') or w.get('course_name') or (
+            (course.get('code') or course.get('name')) if course else ''
+        )
+        resource = (w.get('resource') or '').strip()
+        if not resource and course:
+            resource = (course.get('resource') or '').strip()
+
+        sub_parts = []
+        if due_at is not None:
+            sub_parts.append(_due_badge(due_at, now_ts, today))
+        elif sched_today:
+            sub_parts.append(f"Scheduled {dt.datetime.fromtimestamp(planned).strftime('%H:%M')}")
+        elif study_today and w.get('study_start'):
+            sub_parts.append(f"Study {dt.datetime.fromtimestamp(w['study_start']).strftime('%H:%M')}")
+        elif w.get('outcome') in ('Progress', 'Blocked'):
+            sub_parts.append(w['outcome'])
+        elif w.get('action'):
+            sub_parts.append(f"Next · {w['action']}")
+        else:
+            sub_parts.append('Open task')
+        if course_tag:
+            sub_parts.append(course_tag)
+
+        if due_at is not None and due_at <= horizon_48h:
+            urgency = 'high'
+            skey = (0, 0 if due_at < now_ts else 1, due_at, 1, w['task'].casefold(), w['id'])
+        elif sched_today or study_today or (due_at is not None and due_at <= horizon_7d):
+            urgency = 'medium'
+            eff = planned if sched_today else (w.get('study_start') if study_today else due_at)
+            if due_at is not None and (eff is None or due_at < eff):
+                eff = due_at
+            skey = (1, 0, eff or now_ts, 1, w['task'].casefold(), w['id'])
+        else:
+            urgency = 'normal'
+            if due_at is not None:
+                skey = (3, 0, due_at, 1, w['task'].casefold(), w['id'])
+            elif w['outcome'] in ('Progress', 'Blocked') or w.get('action'):
+                skey = (3, 1, -w['updated'], 1, w['task'].casefold(), w['id'])
+            else:
+                skey = (3, 2, -w['updated'], 1, w['task'].casefold(), w['id'])
+
+        candidates.append((skey, w.get('source', ''), {
+            'title': w['task'],
+            'subtitle': ' · '.join(sub_parts),
+            'kind': 'work',
+            'work_id': w['id'],
+            'goal_id': w.get('goal_id'),
+            'assessment_id': linked_a['id'] if linked_a else None,
+            'course_id': w.get('course_id'),
+            'profile': w.get('profile') or 'research',
+            'action': w.get('action') or '',
+            'resource': resource,
+            'urgency': urgency,
+        }))
+
+    for a in assessments:
+        if a.get('score') is not None or a.get('work_outcome') == 'Done':
+            continue
+        if a.get('work_id') and a['work_id'] in open_work_ids:
+            continue
+        if not a.get('due_day'):
+            continue
+        course = active_courses.get(a['course_id'])
+        if has_courses and not course:
+            continue
+        clock = a.get('due_time') or '23:59'
+        due_at = int(dt.datetime.combine(
+            dt.date.fromisoformat(a['due_day']),
+            dt.time.fromisoformat(clock),
+        ).timestamp())
+        if due_at > horizon_14d:
+            continue
+        course_tag = (course.get('code') or course.get('name')) if course else (
+            a.get('course_code') or a.get('course_name') or ''
+        )
+        title = f"{course_tag} · {a['title']}" if course_tag else a['title']
+        sub_parts = [_due_badge(due_at, now_ts, today)]
+        if course_tag:
+            sub_parts.append(course_tag)
+        elif a.get('kind'):
+            sub_parts.append(a['kind'])
+
+        if due_at <= horizon_48h:
+            urgency = 'high'
+            skey = (0, 0 if due_at < now_ts else 1, due_at, 0, title.casefold(), a['id'])
+        elif due_at <= horizon_7d:
+            urgency = 'medium'
+            skey = (1, 0, due_at, 0, title.casefold(), a['id'])
+        else:
+            urgency = 'normal'
+            skey = (3, 0, due_at, 0, title.casefold(), a['id'])
+
+        candidates.append((skey, 'assessment', {
+            'title': title,
+            'subtitle': ' · '.join(sub_parts),
+            'kind': 'assessment',
+            'work_id': None,
+            'goal_id': course.get('goal_id') if course else None,
+            'assessment_id': a['id'],
+            'course_id': a['course_id'],
+            'profile': 'research',
+            'action': f"Review syllabus and solve one past problem for {a['title']}",
+            'resource': (course.get('resource') or '').strip() if course else '',
+            'urgency': urgency,
+        }))
+
+    for g in goal_reports:
+        if not g['current'] or g['met']:
+            continue
+        if g['period'] == 'daily' and not g['due']:
+            continue
+        course = course_by_goal.get(g['id'])
+        ratio = g['progress'] / g['required'] if g['required'] else 1.0
+        skey = (2, 0 if g['due'] else 1, 0 if g['period'] == 'daily' else 1, ratio,
+                g['reminder'] or '24:00', g['name'].casefold(), g['id'])
+        candidates.append((skey, 'goal', {
+            'title': g['name'],
+            'subtitle': _goal_remaining_text(g),
+            'kind': 'goal',
+            'work_id': None,
+            'goal_id': g['id'],
+            'assessment_id': None,
+            'course_id': course['id'] if course else None,
+            'profile': 'research',
+            'action': g.get('action') or '',
+            'resource': (course.get('resource') or '').strip() if course else '',
+            'urgency': 'medium' if g['due'] else 'normal',
+        }))
+
+    candidates.sort(key=lambda entry: entry[0])
+    result = []
+    seen_work = set()
+    seen_assessments = set()
+    covered_goals = set()
+    goal_kind_seen = set()
+
+    for _skey, src, entry in candidates:
+        wid = entry['work_id']
+        aid = entry['assessment_id']
+        gid = entry['goal_id']
+        if wid is not None and wid in seen_work:
+            continue
+        if aid is not None and aid in seen_assessments:
+            continue
+        if gid is not None:
+            if entry['kind'] == 'goal' and gid in covered_goals:
+                continue
+            if gid in goal_kind_seen:
+                continue
+            if src == 'goal reminder' and gid in covered_goals:
+                continue
+        if wid is not None:
+            seen_work.add(wid)
+        if aid is not None:
+            seen_assessments.add(aid)
+        if gid is not None:
+            covered_goals.add(gid)
+            if entry['kind'] == 'goal' or src == 'goal reminder':
+                goal_kind_seen.add(gid)
+        result.append(entry)
+        if limit is not None and len(result) >= limit:
+            break
+    return result

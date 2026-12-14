@@ -4,7 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import academics
 import core
+import goals
 import worklog
 
 
@@ -85,3 +87,131 @@ class WorkLogTests(unittest.TestCase):
         self.assertEqual(steps[0]['task'], 'New title')
         # Calling with work_id still finds subtasks even if caller passes a different task label.
         self.assertEqual(len(core.list_subtasks(self.db, task='Stale title', work_id=wid)), 1)
+
+    def test_next_up_ranking_deduplication_and_limit(self):
+        now = dt.datetime(2026, 12, 14, 10, 0)
+        today = now.date()
+        cid = academics.save_course(
+            self.db,
+            'Distributed Systems',
+            code='CS 601',
+            resource='https://example.com/cs601',
+            today=today,
+        )
+
+        # Tier 1: Overdue assessment (no prep task yet) & due-tomorrow assessment (with prep task)
+        aid_overdue = academics.save_assessment(
+            self.db,
+            cid,
+            'Quiz 1',
+            kind='Quiz',
+            due_day=(today - dt.timedelta(days=1)).isoformat(),
+            due_time='18:00',
+        )
+        aid_soon = academics.save_assessment(
+            self.db,
+            cid,
+            'Midsem',
+            kind='Midsem',
+            due_day=(today + dt.timedelta(days=1)).isoformat(),
+            due_time='09:00',
+        )
+        prep_wid = academics.create_prep_task(self.db, aid_soon, profile='closed')
+
+        # Completed / out-of-window assessments should be excluded
+        academics.save_assessment(
+            self.db,
+            cid,
+            'Old Graded',
+            due_day=(today - dt.timedelta(days=2)).isoformat(),
+            score=90.0,
+        )
+        academics.save_assessment(
+            self.db,
+            cid,
+            'Far Future',
+            due_day=(today + dt.timedelta(days=20)).isoformat(),
+        )
+
+        # Tier 2: Scheduled today work item + task due in 5 days
+        sched_wid = worklog.create(
+            self.db, 'Scheduled sprint', 'research', source='plan', action='Open slides', now=int(now.timestamp())
+        )
+        worklog.book(self.db, sched_wid, int(dt.datetime.combine(today, dt.time(15, 0)).timestamp()), False)
+        due_5d = int(dt.datetime.combine(today + dt.timedelta(days=5), dt.time(23, 59)).timestamp())
+        due_5d_wid = worklog.create(
+            self.db, 'Lab 3', 'research', source='course', course_id=cid, kind='lab', due_at=due_5d,
+            now=int(now.timestamp()),
+        )
+
+        # Tier 3: Behind-pace goal + duplicate work item sharing goal_id
+        gid = goals.save(self.db, 'CP practice', 'weekly', 'minutes', 45, action='Solve 1 problem', today=today)
+        worklog.create(self.db, 'CP practice', 'research', source='goal reminder', goal_id=gid, now=int(now.timestamp()))
+        # Archived and already-met goals should be skipped
+        arch_gid = goals.save(self.db, 'Archived goal', 'daily', 'minutes', 20, today=today)
+        goals.archive(self.db, arch_gid, True)
+        met_gid = goals.save(self.db, 'Met goal', 'daily', 'results', 1, today=today)
+        met_wid = worklog.create(self.db, 'Met goal', 'research', goal_id=met_gid, now=int(now.timestamp()))
+        worklog.update(self.db, met_wid, outcome='Done')
+
+        # Tier 4: Normal open work item & completed work item (excluded)
+        normal_wid = worklog.create(self.db, 'Read paper', 'research', now=int(now.timestamp()))
+        done_wid = worklog.create(self.db, 'Finished task', 'research', now=int(now.timestamp()))
+        worklog.update(self.db, done_wid, outcome='Done')
+
+        items = worklog.next_up(self.db, now=now, limit=10)
+        expected_keys = {
+            'title', 'subtitle', 'kind', 'work_id', 'goal_id',
+            'assessment_id', 'course_id', 'profile', 'action', 'resource', 'urgency',
+        }
+        for item in items:
+            self.assertEqual(set(item.keys()), expected_keys)
+
+        # Check deduplication:
+        # - aid_soon has prep_wid, so only prep_wid appears (not a separate assessment candidate)
+        self.assertEqual(sum(1 for i in items if i['assessment_id'] == aid_soon), 1)
+        prep_item = next(i for i in items if i['assessment_id'] == aid_soon)
+        self.assertEqual(prep_item['kind'], 'work')
+        self.assertEqual(prep_item['work_id'], prep_wid)
+        self.assertEqual(prep_item['profile'], 'closed')
+
+        # - aid_overdue has no prep task, so appears as kind='assessment' with course resource
+        overdue_item = next(i for i in items if i['assessment_id'] == aid_overdue)
+        self.assertEqual(overdue_item['kind'], 'assessment')
+        self.assertIsNone(overdue_item['work_id'])
+        self.assertEqual(overdue_item['resource'], 'https://example.com/cs601')
+        self.assertEqual(overdue_item['urgency'], 'high')
+
+        # - gid appears once (not duplicated by its goal reminder work item)
+        self.assertEqual(sum(1 for i in items if i['goal_id'] == gid), 1)
+        goal_item = next(i for i in items if i['goal_id'] == gid)
+        self.assertEqual(goal_item['kind'], 'goal')
+        self.assertEqual(goal_item['subtitle'], '45 min left this week')
+
+        # Excluded items are absent
+        titles = [i['title'] for i in items]
+        self.assertNotIn('Archived goal', titles)
+        self.assertNotIn('Met goal', titles)
+        self.assertNotIn('Finished task', titles)
+        self.assertFalse(any('Old Graded' in t or 'Far Future' in t for t in titles))
+
+        # Check strict priority ordering:
+        # overdue assessment > due-soon prep work > scheduled today > 5d course work > behind-pace goal > normal work
+        idx_overdue = items.index(overdue_item)
+        idx_prep = items.index(prep_item)
+        idx_sched = next(idx for idx, i in enumerate(items) if i['work_id'] == sched_wid)
+        idx_5d = next(idx for idx, i in enumerate(items) if i['work_id'] == due_5d_wid)
+        idx_goal = items.index(goal_item)
+        idx_normal = next(idx for idx, i in enumerate(items) if i['work_id'] == normal_wid)
+        self.assertLess(idx_overdue, idx_prep)
+        self.assertLess(idx_prep, idx_sched)
+        self.assertLess(idx_sched, idx_5d)
+        self.assertLess(idx_5d, idx_goal)
+        self.assertLess(idx_goal, idx_normal)
+        self.assertEqual(items[idx_sched]['subtitle'], 'Scheduled 15:00')
+        self.assertEqual(items[idx_sched]['urgency'], 'medium')
+        self.assertEqual(items[idx_normal]['urgency'], 'normal')
+
+        # Check limit enforcement
+        self.assertEqual(len(worklog.next_up(self.db, now=now, limit=2)), 2)
+        self.assertEqual(worklog.next_up(self.db, now=now, limit=0), [])
