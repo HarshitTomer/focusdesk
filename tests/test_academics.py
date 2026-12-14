@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -377,6 +378,195 @@ class AcademicsTests(unittest.TestCase):
         self.assertEqual((watch[0]['attended'], watch[0]['held'], watch[0]['min_attendance']), (1, 2, 75))
         self.assertAlmostEqual(watch[1]['percentage'], 80.0)
         self.assertEqual((watch[1]['attended'], watch[1]['held'], watch[1]['min_attendance']), (4, 5, 75))
+
+    def test_iitb_slot_migration_idempotent(self):
+        legacy = sqlite3.connect(':memory:')
+        self.addCleanup(legacy.close)
+        legacy.executescript("""
+            CREATE TABLE courses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+                name TEXT NOT NULL COLLATE NOCASE,
+                term TEXT NOT NULL DEFAULT '',
+                instructor TEXT NOT NULL DEFAULT '',
+                room TEXT NOT NULL DEFAULT '',
+                target_attendance INTEGER NOT NULL DEFAULT 75,
+                start_day TEXT NOT NULL DEFAULT '',
+                end_day TEXT NOT NULL DEFAULT '',
+                goal_id INTEGER,
+                resource TEXT NOT NULL DEFAULT '',
+                created TEXT NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE class_slots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                course_id INTEGER NOT NULL REFERENCES courses(id),
+                kind TEXT NOT NULL DEFAULT 'Lecture',
+                weekday INTEGER NOT NULL,
+                start_time TEXT NOT NULL,
+                end_time TEXT NOT NULL,
+                room TEXT NOT NULL DEFAULT '',
+                effective_from TEXT NOT NULL DEFAULT '',
+                effective_until TEXT NOT NULL DEFAULT '',
+                active INTEGER NOT NULL DEFAULT 1
+            );
+            INSERT INTO courses(code, name, created) VALUES ('CS 101', 'Intro', '2026-12-01');
+            INSERT INTO class_slots(course_id, weekday, start_time, end_time) VALUES (1, 0, '09:30', '10:30');
+        """)
+        academics.migrate(legacy)
+        academics.migrate(legacy)
+
+        course_cols = {r[1] for r in legacy.execute('PRAGMA table_info(courses)')}
+        slot_cols = {r[1] for r in legacy.execute('PRAGMA table_info(class_slots)')}
+        self.assertIn('slot_code', course_cols)
+        self.assertIn('slot_code', slot_cols)
+        self.assertEqual(legacy.execute('SELECT slot_code FROM courses WHERE id=1').fetchone()[0], '')
+        self.assertEqual(legacy.execute('SELECT slot_code FROM class_slots WHERE id=1').fetchone()[0], '')
+
+    def test_iitb_slot_registry_and_summary(self):
+        expected_codes = [
+            '1', '2', '3', '4', '5', '6', '7', '8', '9', '10',
+            '11', '12', '13', '14', '15', 'X', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6',
+        ]
+        self.assertEqual(list(academics.IITB_SLOTS.keys()), expected_codes)
+        for code, info in academics.IITB_SLOTS.items():
+            self.assertIn(info['kind'], ('Lecture', 'Lab'))
+            self.assertTrue(info['label'])
+            self.assertTrue(info['meetings'])
+            for weekday, start, end in info['meetings']:
+                self.assertIn(weekday, range(5))
+                self.assertLess(start, end)
+
+        self.assertEqual(academics.slot_summary('8'), 'Mon & Thu · 14:00–15:25')
+        self.assertEqual(academics.slot_summary('5'), 'Wed & Fri · 09:30–10:55')
+        self.assertEqual(academics.slot_summary('1'), 'Mon 08:30–09:25, Tue 09:30–10:25, Thu 10:35–11:30')
+        self.assertEqual(academics.slot_summary('L1'), 'Mon · 14:00–16:55')
+        self.assertEqual(academics.slot_summary(''), '')
+        self.assertEqual(academics.slot_summary(None), '')
+        self.assertEqual(academics.slot_summary('99'), '')
+
+    def test_apply_iitb_slot_creates_exact_meetings_and_validates(self):
+        cases = [
+            ('5', 'Lecture', [(2, '09:30', '10:55'), (4, '09:30', '10:55')]),
+            ('8', 'Lecture', [(0, '14:00', '15:25'), (3, '14:00', '15:25')]),
+            ('14', 'Lecture', [(1, '17:30', '18:55'), (4, '17:30', '18:55')]),
+            ('1', 'Lecture', [(0, '08:30', '09:25'), (1, '09:30', '10:25'), (3, '10:35', '11:30')]),
+            ('L1', 'Lab', [(0, '14:00', '16:55')]),
+        ]
+        for idx, (slot_code, expected_kind, expected_meetings) in enumerate(cases):
+            cid = academics.save_course(
+                self.db,
+                f'Course {slot_code}',
+                code=f'CS {700 + idx}',
+                room=f'LH {100 + idx}',
+                today=self.monday,
+            )
+            created_ids = academics.apply_iitb_slot(self.db, cid, slot_code)
+            self.assertEqual(len(created_ids), len(expected_meetings))
+            self.assertEqual(academics.get_course(self.db, cid)['slot_code'], slot_code)
+            slots = academics.list_slots(self.db, cid)
+            self.assertEqual(
+                [(s['weekday'], s['start_time'], s['end_time'], s['kind'], s['room'], s['slot_code']) for s in slots],
+                [(w, st, en, expected_kind, f'LH {100 + idx}', slot_code) for w, st, en in expected_meetings],
+            )
+
+        # Room override in apply_iitb_slot and save_course slot_code preservation
+        cid = academics.save_course(self.db, 'Networks', code='CS 224', room='CC 101', slot_code='6', today=self.monday)
+        self.assertEqual(academics.get_course(self.db, cid)['slot_code'], '6')
+        academics.save_course(self.db, 'Computer Networks', code='CS 224', room='CC 101', cid=cid, today=self.monday)
+        self.assertEqual(academics.get_course(self.db, cid)['slot_code'], '6')
+        academics.apply_iitb_slot(self.db, cid, '6', room='LH 301')
+        self.assertTrue(all(s['room'] == 'LH 301' for s in academics.list_slots(self.db, cid)))
+
+        with self.assertRaises(ValueError):
+            academics.apply_iitb_slot(self.db, cid, 'BAD')
+        with self.assertRaises(ValueError):
+            academics.apply_iitb_slot(self.db, 99999, '8')
+        with self.assertRaises(ValueError):
+            academics.save_course(self.db, 'Invalid Slot Course', slot_code='BAD')
+
+    def test_apply_iitb_slot_replaces_auto_slots_and_preserves_manual_slots(self):
+        cid = academics.save_course(self.db, 'Algorithms', code='CS 218', room='LH 101', today=self.monday)
+        tut_id = academics.save_slot(self.db, cid, 2, '16:00', '17:00', kind='Tutorial', room='Tut 2')
+
+        slot5_ids = academics.apply_iitb_slot(self.db, cid, '5')
+        self.assertEqual(len(academics.list_slots(self.db, cid)), 3)
+
+        # Attendance and cancellation on an old auto slot should not fail or lose attendance history
+        wed_str = (self.monday + dt.timedelta(days=2)).isoformat()
+        fri_str = (self.monday + dt.timedelta(days=4)).isoformat()
+        academics.mark_attendance(self.db, cid, wed_str, '09:30', '10:55', status='Present', slot_id=slot5_ids[0])
+        academics.cancel_occurrence(self.db, cid, fri_str, '09:30', '10:55', slot_id=slot5_ids[1], note='No class')
+
+        academics.apply_iitb_slot(self.db, cid, '8')
+        all_rows = academics.list_slots(self.db, cid, include_inactive=True)
+        auto_rows = [s for s in all_rows if s['slot_code'] != '']
+        manual_rows = [s for s in all_rows if s['slot_code'] == '']
+        self.assertEqual(len(auto_rows), 2)
+        self.assertTrue(all(s['slot_code'] == '8' for s in auto_rows))
+        self.assertEqual([(s['weekday'], s['start_time'], s['end_time']) for s in auto_rows], [(0, '14:00', '15:25'), (3, '14:00', '15:25')])
+        self.assertEqual([s['id'] for s in manual_rows], [tut_id])
+        self.assertEqual(manual_rows[0]['kind'], 'Tutorial')
+        self.assertEqual(academics.attendance_stats(self.db, cid)['attended'], 1)
+
+        # Clearing IITB slot removes auto-generated slots while keeping manual tutorial slot
+        academics.apply_iitb_slot(self.db, cid, '')
+        self.assertEqual(academics.get_course(self.db, cid)['slot_code'], '')
+        remaining = academics.list_slots(self.db, cid, include_inactive=True)
+        self.assertEqual([s['id'] for s in remaining], [tut_id])
+
+    def test_slot_clashes_direct_cross_slot_archived_and_excluded(self):
+        c1 = academics.save_course(self.db, 'Reinforcement Learning', code='CS 747', today=self.monday)
+        academics.apply_iitb_slot(self.db, c1, '8')  # Mon & Thu 14:00-15:25
+
+        c2 = academics.save_course(self.db, 'Systems Lab', code='CS 699', today=self.monday)
+        academics.apply_iitb_slot(self.db, c2, 'L1')  # Mon 14:00-16:55
+
+        c3 = academics.save_course(self.db, 'Compilers', code='CS 302', today=self.monday)
+        academics.save_slot(self.db, c3, 1, '14:30', '15:30', kind='Tutorial')  # Tue manual clash with Slot 10 / L2
+
+        c_arch = academics.save_course(self.db, 'Archived Slot 8', code='CS 001', today=self.monday)
+        academics.apply_iitb_slot(self.db, c_arch, '8')
+        academics.archive_course(self.db, c_arch, True)
+
+        # Direct clash on Slot 8 plus cross-slot overlap with Lab L1, deduplicated per course, ignoring archived
+        self.assertEqual(academics.slot_clashes(self.db, '8'), ['CS 699 (Lab L1)', 'CS 747 (Slot 8)'])
+        # Excluding CS 747 leaves only CS 699 (Lab L1); excluding CS 699 leaves only CS 747 (Slot 8)
+        self.assertEqual(academics.slot_clashes(self.db, '8', exclude_course_id=c1), ['CS 699 (Lab L1)'])
+        self.assertEqual(academics.slot_clashes(self.db, 'L1', exclude_course_id=c2), ['CS 747 (Slot 8)'])
+
+        # Slot 9 (Mon & Thu 15:30-16:55) does not overlap Slot 8, but overlaps Lab L1
+        self.assertEqual(academics.slot_clashes(self.db, '9'), ['CS 699 (Lab L1)'])
+        # Manual slot clash without slot_code
+        self.assertEqual(academics.slot_clashes(self.db, '10'), ['CS 302'])
+        # Non-overlapping slot
+        self.assertEqual(academics.slot_clashes(self.db, '5'), [])
+        self.assertEqual(academics.slot_clashes(self.db, ''), [])
+        self.assertEqual(academics.slot_clashes(self.db, 'NOPE'), [])
+
+    def test_day_classes_and_week_schedule_include_slot_code(self):
+        c1 = academics.save_course(self.db, 'Reinforcement Learning', code='CS 747', start_day='2026-12-01', today=self.monday)
+        academics.apply_iitb_slot(self.db, c1, '8')
+
+        # Course with slot_code saved on course and a manually added slot falls back to courses.slot_code
+        c2 = academics.save_course(self.db, 'Optics', code='PH 201', start_day='2026-12-01', slot_code='5', today=self.monday)
+        academics.save_slot(self.db, c2, 0, '10:00', '11:00')
+
+        # Manual course with no slot_code + extra class
+        c3 = academics.save_course(self.db, 'Seminar', code='CS 799', start_day='2026-12-01', today=self.monday)
+        academics.save_slot(self.db, c3, 0, '11:30', '12:30')
+        academics.add_extra_class(self.db, c1, self.monday.isoformat(), '18:00', '19:00', note='Make-up')
+
+        mon_classes = academics.day_classes(self.db, self.monday)
+        by_key = {(o['course_id'], o['extra']): o for o in mon_classes}
+        self.assertEqual(by_key[(c1, False)]['slot_code'], '8')
+        self.assertEqual(by_key[(c2, False)]['slot_code'], '5')
+        self.assertEqual(by_key[(c3, False)]['slot_code'], '')
+        self.assertEqual(by_key[(c1, True)]['slot_code'], '8')
+
+        week = dict(academics.week_schedule(self.db, ref_day=self.monday))
+        thursday = self.monday + dt.timedelta(days=3)
+        self.assertEqual([o['slot_code'] for o in week[thursday]], ['8'])
 
 
 if __name__ == '__main__':

@@ -624,7 +624,13 @@ class CoursesPage(Gtk.ScrolledWindow):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card.get_style_context().add_class('fd-card')
         top = Gtk.Box(spacing=6)
-        top.pack_start(label(c['label'], 'fd-section'), True, True, 0)
+        title_box = Gtk.Box(spacing=8)
+        title_box.pack_start(label(c['label'], 'fd-section'), False, False, 0)
+        if c.get('slot_code'):
+            badge = Gtk.Label(label=f"Slot {c['slot_code']}", valign=Gtk.Align.CENTER)
+            badge.get_style_context().add_class('fd-palette-kind')
+            title_box.pack_start(badge, False, False, 0)
+        top.pack_start(title_box, True, True, 0)
         top.pack_end(button('Edit', lambda x=c: self.edit_course(x)), False, False, 0)
         if not c['archived']:
             top.pack_end(button('+ Add class', lambda x=c: self._add_slot_for(x), 'fd-plain'), False, False, 0)
@@ -935,29 +941,64 @@ class CoursesPage(Gtk.ScrolledWindow):
             meta_row.pack_start(w, True, True, 0)
         field(2, 'Details (opt.)', meta_row)
 
+        slot_combo = Gtk.ComboBoxText()
+        slot_combo.append('', 'Custom / None')
+        for code, info in academics.IITB_SLOTS.items():
+            summary = academics.slot_summary(code).replace(' · ', ' ')
+            slot_combo.append(code, f"{info['label']} · {summary}")
+        prev_slot = item.get('slot_code', '') or ''
+        if not slot_combo.set_active_id(prev_slot):
+            slot_combo.set_active_id('')
+        field(3, 'IITB Slot', slot_combo)
+
+        slot_preview = label('')
+        slot_preview.set_no_show_all(True)
+        grid.attach(slot_preview, 1, 4, 1, 1)
+
+        def update_slot_preview(*_args):
+            code = slot_combo.get_active_id() or ''
+            summary = academics.slot_summary(code)
+            if not summary:
+                slot_preview.set_text('')
+                slot_preview.set_visible(False)
+                return
+            clashes = academics.slot_clashes(self.db, code, exclude_course_id=cid)
+            if clashes:
+                warn = f"Clashes with: {', '.join(clashes)}"
+                slot_preview.set_markup(
+                    f"{GLib.markup_escape_text(summary)}\n"
+                    f"<span foreground=\"#904809\" weight=\"600\">{GLib.markup_escape_text(warn)}</span>"
+                )
+            else:
+                slot_preview.set_text(summary)
+            slot_preview.set_visible(True)
+
+        slot_combo.connect('changed', update_slot_preview)
+        update_slot_preview()
+
         target_spin = Gtk.SpinButton.new_with_range(1, 100, 1)
         target_spin.set_value(item.get('target_attendance', 75))
-        field(3, 'Attendance goal %', target_spin)
+        field(5, 'Attendance goal %', target_spin)
 
         dates_row = Gtk.Box(spacing=6)
         start_e = Gtk.Entry(text=item.get('start_day', ''), placeholder_text='Start YYYY-MM-DD')
         end_e = Gtk.Entry(text=item.get('end_day', ''), placeholder_text='End YYYY-MM-DD')
         dates_row.pack_start(start_e, True, True, 0)
         dates_row.pack_start(end_e, True, True, 0)
-        field(4, 'Term dates (opt.)', dates_row)
+        field(6, 'Term dates (opt.)', dates_row)
 
         goal_combo = Gtk.ComboBoxText()
         goal_ui.choices(goal_combo, self.db, item.get('goal_id'))
         goal_combo.set_visible(True)
-        field(5, 'Study goal', goal_combo)
+        field(7, 'Study goal', goal_combo)
 
-        res_e = field(6, 'Folder or link', Gtk.Entry(text=item.get('resource', ''), placeholder_text='Absolute path or https://…'))
+        res_e = field(8, 'Folder or link', Gtk.Entry(text=item.get('resource', ''), placeholder_text='Absolute path or https://…'))
         create_goal_chk = None
         if not cid:
             create_goal_chk = Gtk.CheckButton(label='Also create a 3h/week self-study goal if none selected')
-            grid.attach(create_goal_chk, 1, 7, 1, 1)
+            grid.attach(create_goal_chk, 1, 9, 1, 1)
         error = label('')
-        grid.attach(error, 0, 8, 2, 1)
+        grid.attach(error, 0, 10, 2, 1)
         dlg.show_all()
 
         while True:
@@ -987,6 +1028,14 @@ class CoursesPage(Gtk.ScrolledWindow):
                     resource=res_e.get_text(),
                     cid=cid,
                 )
+                selected_slot = slot_combo.get_active_id() or ''
+                if selected_slot != prev_slot or (not cid and selected_slot):
+                    academics.apply_iitb_slot(
+                        self.db,
+                        saved_id,
+                        selected_slot,
+                        room=room_e.get_text().strip(),
+                    )
                 if create_goal_chk and create_goal_chk.get_active() and not goal_ui.goal_id(goal_combo):
                     academics.ensure_course_goal(self.db, saved_id)
                 if not cid:

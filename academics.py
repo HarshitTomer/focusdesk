@@ -1,5 +1,5 @@
 """Academic courses, weekly class timetable, attendance, syllabus progress, and tasks."""
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 import datetime as dt
 import time
 
@@ -24,6 +24,30 @@ TOPIC_ICONS = {
 }
 ASSESSMENT_KINDS = ('Quiz', 'Assignment', 'Midsem', 'Endsem', 'Project', 'Exam', 'Other')
 DAY_NAMES = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
+IITB_SLOTS = OrderedDict([
+    ('1', {'label': 'Slot 1', 'kind': 'Lecture', 'meetings': [(0, '08:30', '09:25'), (1, '09:30', '10:25'), (3, '10:35', '11:30')]}),
+    ('2', {'label': 'Slot 2', 'kind': 'Lecture', 'meetings': [(0, '09:30', '10:25'), (1, '10:35', '11:30'), (3, '11:35', '12:30')]}),
+    ('3', {'label': 'Slot 3', 'kind': 'Lecture', 'meetings': [(0, '10:35', '11:30'), (1, '11:35', '12:30'), (3, '08:30', '09:25')]}),
+    ('4', {'label': 'Slot 4', 'kind': 'Lecture', 'meetings': [(0, '11:35', '12:30'), (1, '08:30', '09:25'), (3, '09:30', '10:25')]}),
+    ('5', {'label': 'Slot 5', 'kind': 'Lecture', 'meetings': [(2, '09:30', '10:55'), (4, '09:30', '10:55')]}),
+    ('6', {'label': 'Slot 6', 'kind': 'Lecture', 'meetings': [(2, '11:05', '12:30'), (4, '11:05', '12:30')]}),
+    ('7', {'label': 'Slot 7', 'kind': 'Lecture', 'meetings': [(2, '08:30', '09:25'), (4, '08:30', '09:25')]}),
+    ('8', {'label': 'Slot 8', 'kind': 'Lecture', 'meetings': [(0, '14:00', '15:25'), (3, '14:00', '15:25')]}),
+    ('9', {'label': 'Slot 9', 'kind': 'Lecture', 'meetings': [(0, '15:30', '16:55'), (3, '15:30', '16:55')]}),
+    ('10', {'label': 'Slot 10', 'kind': 'Lecture', 'meetings': [(1, '14:00', '15:25'), (4, '14:00', '15:25')]}),
+    ('11', {'label': 'Slot 11', 'kind': 'Lecture', 'meetings': [(1, '15:30', '16:55'), (4, '15:30', '16:55')]}),
+    ('12', {'label': 'Slot 12', 'kind': 'Lecture', 'meetings': [(0, '17:30', '18:55'), (3, '17:30', '18:55')]}),
+    ('13', {'label': 'Slot 13', 'kind': 'Lecture', 'meetings': [(0, '19:00', '20:25'), (3, '19:00', '20:25')]}),
+    ('14', {'label': 'Slot 14', 'kind': 'Lecture', 'meetings': [(1, '17:30', '18:55'), (4, '17:30', '18:55')]}),
+    ('15', {'label': 'Slot 15', 'kind': 'Lecture', 'meetings': [(1, '19:00', '20:25'), (4, '19:00', '20:25')]}),
+    ('X', {'label': 'Slot X', 'kind': 'Lecture', 'meetings': [(2, '14:00', '16:55')]}),
+    ('L1', {'label': 'Lab L1', 'kind': 'Lab', 'meetings': [(0, '14:00', '16:55')]}),
+    ('L2', {'label': 'Lab L2', 'kind': 'Lab', 'meetings': [(1, '14:00', '16:55')]}),
+    ('L3', {'label': 'Lab L3', 'kind': 'Lab', 'meetings': [(3, '14:00', '16:55')]}),
+    ('L4', {'label': 'Lab L4', 'kind': 'Lab', 'meetings': [(4, '14:00', '16:55')]}),
+    ('L5', {'label': 'Lab L5', 'kind': 'Lab', 'meetings': [(2, '09:30', '12:30')]}),
+    ('L6', {'label': 'Lab L6', 'kind': 'Lab', 'meetings': [(4, '09:30', '12:30')]}),
+])
 
 
 def migrate(db):
@@ -40,6 +64,7 @@ def migrate(db):
             end_day TEXT NOT NULL DEFAULT '',
             goal_id INTEGER,
             resource TEXT NOT NULL DEFAULT '',
+            slot_code TEXT NOT NULL DEFAULT '',
             created TEXT NOT NULL,
             archived INTEGER NOT NULL DEFAULT 0
         );
@@ -53,7 +78,8 @@ def migrate(db):
             room TEXT NOT NULL DEFAULT '',
             effective_from TEXT NOT NULL DEFAULT '',
             effective_until TEXT NOT NULL DEFAULT '',
-            active INTEGER NOT NULL DEFAULT 1
+            active INTEGER NOT NULL DEFAULT 1,
+            slot_code TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS class_slots_day ON class_slots(active, weekday);
         CREATE INDEX IF NOT EXISTS class_slots_course ON class_slots(course_id);
@@ -114,6 +140,11 @@ def migrate(db):
         );
         CREATE INDEX IF NOT EXISTS assessments_course ON assessments(course_id, due_day);
     """)
+    for table in ('courses', 'class_slots'):
+        cols = {r[1] for r in db.execute(f'PRAGMA table_info({table})')}
+        if 'slot_code' not in cols:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN slot_code TEXT NOT NULL DEFAULT ''")
+    db.commit()
 
 
 def _parse_clock(text):
@@ -175,6 +206,7 @@ def save_course(
     resource='',
     cid=None,
     today=None,
+    slot_code=None,
 ):
     name, code, term, instructor, room, resource = (
         (v or '').strip() for v in (name, code, term, instructor, room, resource)
@@ -186,6 +218,8 @@ def save_course(
         raise ValueError('Keep the course code up to 24 characters.')
     if type(target_attendance) is not int or not 1 <= target_attendance <= 100:
         raise ValueError('Choose an attendance target from 1% to 100%.')
+    if slot_code is not None and (not isinstance(slot_code, str) or (slot_code != '' and slot_code not in IITB_SLOTS)):
+        raise ValueError('Choose a valid IITB timetable slot.')
     try:
         start_day = _parse_day(start_day)
         end_day = _parse_day(end_day)
@@ -208,15 +242,22 @@ def save_course(
         if cid is None:
             return db.execute(
                 """INSERT INTO courses
-                   (code, name, term, instructor, room, target_attendance, start_day, end_day, goal_id, resource, created)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                (*values, today.isoformat()),
+                   (code, name, term, instructor, room, target_attendance, start_day, end_day, goal_id, resource, slot_code, created)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (*values, '' if slot_code is None else slot_code, today.isoformat()),
             ).lastrowid
-        db.execute(
-            """UPDATE courses SET code=?, name=?, term=?, instructor=?, room=?, target_attendance=?,
-                                  start_day=?, end_day=?, goal_id=?, resource=? WHERE id=?""",
-            (*values, cid),
-        )
+        if slot_code is None:
+            db.execute(
+                """UPDATE courses SET code=?, name=?, term=?, instructor=?, room=?, target_attendance=?,
+                                      start_day=?, end_day=?, goal_id=?, resource=? WHERE id=?""",
+                (*values, cid),
+            )
+        else:
+            db.execute(
+                """UPDATE courses SET code=?, name=?, term=?, instructor=?, room=?, target_attendance=?,
+                                      start_day=?, end_day=?, goal_id=?, resource=?, slot_code=? WHERE id=?""",
+                (*values, slot_code, cid),
+            )
         return cid
 
 
@@ -261,6 +302,96 @@ def ensure_course_goal(db, cid, weekly_minutes=180, today=None):
     return gid
 
 
+def slot_summary(slot_code):
+    """Return a human-readable weekly timing string for an IITB slot code, or '' if unknown."""
+    info = IITB_SLOTS.get(slot_code or '')
+    if not info:
+        return ''
+    meetings = info['meetings']
+    times = {(start, end) for _, start, end in meetings}
+    if len(times) == 1:
+        start, end = meetings[0][1], meetings[0][2]
+        days = ' & '.join(DAY_NAMES[w] for w, _, _ in meetings)
+        return f'{days} · {start}–{end}'
+    return ', '.join(f'{DAY_NAMES[w]} {start}–{end}' for w, start, end in meetings)
+
+
+def slot_clashes(db, slot_code, exclude_course_id=None):
+    """Return conflicting short course labels for active class_slots overlapping `slot_code`."""
+    info = IITB_SLOTS.get(slot_code or '')
+    if not info:
+        return []
+    candidate_meetings = [
+        (weekday, _to_minutes(start), _to_minutes(end))
+        for weekday, start, end in info['meetings']
+    ]
+    slots = worklog.rows(
+        db,
+        """SELECT s.course_id, s.weekday, s.start_time, s.end_time, s.slot_code,
+                  c.code AS course_code, c.name AS course_name
+           FROM class_slots s JOIN courses c ON c.id=s.course_id
+           WHERE s.active=1 AND c.archived=0""",
+    )
+    clashing = {}
+    for s in slots:
+        cid = s['course_id']
+        if exclude_course_id is not None and cid == exclude_course_id:
+            continue
+        s_start = _to_minutes(s['start_time'])
+        s_end = _to_minutes(s['end_time'])
+        if not any(
+            w == s['weekday'] and m_start < s_end and s_start < m_end
+            for w, m_start, m_end in candidate_meetings
+        ):
+            continue
+        short = short_course({'code': s['course_code'], 'name': s['course_name']})
+        sc = s['slot_code'] or ''
+        if sc:
+            slot_lbl = IITB_SLOTS[sc]['label'] if sc in IITB_SLOTS else f'Slot {sc}'
+            text = f'{short} ({slot_lbl})'
+        else:
+            text = short
+        if cid not in clashing or (sc and '(' not in clashing[cid][1]):
+            clashing[cid] = (short.casefold(), text)
+    return [lbl for _, (_, lbl) in sorted(clashing.items(), key=lambda kv: (kv[1][0], kv[0]))]
+
+
+def apply_iitb_slot(db, course_id, slot_code, room=''):
+    """Assign an IITB slot to a course and replace only its auto-generated class_slots."""
+    course = get_course(db, course_id)
+    if not course:
+        raise ValueError('Choose an existing course.')
+    if not isinstance(slot_code, str) or (slot_code != '' and slot_code not in IITB_SLOTS):
+        raise ValueError('Choose a valid IITB timetable slot.')
+    resolved_room = (room or '').strip() or (course['room'] or '').strip()
+    created = []
+    with db:
+        db.execute('UPDATE courses SET slot_code=? WHERE id=?', (slot_code, course_id))
+        old_ids = [
+            r[0]
+            for r in db.execute(
+                "SELECT id FROM class_slots WHERE course_id=? AND slot_code!=''",
+                (course_id,),
+            )
+        ]
+        if old_ids:
+            placeholders = ','.join('?' * len(old_ids))
+            db.execute(f'UPDATE attendance_log SET slot_id=NULL WHERE slot_id IN ({placeholders})', old_ids)
+            db.execute(f'DELETE FROM class_overrides WHERE slot_id IN ({placeholders})', old_ids)
+            db.execute(f'DELETE FROM class_slots WHERE id IN ({placeholders})', old_ids)
+        if slot_code:
+            info = IITB_SLOTS[slot_code]
+            for weekday, start_time, end_time in info['meetings']:
+                sid = db.execute(
+                    """INSERT INTO class_slots
+                       (course_id, kind, weekday, start_time, end_time, room, effective_from, effective_until, active, slot_code)
+                       VALUES (?,?,?,?,?,?,'','',1,?)""",
+                    (course_id, info['kind'], weekday, start_time, end_time, resolved_room, slot_code),
+                ).lastrowid
+                created.append(sid)
+    return created
+
+
 def list_slots(db, course_id=None, include_inactive=False):
     clauses = []
     params = []
@@ -272,7 +403,7 @@ def list_slots(db, course_id=None, include_inactive=False):
     where = ('WHERE ' + ' AND '.join(clauses)) if clauses else ''
     return worklog.rows(
         db,
-        f"""SELECT s.*, c.code AS course_code, c.name AS course_name, c.room AS course_room
+        f"""SELECT s.*, c.code AS course_code, c.name AS course_name, c.room AS course_room, c.slot_code AS course_slot_code
             FROM class_slots s JOIN courses c ON c.id=s.course_id
             {where}
             ORDER BY s.weekday, s.start_time, s.end_time, c.code COLLATE NOCASE, c.name COLLATE NOCASE""",
@@ -510,6 +641,7 @@ def day_classes(db, day, now=None, include_cancelled=True):
     slots = worklog.rows(
         db,
         """SELECT s.id AS slot_id, s.course_id, s.kind, s.start_time, s.end_time,
+                  coalesce(nullif(s.slot_code,''), c.slot_code) AS slot_code,
                   coalesce(nullif(s.room,''), c.room) AS room,
                   c.code AS course_code, c.name AS course_name, c.goal_id, c.resource
            FROM class_slots s JOIN courses c ON c.id=s.course_id
@@ -522,7 +654,8 @@ def day_classes(db, day, now=None, include_cancelled=True):
     )
     overrides = worklog.rows(
         db,
-        """SELECT o.*, c.code AS course_code, c.name AS course_name, c.goal_id, c.resource, c.room AS course_room
+        """SELECT o.*, c.code AS course_code, c.name AS course_name, c.goal_id, c.resource,
+                  c.room AS course_room, c.slot_code AS course_slot_code
            FROM class_overrides o JOIN courses c ON c.id=o.course_id
            WHERE o.day=? AND c.archived=0""",
         (day_str,),
@@ -550,6 +683,7 @@ def day_classes(db, day, now=None, include_cancelled=True):
             'resource': s['resource'],
             'slot_id': s['slot_id'],
             'override_id': None,
+            'slot_code': s['slot_code'] or '',
             'extra': False,
             'day': day_str,
             'kind': s['kind'],
@@ -582,6 +716,7 @@ def day_classes(db, day, now=None, include_cancelled=True):
             'resource': o['resource'],
             'slot_id': None,
             'override_id': o['id'],
+            'slot_code': o['course_slot_code'] or '',
             'extra': True,
             'day': day_str,
             'kind': o['kind'],
