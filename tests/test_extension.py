@@ -31,7 +31,7 @@ class ExtensionTests(unittest.TestCase):
             globalThis.browser = {
               runtime: {getURL: x => x, connectNative: () => fakePort, sendMessage() {},
                         onMessage: {addListener(fn) { callbacks.message = fn; }}},
-              tabs: {query: async () => [], update: async () => {}, onUpdated: listener,
+              tabs: {query: async () => [], update: async () => {}, onUpdated: {addListener(fn) {callbacks.updated = fn;}},
                      onActivated: listener, onRemoved: listener},
               windows: {onFocusChanged: listener},
               alarms: {create(name, info) { createdAlarms.push({name, info}); },
@@ -165,6 +165,8 @@ class ExtensionTests(unittest.TestCase):
             receive({...current, session:'new'});
         """)
         self.assertEqual(self.js('swept.join()'), '11,13')
+        # Firefox can still report the previous URL as the block page loads.
+        self.js("callbacks.updated(11, {status:'loading'}, {id:11,url:'https://youtube.com/watch'})")
         self.js("receive({...policy, next_step:'New step'})")
         self.assertEqual(self.js('swept.length'), '2')
         self.assertEqual(self.js('messages.filter(m => m.blocked_hit).length'), '0')

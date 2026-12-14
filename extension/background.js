@@ -263,7 +263,10 @@ api.tabs.onRemoved.addListener(id => {
   if (redirects.delete(id)) saveState();
 });
 api.tabs.onUpdated.addListener((_id, change, tab) => {
-  if (change.url || change.status === 'loading') checkTab(tab);
+  // Firefox reports 'loading' with the previous URL when we redirect a tab.
+  // Use the navigation URL, only check reloads outside our own redirects.
+  if (change.url) checkTab({...tab, url: change.url});
+  else if (change.status === 'loading' && !redirects.has(tab.id)) checkTab(tab);
 });
 api.tabs.onActivated.addListener(async info => {
   try { await checkTab(await api.tabs.get(info.tabId)); } catch {}
