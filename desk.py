@@ -11,6 +11,7 @@ from pathlib import Path
 
 import worklog
 import goals
+import academics
 import version
 
 from core import (
@@ -342,6 +343,39 @@ class App:
         self.dashboard()
         self.window.notebook.set_current_page(0)
 
+    def _show_classes(self):
+        self.dashboard()
+        self.window.notebook.set_current_page(6)
+
+    def cancel_class_today(self, occ):
+        academics.cancel_occurrence(
+            self.db,
+            occ['course_id'],
+            occ['day'],
+            occ['start_time'],
+            occ['end_time'],
+            kind=occ['kind'],
+            slot_id=occ.get('slot_id'),
+            override_id=occ.get('override_id'),
+        )
+        dismiss_popup()
+        self.refresh_dashboard()
+
+    def mark_class_attendance(self, occ, status, note=''):
+        academics.mark_attendance(
+            self.db,
+            occ['course_id'],
+            occ['day'],
+            occ['start_time'],
+            occ['end_time'],
+            kind=occ['kind'],
+            status=status,
+            note=note,
+            slot_id=occ.get('slot_id'),
+            override_id=occ.get('override_id'),
+        )
+        self.refresh_dashboard()
+
     def _confirmation(self, title, message):
         if self.window and self.window.is_active():
             self.window.feedback(title, message, duration=4)
@@ -396,8 +430,18 @@ class App:
                 # The legacy primary key uses whole seconds. Never replace a prior attempt.
                 while self.db.execute('SELECT 1 FROM sessions WHERE start=?', (now,)).fetchone():
                     now += 1
-                wid = work_id or worklog.create(self.db, task, profile, action=overrides.get('action', ''),
-                                                resource=overrides.get('resource', ''), goal_id=overrides.get('goal_id'))
+                wid = work_id or worklog.create(
+                    self.db,
+                    task,
+                    profile,
+                    source='course' if overrides.get('course_id') else 'manual',
+                    action=overrides.get('action', ''),
+                    resource=overrides.get('resource', ''),
+                    goal_id=overrides.get('goal_id'),
+                    course_id=overrides.get('course_id'),
+                    kind=overrides.get('kind', ''),
+                    due_at=overrides.get('due_at'),
+                )
                 if not work_id:
                     self.db.execute('UPDATE subtasks SET work_id=? WHERE task=? AND work_id IS NULL', (wid, task))
                 worklog.update(self.db, wid, profile=profile)
@@ -908,6 +952,39 @@ class App:
         if not changed_minute and stamp - self._last_missed_check < 5:
             return
         self._last_missed_check = stamp
+        available = bool(self.desktop and not self.desktop.idle and not locked())
+        pause_classes = self.cfg.get('pause_auto_during_classes', True)
+        in_class_now = bool(pause_classes and academics.active_classes(self.db, now))
+        if available and not in_class_now:
+            block = academics.due_class_reminder(
+                self.db, now, lead_minutes=self.cfg.get('class_reminder_minutes', 30)
+            )
+            if block:
+                with self.db:
+                    self.db.execute('INSERT OR IGNORE INTO slots VALUES(?)', (block['block_key'],))
+                classes = block['classes']
+                if len(classes) == 1:
+                    occ = classes[0]
+                    room = f" · {occ['room']}" if occ['room'] else ''
+                    overlay(
+                        f"Class in {block['minutes_until']} min",
+                        f"{occ['label']} {occ['kind']} · {occ['start_time']}–{occ['end_time']}{room}",
+                        [
+                            ('Open Classes', self._show_classes),
+                            ('Cancel today', lambda o=occ: self.cancel_class_today(o)),
+                        ],
+                        25,
+                        detail='Class timetable',
+                    )
+                else:
+                    overlay(
+                        f"{len(classes)} classes starting in {block['minutes_until']} min",
+                        block['summary'],
+                        [('Open Classes', self._show_classes)],
+                        25,
+                        detail=f"Classes {block['start_time']}–{block['end_time']} · One reminder for this block",
+                    )
+
         pending = worklog.rows(self.db, """SELECT * FROM appointments WHERE
             decision IN ('planned','snoozed','missed') AND due<=? ORDER BY due DESC""", (stamp + 179,))
         if not pending:
@@ -916,7 +993,6 @@ class App:
             return
         if not changed_minute and any('/goal-' in a['key'] for a in pending):
             slots = slots + goals.reminder_slots(self.db, now)
-        available = bool(self.desktop and not self.desktop.idle and not locked())
         busy = bool(self.state.get('phase') or self.starting)
         for appt in pending:
             key = appt['key']
@@ -926,19 +1002,29 @@ class App:
                 if not slot or ('/goal-' in key and key.split('/')[0] < now.date().isoformat()):
                     worklog.decide(self.db, key, 'cancelled')
                     continue
+                if pause_classes and academics.in_class_at(self.db, dt.datetime.fromtimestamp(appt['planned'])):
+                    worklog.decide(self.db, key, 'cancelled')
+                    continue
                 if appt['automatic'] != slot.get('automatic', True):
                     appt['automatic'] = slot.get('automatic', True)
                     with self.db:
                         self.db.execute('UPDATE appointments SET automatic=? WHERE key=?', (appt['automatic'], key))
             delta = appt['due'] - stamp
             if delta > 0:
-                if changed_minute and 61 <= delta <= 120 and available and not busy and appt['decision'] == 'planned':
+                if (
+                    changed_minute
+                    and 61 <= delta <= 120
+                    and available
+                    and not busy
+                    and not in_class_now
+                    and appt['decision'] == 'planned'
+                ):
                     self._offer(appt, 'Focus in two minutes')
                 continue
             if self.state.get('work_id') == appt['work_id'] and self.state.get('phase') == 'focus':
                 worklog.decide(self.db, key, 'protected')
                 continue
-            if not available or busy:
+            if not available or busy or in_class_now:
                 if appt['decision'] != 'missed':
                     worklog.decide(self.db, key, 'missed')
                 continue

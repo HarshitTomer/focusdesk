@@ -18,6 +18,7 @@ from gi.repository import Gtk, GLib
 
 import core
 import goals
+import academics
 import worklog
 import study
 import desk
@@ -441,6 +442,15 @@ class UiSmokeTests(unittest.TestCase):
             for idx in range(win.notebook.get_n_pages()):
                 win.notebook.set_current_page(idx)
                 win.refresh_all()
+            cid = academics.save_course(app.db, 'Algorithms', code='CS 218')
+            academics.save_slot(app.db, cid, dt.date.today().weekday(), '09:00', '10:00', room='LH 1')
+            worklog.create(app.db, 'Problem set 1', 'research', source='course', course_id=cid, kind='assignment')
+            win.nav_buttons[6].clicked()
+            self.assertEqual(win.notebook.get_current_page(), 6)
+            win.notebook.set_current_page(7)
+            win.notebook.set_current_page(8)
+            win.nav_buttons[2].clicked()
+            win.notebook.set_current_page(3)
             win._toggle_tl_grouped()
             win._mark_latest_paper()
             self.assertGreater(core.metrics(app.db, days=1)['paper_seconds'], 0)

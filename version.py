@@ -2,9 +2,9 @@
 import hashlib
 from pathlib import Path
 
-VERSION = '1.4.0'
+VERSION = '1.5.0'
 ROOT = Path(__file__).resolve().parent
-DESKTOP_FILES = ('core.py', 'cosmic.py', 'desk.py', 'goal_ui.py', 'goals.py', 'study.py', 'ui.py', 'version.py', 'worklog.py')
+DESKTOP_FILES = ('academics.py', 'academics_ui.py', 'core.py', 'cosmic.py', 'desk.py', 'goal_ui.py', 'goals.py', 'study.py', 'ui.py', 'version.py', 'worklog.py')
 
 
 def build_id(root=ROOT):

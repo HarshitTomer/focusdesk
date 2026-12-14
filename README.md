@@ -24,6 +24,15 @@ From the project folder, run `python3 desk.py status` to compare the running ser
 
 With Flatpak Google Chrome installed after Focusdesk, run `bash setup-flatpak-chrome.sh` from this folder as your desktop user. Check **Settings → Setup & version** or `focusdesk status` after a few seconds. If needed, reload Focusdesk Companion in Chrome. The Flatpak helper forwards the extension’s messages through a user-only Unix socket to the installed native host. It needs no browser filesystem override. The socket starts at login.
 
+## Classes, timetable, attendance and tasks
+
+Open **Classes** to keep your academic schedule separate from Focus timers and self-study rules:
+
+- **Timetable:** Add courses and weekly Lecture, Lab, Tutorial, or Seminar slots. Mark today’s or past occurrences **Present**, **Absent**, **Excused**, or **No class** in one tap, add extra make-up classes, or mark an entire day as a holiday.
+- **Reminders and class-time quietness:** By default, Focusdesk reminds you **30 minutes** before the start of a class or a block of simultaneous/back-to-back classes, stays quiet during the rest of that block (or when your laptop is shut down), and pauses automatic study starts while scheduled classes are active. Configure this in **Settings → Rules & schedule**.
+- **Courses & Progress:** Only classes marked **Present** count toward your attendance target (cancelled classes are excluded from held classes). Each course card shows how many more classes you can miss or must attend in a row to reach your target, lets you link a weekly self-study goal, and tracks syllabus topics (**Not started**, **In class**, **Reviewed**, **Mastered**) plus exams/assessments.
+- **Tasks & Deadlines:** Track assignments, labs, readings, and exam prep with deadlines and subtasks. Future course tasks stay in **Classes → Tasks** without cluttering **Today** until they are due today or you start working on them.
+
 ## Habits, courses and long-term goals
 
 Open **Goals**. Choose a template for CP practice, a semester course or a daily habit. You can also use **New goal**. Give it a practical first step, choose a daily or weekly target in minutes or results, and select your practice days. An optional end date includes that day. For example, plan 30 minutes of CP practice each day and 180 minutes per week for one course.
@@ -63,7 +72,7 @@ Use **Settings → Rules & schedule** or edit `~/.config/focusdesk/settings.json
 
 Timer history, app and site breakdowns, editable session logs and energy ratings remain available. **Review → Timeline** groups activity and lets you relabel a recent idle period as paper or whiteboard work.
 
-Data stays in `~/.local/share/focusdesk/history.sqlite`. **Export JSON** includes goals, manual durations, work records, pinned paths and links, schedules for recorded attempts, thoughts, steps, events, up to 10,000 recent sessions and 50,000 activity samples. Treat it as private. **Delete History** clears these records, including goals and their reminders, when no timer or break is active. Recurring schedules, settings and processed slot keys are preserved.
+Data stays in `~/.local/share/focusdesk/history.sqlite`. **Export JSON** includes courses, timetables, attendance logs, syllabus progress, assessments, goals, manual durations, work records, pinned paths and links, schedules for recorded attempts, thoughts, steps, events, up to 10,000 recent sessions and 50,000 activity samples. Treat it as private. **Delete History** clears logs, attendance, assessments, tasks, goals and their reminders, when no timer or break is active. Recurring schedules, settings, processed slot keys and your class timetable definitions are preserved.
 
 ## Compare study days
 

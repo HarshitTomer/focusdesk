@@ -10,6 +10,7 @@ import study
 
 
 OUTCOMES = ('Done', 'Progress', 'Blocked', "Didn't start")
+TASK_KINDS = ('', 'study', 'assignment', 'lab', 'reading', 'exam_prep', 'admin')
 
 
 def timer_intervals(start, finish, paused, resumed, lower, upper):
@@ -59,10 +60,15 @@ def migrate(db):
         ('work_items', 'manual_minutes', 'INTEGER NOT NULL DEFAULT 0'),
         ('work_items', 'manual_day', "TEXT NOT NULL DEFAULT ''"),
         ('work_items', 'done_on', "TEXT NOT NULL DEFAULT ''"),
+        ('work_items', 'course_id', 'INTEGER'),
+        ('work_items', 'kind', "TEXT NOT NULL DEFAULT ''"),
+        ('work_items', 'due_at', 'INTEGER'),
+        ('work_items', 'estimate_minutes', 'INTEGER NOT NULL DEFAULT 0'),
     ):
         if column not in {r[1] for r in db.execute(f'PRAGMA table_info({table})')}:
             db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {spec}')
     db.execute('CREATE INDEX IF NOT EXISTS session_work ON sessions(work_id)')
+    db.execute('CREATE INDEX IF NOT EXISTS work_course ON work_items(course_id)')
     db.execute("""UPDATE work_items SET done_on=date(updated,'unixepoch','localtime')
                   WHERE outcome='Done' AND done_on=''""")
     db.commit()
@@ -79,27 +85,68 @@ def get(db, work_id):
     return found[0] if found else None
 
 
-def create(db, task, profile, source='manual', action='', resource='', now=None, goal_id=None):
+def _has_table(db, name):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+
+
+def create(db, task, profile, source='manual', action='', resource='', now=None, goal_id=None,
+           course_id=None, kind='', due_at=None, estimate_minutes=0):
     stamp = int(time.time() if now is None else now)
     if not task.strip() or profile not in ('closed', 'research'):
         raise ValueError('Choose a task and profile.')
+    if kind not in TASK_KINDS:
+        raise ValueError('Choose a valid task type.')
+    if type(estimate_minutes) is not int or not 0 <= estimate_minutes <= 1440:
+        raise ValueError('Estimated minutes must be between 0 and 1440.')
+    if due_at is not None and type(due_at) is not int:
+        raise ValueError('Invalid due timestamp.')
+    if course_id is not None:
+        row = db.execute('SELECT goal_id FROM courses WHERE id=?', (course_id,)).fetchone()
+        if not row:
+            raise ValueError('Choose an existing course.')
+        if goal_id is None and row[0] is not None:
+            goal_id = row[0]
     with db:
         return db.execute(
-            'INSERT INTO work_items(task, profile, created, updated, source, action, resource, goal_id) VALUES (?,?,?,?,?,?,?,?)',
-            (task.strip(), profile, stamp, stamp, source, action.strip(), resource.strip(), goal_id),
+            """INSERT INTO work_items
+               (task, profile, created, updated, source, action, resource, goal_id, course_id, kind, due_at, estimate_minutes)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (task.strip(), profile, stamp, stamp, source, action.strip(), resource.strip(),
+             goal_id, course_id, kind, due_at, estimate_minutes),
         ).lastrowid
 
 
 def update(db, work_id, **values):
     """Only write explicitly supplied fields. Empty outcome means unreported."""
     if values.keys() - {'action', 'profile', 'resource', 'outcome', 'result', 'first_work',
-                        'goal_id', 'manual_day', 'manual_minutes'}:
+                        'goal_id', 'manual_day', 'manual_minutes', 'course_id', 'kind',
+                        'due_at', 'estimate_minutes', 'task'}:
         raise ValueError('Unknown work field')
+    if 'task' in values:
+        values['task'] = (values['task'] or '').strip()
+        if not values['task']:
+            raise ValueError('Enter an intended result.')
+    if 'kind' in values and values['kind'] not in TASK_KINDS:
+        raise ValueError('Choose a valid task type.')
+    if 'estimate_minutes' in values and (
+        type(values['estimate_minutes']) is not int or not 0 <= values['estimate_minutes'] <= 1440
+    ):
+        raise ValueError('Estimated minutes must be between 0 and 1440.')
+    if 'due_at' in values and values['due_at'] is not None and type(values['due_at']) is not int:
+        raise ValueError('Invalid due timestamp.')
     if 'outcome' in values and values['outcome'] not in ('', *OUTCOMES):
         raise ValueError('Unknown outcome')
     if values.get('goal_id') is not None and not db.execute(
             'SELECT 1 FROM goals WHERE id=?', (values['goal_id'],)).fetchone():
         raise ValueError('Choose an existing goal.')
+    if values.get('course_id') is not None:
+        crow = db.execute('SELECT goal_id FROM courses WHERE id=?', (values['course_id'],)).fetchone()
+        if not crow:
+            raise ValueError('Choose an existing course.')
+        if 'goal_id' not in values and crow[0] is not None:
+            item = get(db, work_id)
+            if item and item['goal_id'] is None:
+                values['goal_id'] = crow[0]
     if {'outcome', 'manual_day', 'manual_minutes'} & values.keys():
         item = get(db, work_id)
         if not item:
@@ -133,25 +180,37 @@ def validate_log(day, minutes):
         raise ValueError('Enter up to 1440 minutes.')
 
 
-def list_work(db, since=0, today=None, goal_id=None):
+def list_work(db, since=0, today=None, goal_id=None, course_id=None):
     now = int(time.time())
-    items = rows(db, """
+    has_courses = _has_table(db, 'courses')
+    course_cols = ', c.code AS course_code, c.name AS course_name' if has_courses else ", '' AS course_code, '' AS course_name"
+    course_join = 'LEFT JOIN courses c ON c.id=w.course_id' if has_courses else ''
+    items = rows(db, f"""
         SELECT w.*, count(s.start) AS timers, g.name AS goal_name,
             a.key AS appointment, a.planned, a.automatic, a.decision,
             d.day AS study_date, d.routine AS routine, d.planned AS study_start, d.deadline
+            {course_cols}
         FROM work_items w LEFT JOIN sessions s ON s.work_id=w.id
         LEFT JOIN goals g ON g.id=w.goal_id
+        {course_join}
         LEFT JOIN study_days d ON d.work_id=w.id
         LEFT JOIN appointments a ON a.key=(
             SELECT key FROM appointments WHERE work_id=w.id ORDER BY rowid DESC LIMIT 1)
-        WHERE (? IS NULL OR w.goal_id=?) AND (d.day IS NULL OR ? IS NULL OR d.day<=?)
-          AND (d.day=? OR (CASE WHEN w.manual_day!='' THEN w.manual_day>=date(?,'unixepoch','localtime')
-                                ELSE w.updated>=? END) OR s.start>=? OR EXISTS (
-            SELECT 1 FROM appointments a WHERE a.work_id=w.id AND a.planned>=?
-            AND a.planned<=?))
+        WHERE (? IS NULL OR w.goal_id=?) AND (? IS NULL OR w.course_id=?)
+          AND (d.day IS NULL OR ? IS NULL OR d.day<=?)
+          AND (d.day=?
+               OR (? IS NOT NULL AND w.source='course' AND w.due_at IS NOT NULL
+                   AND date(w.due_at,'unixepoch','localtime')=?)
+               OR ((w.source!='course' OR ? IS NULL OR w.done_on=? OR w.manual_day=?)
+                   AND (CASE WHEN w.manual_day!='' THEN w.manual_day>=date(?,'unixepoch','localtime')
+                             ELSE w.updated>=? END))
+               OR s.start>=?
+               OR EXISTS (SELECT 1 FROM appointments a WHERE a.work_id=w.id AND a.planned>=?
+                          AND a.planned<=?))
         GROUP BY w.id ORDER BY coalesce(nullif(w.manual_day,''),date(w.updated,'unixepoch','localtime')) DESC,
                                w.updated DESC, w.id DESC
-    """, (goal_id, goal_id, today, today, today, since, since, since, since, now))
+    """, (goal_id, goal_id, course_id, course_id, today, today, today,
+          today, today, today, today, today, since, since, since, since, now))
     totals = {item['id']: 0 for item in items if item['timers']}
     ids = list(totals)
     for offset in range(0, len(ids), 500):
@@ -255,6 +314,13 @@ def erase(db):
         for table in ('study_days', 'timer_breaks', 'sessions', 'activity', 'events', 'appointments',
                       'work_items', 'goals', 'subtasks', 'parking_lot'):
             db.execute(f'DELETE FROM {table}')
+        for table in ('attendance_log', 'class_overrides', 'assessments'):
+            if _has_table(db, table):
+                db.execute(f'DELETE FROM {table}')
+        if _has_table(db, 'courses'):
+            db.execute('UPDATE courses SET goal_id=NULL')
+        if _has_table(db, 'course_topics'):
+            db.execute("UPDATE course_topics SET status='not_started', notes=''")
     db.execute('VACUUM')
 
 
@@ -268,6 +334,7 @@ def resume_candidate(db):
     """Only suggest explicitly prepared or unfinished work. Don't guess by title."""
     found = rows(db, """SELECT * FROM work_items
         WHERE outcome != 'Done' AND source NOT IN ('manual log', 'study')
+        AND (source != 'course' OR outcome IN ('Progress', 'Blocked'))
         AND (action != '' OR source = 'plan' OR outcome IN ('Progress', 'Blocked'))
         AND NOT EXISTS (SELECT 1 FROM appointments WHERE work_id=work_items.id
             AND decision IN ('planned', 'snoozed', 'skipped', 'cancelled', 'missed'))

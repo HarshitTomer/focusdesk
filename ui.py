@@ -12,6 +12,8 @@ gi.require_version('Gdk', '3.0')
 from gi.repository import Gtk, GLib, Gdk, Gio, Pango
 import goals
 import goal_ui
+import academics
+import academics_ui
 
 from core import (
     CONF,
@@ -400,6 +402,11 @@ class DashboardWindow(Gtk.Window):
             self.notebook.append_page(page(), None)
         self.goals_page = goal_ui.GoalsPage(self)
         self.notebook.append_page(self.goals_page, None)
+        self.timetable_page = academics_ui.TimetablePage(self)
+        self.courses_page = academics_ui.CoursesPage(self)
+        self.tasks_page = academics_ui.TasksPage(self)
+        for page_widget in (self.timetable_page, self.courses_page, self.tasks_page):
+            self.notebook.append_page(page_widget, None)
         self._build_footer(root)
         self.connect('delete-event', lambda *_: self.save_pending_break_notes())
         self.show_all()
@@ -421,7 +428,7 @@ class DashboardWindow(Gtk.Window):
 
         nav = styled(Gtk.Box(spacing=2), 'fd-nav')
         self.nav_buttons = {}
-        for page, title in ((0, 'Focus'), (5, 'Goals'), (2, 'Review'), (1, 'Settings')):
+        for page, title in ((0, 'Focus'), (6, 'Classes'), (5, 'Goals'), (2, 'Review'), (1, 'Settings')):
             button = make_button(title, lambda p=page: self.notebook.set_current_page(p), 'fd-nav-item')
             nav.pack_start(button, False, False, 0)
             self.nav_buttons[page] = button
@@ -457,7 +464,7 @@ class DashboardWindow(Gtk.Window):
         bar.pack_end(styled(Gtk.Label(label=f'Build {version.BUILD}', selectable=True), 'fd-muted'), False, False, 8)
 
     def _select_nav(self, page):
-        section = {3: 2, 4: 1}.get(page, page)
+        section = {3: 2, 4: 1, 7: 6, 8: 6}.get(page, page)
         for target, button in self.nav_buttons.items():
             ctx = button.get_style_context()
             if target == section:
@@ -468,8 +475,12 @@ class DashboardWindow(Gtk.Window):
         if section in (0, 5):
             self.subnav.hide()
             return
-        options = ((2, 'Insights'), (3, 'Timeline')) if section == 2 else (
-            (1, 'Rules & schedule'), (4, 'Setup & version'))
+        if section == 6:
+            options = ((6, 'Timetable'), (7, 'Courses'), (8, 'Tasks'))
+        elif section == 2:
+            options = ((2, 'Insights'), (3, 'Timeline'))
+        else:
+            options = ((1, 'Rules & schedule'), (4, 'Setup & version'))
         for target, label in options:
             btn = make_button(label, lambda p=target: self.notebook.set_current_page(p), 'fd-pill')
             if target == page:
@@ -732,6 +743,8 @@ class DashboardWindow(Gtk.Window):
         self.today_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.next_goal = styled(Gtk.Box(spacing=8), 'fd-note-box')
         self.today_card.pack_start(self.next_goal, False, False, 0)
+        self.class_banner = styled(Gtk.Box(spacing=8), 'fd-note-box')
+        self.today_card.pack_start(self.class_banner, False, False, 0)
         self.today_card.set_margin_top(4)
         today_head = Gtk.Box(spacing=8)
         self.today_summary_label = Gtk.Label(label='Today', xalign=0, wrap=True)
@@ -849,6 +862,16 @@ class DashboardWindow(Gtk.Window):
                                       xalign=0, wrap=True), 'fd-muted')
         adv_card.pack_start(quiet_desc, False, False, 0)
 
+        cls_row = Gtk.Box(spacing=10)
+        cls_row.pack_start(Gtk.Label(label='Class reminder (min before block):', xalign=0), False, False, 0)
+        self.class_remind_spin = Gtk.SpinButton.new_with_range(0, 120, 5)
+        self.class_remind_spin.set_value(self.app.cfg.get('class_reminder_minutes', 30))
+        cls_row.pack_start(self.class_remind_spin, False, False, 0)
+        self.class_pause_chk = Gtk.CheckButton(label='Pause auto-starts during classes')
+        self.class_pause_chk.set_active(self.app.cfg.get('pause_auto_during_classes', True))
+        cls_row.pack_start(self.class_pause_chk, False, False, 0)
+        adv_card.pack_start(cls_row, False, False, 0)
+
         btn_row = Gtk.Box(spacing=8)
         btn_row.pack_start(make_button('Save preferences', self._save_behavior_settings, 'suggested-action'), False, False, 0)
         btn_row.pack_start(make_button('Preview popup', self._preview_popup, 'fd-plain'), False, False, 0)
@@ -903,6 +926,9 @@ class DashboardWindow(Gtk.Window):
         self.outcome_summary = Gtk.Label(xalign=0, wrap=True)
         self.outcome_summary.get_style_context().add_class('fd-note-box')
         box.pack_start(self.outcome_summary, False, False, 0)
+        self.academics_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.academics_card.get_style_context().add_class('fd-card')
+        box.pack_start(self.academics_card, False, False, 0)
         self._next_deadline = None
         self.study_expand = Gtk.Expander(label='Compare study days')
         self.study_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -981,6 +1007,12 @@ class DashboardWindow(Gtk.Window):
             self._refresh_setup()
         elif page_num == 5:
             self.goals_page.refresh()
+        elif page_num == 6:
+            self.timetable_page.refresh()
+        elif page_num == 7:
+            self.courses_page.refresh()
+        elif page_num == 8:
+            self.tasks_page.refresh()
 
     def tick_update(self):
         if self.notebook.get_current_page() == 1:
@@ -997,6 +1029,12 @@ class DashboardWindow(Gtk.Window):
             self._refresh_today_card()
             if self.notebook.get_current_page() == 5:
                 self.goals_page.refresh()
+            elif self.notebook.get_current_page() == 6:
+                self.timetable_page.refresh()
+            elif self.notebook.get_current_page() == 7:
+                self.courses_page.refresh()
+            elif self.notebook.get_current_page() == 8:
+                self.tasks_page.refresh()
         self._refresh_header()
         self._refresh_hero_dynamic()
 
@@ -1018,6 +1056,12 @@ class DashboardWindow(Gtk.Window):
             self._refresh_setup()
         elif page == 5:
             self.goals_page.refresh()
+        elif page == 6:
+            self.timetable_page.refresh()
+        elif page == 7:
+            self.courses_page.refresh()
+        elif page == 8:
+            self.tasks_page.refresh()
 
     def _refresh_header(self):
         phase = self.app.state.get('phase', 'ready')
@@ -1373,6 +1417,33 @@ class DashboardWindow(Gtk.Window):
         self.app.start(overrides={'task': goal['name'], 'action': goal['action'],
                                   'minutes': 10, 'goal_id': goal['id'], 'profile': self.selected_profile})
 
+    def start_course_work(self, task, course=None, action='', resource='', work_id=None, kind='', due_at=None, minutes=10):
+        if self.app.state or self.app.starting:
+            return
+        self.notebook.set_current_page(0)
+        if work_id:
+            item = worklog.get(self.app.db, work_id)
+            if item:
+                self._select_work(item)
+                pending = worklog.pending_for(self.app.db, work_id)
+                if pending and pending['decision'] in ('planned', 'snoozed', 'missed', 'offered'):
+                    self.app.schedule_action(pending['key'], 'requested')
+                    return
+                self.app.start(overrides={'work_id': work_id, 'minutes': minutes or self.selected_minutes,
+                                          'profile': self.selected_profile})
+                return
+        self.app.start(overrides={
+            'task': task,
+            'action': action,
+            'resource': resource or (course['resource'] if course else ''),
+            'minutes': minutes,
+            'profile': self.selected_profile,
+            'goal_id': course['goal_id'] if course else None,
+            'course_id': course['id'] if course else None,
+            'kind': kind,
+            'due_at': due_at,
+        })
+
     def _confirm_start(self):
         self.app.update_work(self.app.state['work_id'], first_work=int(time.time()))
 
@@ -1455,6 +1526,30 @@ class DashboardWindow(Gtk.Window):
         goal_ui.choices(choice, self.app.db, selected)
         if choice.get_visible():
             field('Long-term goal', choice)
+        course_choice = Gtk.ComboBoxText()
+        has_courses = bool(academics_ui.course_choices(course_choice, self.app.db, item.get('course_id') if item else None))
+        due_day_entry = Gtk.Entry(placeholder_text='YYYY-MM-DD')
+        due_time_entry = Gtk.Entry(placeholder_text='HH:MM')
+        kind_choice = Gtk.ComboBoxText()
+        for k, cap in academics_ui.KIND_LABELS.items():
+            kind_choice.append(k, cap)
+        kind_choice.set_active_id((item.get('kind') if item else '') or '')
+        if item and item.get('due_at'):
+            d = dt.datetime.fromtimestamp(item['due_at'])
+            due_day_entry.set_text(d.date().isoformat())
+            due_time_entry.set_text(d.strftime('%H:%M'))
+        if has_courses or (item and (item.get('course_id') or item.get('due_at'))):
+            c_fold = Gtk.Expander(label='Course & deadline')
+            c_fold.set_expanded(bool(item and (item.get('course_id') or item.get('due_at'))))
+            c_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            c_fold.add(c_box)
+            field('Course', course_choice, c_box)
+            field('Task type', kind_choice, c_box)
+            due_row = Gtk.Box(spacing=6)
+            due_row.pack_start(due_day_entry, True, True, 0)
+            due_row.pack_start(due_time_entry, True, True, 0)
+            field('Deadline (opt.)', due_row, c_box)
+            area.pack_start(c_fold, False, False, 0)
         manual = not plan and (not item or item['source'] == 'manual log')
         if manual:
             line = Gtk.Box(spacing=8)
@@ -1504,12 +1599,25 @@ class DashboardWindow(Gtk.Window):
                 if resource and (not item or item['resource'] != resource):
                     worklog.resource_uri(resource)
                 planned = worklog.next_time(when.get_text()) if plan and when.get_text().strip() else None
+                due_at_val = None
+                d_txt, t_txt = due_day_entry.get_text().strip(), due_time_entry.get_text().strip()
+                if d_txt:
+                    d_obj = dt.date.fromisoformat(d_txt)
+                    t_obj = dt.datetime.strptime(t_txt or '23:59', '%H:%M').time()
+                    due_at_val = int(dt.datetime.combine(d_obj, t_obj).timestamp())
+                elif t_txt:
+                    raise ValueError('Enter a deadline date with the time.')
             except (OSError, ValueError) as exc:
                 error.set_text(str(exc))
                 continue
+            cid_val = academics_ui.selected_course_id(course_choice) if has_courses or (item and item.get('course_id')) else None
+            kind_val = kind_choice.get_active_id() or ''
             wid = item['id'] if item else worklog.create(self.app.db, name, self.selected_profile,
-                                                         'plan' if plan else 'manual log')
+                                                         'plan' if plan else 'manual log',
+                                                         course_id=cid_val, kind=kind_val, due_at=due_at_val)
             updates = dict(action=action.get_text().strip(), resource=resource, goal_id=goal_ui.goal_id(choice))
+            if has_courses or (item and (item.get('course_id') or item.get('due_at'))):
+                updates.update(course_id=cid_val, kind=kind_val, due_at=due_at_val)
             if manual:
                 updates.update(manual_day=date.get_text().strip(), manual_minutes=minutes.get_value_as_int())
             if plan:
@@ -1548,6 +1656,10 @@ class DashboardWindow(Gtk.Window):
             label = Gtk.Label(label=f"{status}   ·   {item['task']}", xalign=0, wrap=True, max_width_chars=48)
             text.pack_start(label, False, False, 0)
             lines = []
+            if item.get('course_code') or item.get('course_name'):
+                lines.append('Course · ' + (item.get('course_code') or item.get('course_name')))
+            if item.get('due_at') and status != 'Done':
+                lines.append(academics_ui.due_text(item['due_at']))
             if item.get('goal_name') and item['goal_name'] != item['task']:
                 lines.append('Goal · ' + item['goal_name'])
             times = []
@@ -1619,6 +1731,26 @@ class DashboardWindow(Gtk.Window):
         self.next_goal.set_visible(bool(self.next_goal.get_children()))
         if self.next_goal.get_visible():
             self.next_goal.show_all()
+        clear_children(self.class_banner)
+        if not self.app.state:
+            now_dt = dt.datetime.now()
+            live_cls = academics.active_classes(self.app.db, now_dt)
+            nxt_cls = academics.next_class_today(self.app.db, now_dt)
+            unmarked_cls = academics.unmarked_classes(self.app.db, now_dt, days_back=7)
+            parts = []
+            if live_cls:
+                parts.append('In class · ' + ', '.join(f"{o['label']} until {o['end_time']}" for o in live_cls))
+            elif nxt_cls:
+                mins_free = max(1, int((nxt_cls['start_ts'] - now_dt.timestamp()) // 60))
+                parts.append(f"Next class · {nxt_cls['label']} at {nxt_cls['start_time']} ({mins_free}m free)")
+            if unmarked_cls:
+                parts.append(f"{len(unmarked_cls)} unmarked class{'es' if len(unmarked_cls) != 1 else ''}")
+            if parts:
+                self.class_banner.pack_start(goal_ui.label('   ·   '.join(parts), 'fd-goal-line'), True, True, 0)
+                self.class_banner.pack_end(make_button('Open Classes', lambda: self.notebook.set_current_page(6), 'fd-mini'), False, False, 0)
+        self.class_banner.set_visible(bool(self.class_banner.get_children()))
+        if self.class_banner.get_visible():
+            self.class_banner.show_all()
         start = int(dt.datetime.combine(dt.date.today(), dt.time.min).timestamp())
         items = worklog.list_work(self.app.db, start, today=dt.date.today().isoformat())
         done = sum(w['outcome'] == 'Done' for w in items)
@@ -1744,6 +1876,8 @@ class DashboardWindow(Gtk.Window):
         self.winddown_chk.set_active(self.app.cfg.get('winddown_nudge', True))
         self.drift_chk.set_active(self.app.cfg.get('drift_alerts', True))
         self.quiet_chk.set_active(self.app.cfg.get('quiet_popups', True))
+        self.class_remind_spin.set_value(self.app.cfg.get('class_reminder_minutes', 30))
+        self.class_pause_chk.set_active(self.app.cfg.get('pause_auto_during_classes', True))
 
     def _make_rule_editor(self, key, title, subtitle, placeholder):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -1859,6 +1993,8 @@ class DashboardWindow(Gtk.Window):
                 winddown_nudge=wind,
                 drift_alerts=drift,
                 quiet_popups=self.quiet_chk.get_active(),
+                class_reminder_minutes=self.class_remind_spin.get_value_as_int(),
+                pause_auto_during_classes=self.class_pause_chk.get_active(),
             )
         )
         if idle_val != old_idle:
@@ -2070,6 +2206,7 @@ class DashboardWindow(Gtk.Window):
         items = worklog.list_work(self.app.db, data['since'])
         self.kpi_labels['results'].set_text(str(sum(w['outcome'] == 'Done' for w in items)))
         self.outcome_summary.set_text(worklog.summary(self.app.db, data['since']))
+        self._refresh_academics_summary()
         self._render_work(self.history_box, items, history=True)
         self._refresh_study()
         self.kpi_labels['active'].set_text(format_duration(data['active_seconds']))
@@ -2242,6 +2379,29 @@ class DashboardWindow(Gtk.Window):
                 self.sessions_card.pack_start(row, False, False, 0)
         self.sessions_card.show_all()
 
+    def _refresh_academics_summary(self):
+        clear_children(self.academics_card)
+        reports = [c for c in academics.course_reports(self.app.db) if not c['archived']]
+        if not reports:
+            self.academics_card.hide()
+            return
+        head = Gtk.Box(spacing=8)
+        head_lbl = Gtk.Label(label='Classes & Tasks', xalign=0)
+        head_lbl.get_style_context().add_class('fd-section')
+        head.pack_start(head_lbl, True, True, 0)
+        head.pack_end(make_button('Open Classes', lambda: self.notebook.set_current_page(6), 'fd-mini'), False, False, 0)
+        self.academics_card.pack_start(head, False, False, 0)
+        for c in reports:
+            att = c['attendance']
+            att_txt = f"{att['attended']}/{att['held']} ({att['percentage']:.0f}%)" if att['held'] else 'no classes logged'
+            ts = c['topic_summary']
+            syl_txt = f" · syllabus {ts['reviewed']}/{ts['total']}" if ts['total'] else ''
+            line = f"{c['short']}   ·   Attendance {att_txt}{syl_txt}   ·   {c['open_tasks']} open / {c['done_tasks']} done tasks"
+            row = Gtk.Label(label=line, xalign=0, wrap=True)
+            row.get_style_context().add_class('fd-row')
+            self.academics_card.pack_start(row, False, False, 0)
+        self.academics_card.show_all()
+
     def _edit_session_dialog(self, sess):
         dlg = Gtk.Dialog(title='Edit session log', transient_for=self, modal=True)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
@@ -2302,7 +2462,7 @@ class DashboardWindow(Gtk.Window):
             buttons=Gtk.ButtonsType.NONE,
             text='Delete saved local activity and session history?',
         )
-        dlg.format_secondary_text('This clears goals and their reminders, activity, plans, results, study comparisons, events, steps and saved thoughts. Other recurring schedules and rules are preserved.')
+        dlg.format_secondary_text('This clears goals and their reminders, activity, plans, results, attendance logs, assessments, study comparisons, events, steps and saved thoughts. Other recurring schedules, rules and your class timetable are preserved.')
         dlg.add_buttons('Keep History', Gtk.ResponseType.CANCEL, 'Delete History', Gtk.ResponseType.OK)
         if dlg.run() == Gtk.ResponseType.OK:
             if self.app.state or self.app.starting:

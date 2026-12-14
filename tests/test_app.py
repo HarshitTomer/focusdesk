@@ -10,6 +10,7 @@ from pathlib import Path
 import core
 import goals
 import worklog
+import academics
 import version
 import datetime as dt
 from unittest.mock import patch
@@ -287,6 +288,53 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertEqual(app.state['carry_note'], 'Solve A')
         self.assertEqual(app.state['work_id'], appt['work_id'])
         self.assertEqual(worklog.appointment(app.db, appt['key'])['decision'], 'protected')
+
+    @patch('desk.locked', return_value=False)
+    def test_class_block_reminder_and_pause_during_classes(self, lock):
+        app = self.app
+        today = dt.date.today()
+        c1 = academics.save_course(app.db, 'Algorithms', code='CS 218', start_day=today.isoformat(), today=today)
+        c2 = academics.save_course(app.db, 'Linear Algebra', code='MA 106', start_day=today.isoformat(), today=today)
+        academics.save_slot(app.db, c1, today.weekday(), '10:00', '11:00', room='LH 101')
+        academics.save_slot(app.db, c2, today.weekday(), '10:00', '11:00', room='LH 201')
+        academics.save_slot(app.db, c2, today.weekday(), '11:00', '12:00', room='LH 202')
+
+        # Auto study slot overlapping the class window + afternoon slot outside classes.
+        app.cfg['schedule'] = [
+            {'days': [today.weekday()], 'time': '10:30', 'task': 'Mid-class auto', 'profile': 'research', 'enabled': True, 'automatic': True},
+            {'days': [today.weekday()], 'time': '14:00', 'task': 'Afternoon study', 'profile': 'research', 'enabled': True, 'automatic': True},
+        ]
+        with patch.object(desk, 'overlay') as popup, patch.object(app, 'start') as start:
+            app.schedule(dt.datetime.combine(today, dt.time(9, 35)), 1)
+            popup.assert_called_once()
+            self.assertIn('3 classes starting in 25 min', popup.call_args.args[0])
+            popup.reset_mock()
+
+            # During the contiguous block (10:30), no extra class reminder fires and auto study start is suppressed.
+            app.schedule(dt.datetime.combine(today, dt.time(10, 30)), 1)
+            popup.assert_not_called()
+            start.assert_not_called()
+
+            # Waking up after shutdown at 12:30 does not emit stale missed-start popups for the 10:30 slot.
+            app.schedule(dt.datetime.combine(today, dt.time(12, 30)), 7200)
+            popup.assert_not_called()
+            start.assert_not_called()
+
+            # Normal schedule outside classes still runs as expected.
+            app.schedule(dt.datetime.combine(today, dt.time(14, 0)), 1)
+            start.assert_called_once()
+
+        # Cancelling a lone class lifts suppression.
+        c3 = academics.save_course(app.db, 'Seminar', code='CS 900', start_day=today.isoformat(), today=today)
+        s_eve = academics.save_slot(app.db, c3, today.weekday(), '17:00', '18:00')
+        app.cfg['schedule'] = [
+            {'days': [today.weekday()], 'time': '17:30', 'task': 'Evening focus', 'profile': 'research', 'enabled': True, 'automatic': True},
+        ]
+        app.previous_minute = ''
+        academics.cancel_occurrence(app.db, c3, today.isoformat(), '17:00', '18:00', slot_id=s_eve)
+        with patch.object(app, 'start') as start:
+            app.schedule(dt.datetime.combine(today, dt.time(17, 30)), 1)
+            start.assert_called_once()
 
     def test_goal_sessions_break_gap_and_early_guard_release(self):
         app = self.app

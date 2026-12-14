@@ -10,6 +10,7 @@ import time
 
 import worklog
 import goals
+import academics
 
 RUN = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid()))) / 'focusdesk'
 CONF = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'focusdesk'
@@ -27,6 +28,8 @@ BASE = {
     'winddown_nudge': False,
     'drift_alerts': False,
     'quiet_popups': True,
+    'class_reminder_minutes': 30,
+    'pause_auto_during_classes': True,
     'task': 'Advance my current research task',
     'blocked_apps': ['discord', 'com.discordapp.Discord', 'steam'],
     'allowed_apps': [
@@ -119,9 +122,11 @@ def config(conf_dir=None):
         raise ValueError('Daily goal minutes must be between 15 and 600')
     if type(c.get('stop_cooldown_seconds', 8)) is not int or not 0 <= c.get('stop_cooldown_seconds', 8) <= 30:
         raise ValueError('Stop cooldown seconds must be between 0 and 30')
-    for flag in ('halfway_nudge', 'winddown_nudge', 'drift_alerts', 'quiet_popups'):
+    for flag in ('halfway_nudge', 'winddown_nudge', 'drift_alerts', 'quiet_popups', 'pause_auto_during_classes'):
         if not isinstance(c.get(flag, True), bool):
             raise ValueError('Expected boolean for ' + flag)
+    if type(c.get('class_reminder_minutes', 30)) is not int or not 0 <= c.get('class_reminder_minutes', 30) <= 120:
+        raise ValueError('Class reminder minutes must be between 0 and 120')
     for k in ('blocked_apps', 'allowed_apps', 'blocked_sites', 'allowed_sites', 'excluded_sites'):
         if not isinstance(c[k], list) or not all(isinstance(s, str) and s.strip() for s in c[k]):
             raise ValueError('Expected a list of names in ' + k)
@@ -204,6 +209,7 @@ def setup(data_dir=None, conf_dir=None, run_dir=None):
         db.execute("ALTER TABLE sessions ADD COLUMN status TEXT DEFAULT ''")
     worklog.migrate(db)
     goals.migrate(db)
+    academics.migrate(db)
     db.commit()
     return db
 
@@ -643,6 +649,12 @@ def export_history(db, dest_path):
         'events': worklog.rows(db, 'SELECT * FROM events ORDER BY stamp'),
         'steps': worklog.rows(db, 'SELECT * FROM subtasks ORDER BY id'),
         'saved_thoughts': worklog.rows(db, 'SELECT * FROM parking_lot ORDER BY id'),
+        'courses': academics.all_courses(db),
+        'class_slots': academics.list_slots(db, include_inactive=True),
+        'class_overrides': worklog.rows(db, 'SELECT * FROM class_overrides ORDER BY day, start_time'),
+        'attendance_log': worklog.rows(db, 'SELECT * FROM attendance_log ORDER BY day, start_time'),
+        'course_topics': worklog.rows(db, 'SELECT * FROM course_topics ORDER BY course_id, position'),
+        'assessments': worklog.rows(db, 'SELECT * FROM assessments ORDER BY course_id, due_day'),
         'activity': [
             {'stamp': s, 'seconds': sec, 'app': a, 'domain': d} for s, sec, a, d in activity_rows
         ],
