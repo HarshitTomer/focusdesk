@@ -122,3 +122,30 @@ class GoalTests(unittest.TestCase):
         self.assertEqual(export['work_items'][0]['manual_minutes'], 20)
         worklog.erase(again)
         self.assertEqual(goals.reports(self.db), [])
+
+    def test_goal_pace_classification(self):
+        # Monday morning at 09:30 -> daily goal reminder 09:00 with 0 progress is Behind
+        late_morning = int(dt.datetime.combine(self.day, dt.time(9, 30)).timestamp())
+        rep_behind = next(r for r in goals.reports(self.db, late_morning) if r['id'] == self.gid)
+        self.assertEqual(rep_behind['pace'], 'Behind')
+
+        # Early morning 08:30 before reminder -> On track
+        early = int(dt.datetime.combine(self.day, dt.time(8, 30)).timestamp())
+        rep_on_track = next(r for r in goals.reports(self.db, early) if r['id'] == self.gid)
+        self.assertEqual(rep_on_track['pace'], 'On track')
+
+        # Weekly goal created on Monday: Wednesday with 0 progress is Behind,
+        # Wednesday with >= 2/7 of weekly target is On track, >= target is Done
+        wid_goal = goals.save(self.db, 'Weekly CS', 'weekly', 'minutes', 210, today=self.day)
+        wednesday = int(dt.datetime.combine(self.day + dt.timedelta(days=2), dt.time(11, 0)).timestamp())
+        rep_wed_behind = next(r for r in goals.reports(self.db, wednesday) if r['id'] == wid_goal)
+        self.assertEqual(rep_wed_behind['pace'], 'Behind')
+
+        witem = worklog.create(self.db, 'Study CS', 'research', goal_id=wid_goal)
+        worklog.update(self.db, witem, manual_day=self.day.isoformat(), manual_minutes=60)
+        rep_wed_ok = next(r for r in goals.reports(self.db, wednesday) if r['id'] == wid_goal)
+        self.assertEqual(rep_wed_ok['pace'], 'On track')
+
+        worklog.update(self.db, witem, manual_day=self.day.isoformat(), manual_minutes=210)
+        rep_done = next(r for r in goals.reports(self.db, wednesday) if r['id'] == wid_goal)
+        self.assertEqual(rep_done['pace'], 'Done')

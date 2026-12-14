@@ -102,6 +102,42 @@ def _split_days(start, finish, bucket):
         start = end
 
 
+def pace(goal, now=None):
+    """Classify a goal report row as 'Done', 'On track', or 'Behind'."""
+    if goal.get('met'):
+        return 'Done'
+    if now is None:
+        now_dt = dt.datetime.now()
+    elif isinstance(now, dt.datetime):
+        now_dt = now
+    elif isinstance(now, dt.date):
+        now_dt = dt.datetime.combine(now, dt.time.min)
+    else:
+        now_dt = dt.datetime.fromtimestamp(now)
+    today = now_dt.date()
+    if goal['period'] == 'weekly':
+        monday = today - dt.timedelta(days=today.weekday())
+        created = goal.get('created') or ''
+        week_dates = [monday + dt.timedelta(days=i) for i in range(7)]
+        due_dates = [d for d in week_dates if on_day(goal, d) and (not created or d.isoformat() >= created)]
+        past_due = sum(1 for d in due_dates if d < today)
+        total_due = len(due_dates)
+        if total_due == 0 or past_due == 0:
+            return 'On track'
+        if goal['unit'] == 'results':
+            expected = int(goal['required'] * past_due / total_due)
+        else:
+            expected = goal['required'] * past_due / total_due
+        return 'On track' if goal['progress'] >= expected else 'Behind'
+    if not goal.get('due'):
+        return 'On track'
+    if goal.get('reminder') and now_dt.strftime('%H:%M') > goal['reminder'] and goal['progress'] == 0:
+        return 'Behind'
+    if now_dt.hour >= 18 and goal['progress'] < goal['required']:
+        return 'Behind'
+    return 'On track'
+
+
 def reports(db, now=None):
     """Only linked work counts. Timers contribute elapsed time, never future minutes."""
     stamp = int(time.time() if now is None else now)
@@ -148,11 +184,13 @@ def reports(db, now=None):
             dates = [first + dt.timedelta(days=d) for d in range(7)]
             weeks.append(dict(start=first, seconds=sum(seconds[d] for d in dates),
                               done=sum(completed[d] for d in dates)))
-        out.append(dict(goal, today=seconds[today], week=weeks[0]['seconds'], weeks=weeks,
-                        month=since(seconds, today.replace(day=1)), total=sum(seconds.values()),
-                        manual=manual[gid], done=sum(completed.values()), week_days=week,
-                        progress=value, required=target, met=value >= target,
-                        due=on_day(goal, today), current=current(goal, today)))
+        entry = dict(goal, today=seconds[today], week=weeks[0]['seconds'], weeks=weeks,
+                     month=since(seconds, today.replace(day=1)), total=sum(seconds.values()),
+                     manual=manual[gid], done=sum(completed.values()), week_days=week,
+                     progress=value, required=target, met=value >= target,
+                     due=on_day(goal, today), current=current(goal, today))
+        entry['pace'] = pace(entry, now=stamp)
+        out.append(entry)
     return out
 
 

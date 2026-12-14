@@ -10,6 +10,7 @@ import study
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gtk, GLib, Gdk, Gio, Pango
+import core
 import goals
 import goal_ui
 import academics
@@ -17,6 +18,7 @@ import academics_ui
 
 from core import (
     CONF,
+    domain_match,
     export_history,
     format_duration,
     friendly_app,
@@ -1161,6 +1163,9 @@ class DashboardWindow(Gtk.Window):
         self.outcome_summary = Gtk.Label(xalign=0, wrap=True)
         self.outcome_summary.get_style_context().add_class('fd-note-box')
         box.pack_start(self.outcome_summary, False, False, 0)
+        self.radar_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.radar_card.get_style_context().add_class('fd-card')
+        box.pack_start(self.radar_card, False, False, 0)
         self.academics_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.academics_card.get_style_context().add_class('fd-card')
         box.pack_start(self.academics_card, False, False, 0)
@@ -2871,6 +2876,7 @@ class DashboardWindow(Gtk.Window):
         items = worklog.list_work(self.app.db, data['since'])
         self.kpi_labels['results'].set_text(str(sum(w['outcome'] == 'Done' for w in items)))
         self.outcome_summary.set_text(worklog.summary(self.app.db, data['since']))
+        self._refresh_workload_radar(data['since'])
         self._refresh_academics_summary()
         self._render_work(self.history_box, items, history=True)
         self._refresh_study()
@@ -2944,7 +2950,7 @@ class DashboardWindow(Gtk.Window):
                 dur_lbl = Gtk.Label(label=format_duration(sec), xalign=1)
                 dur_lbl.set_width_chars(8)
                 row.pack_start(dur_lbl, False, False, 0)
-                if app_id not in ('Paper / whiteboard', 'focusdesk', 'desk.py'):
+                if app_id != 'Paper / whiteboard' and not is_focusdesk(app_id):
                     is_blk = matches(app_id, self.app.cfg['blocked_apps'])
                     blk_btn = make_button(
                         'Unblock' if is_blk else 'Block',
@@ -2983,7 +2989,7 @@ class DashboardWindow(Gtk.Window):
                 dur_lbl = Gtk.Label(label=format_duration(sec), xalign=1)
                 dur_lbl.set_width_chars(8)
                 row.pack_start(dur_lbl, False, False, 0)
-                is_blk = host in self.app.cfg.get('blocked_sites', [])
+                is_blk = domain_match(host, self.app.cfg.get('blocked_sites', []))
                 row.pack_end(
                     make_button(
                         'Unblock' if is_blk else 'Block',
@@ -2994,7 +3000,7 @@ class DashboardWindow(Gtk.Window):
                     False,
                     0,
                 )
-                is_alw = host in self.app.cfg.get('allowed_sites', [])
+                is_alw = domain_match(host, self.app.cfg.get('allowed_sites', []))
                 row.pack_end(
                     make_button(
                         'Allowed' if is_alw else 'Allow',
@@ -3043,6 +3049,141 @@ class DashboardWindow(Gtk.Window):
                 row.pack_end(make_button('Edit', lambda s=sess: self._edit_session_dialog(s), 'fd-mini'), False, False, 0)
                 self.sessions_card.pack_start(row, False, False, 0)
         self.sessions_card.show_all()
+
+    def _start_assessment_prep(self, item):
+        if self.app.state or self.app.starting:
+            return
+        wid = academics.create_prep_task(self.app.db, item['id'], profile=self.selected_profile)
+        task = f"{item['course_short']} · Prepare for {item['title']}"
+        self.start_course_work(task, work_id=wid, minutes=self.selected_minutes)
+
+    def _refresh_workload_radar(self, since=None):
+        clear_children(self.radar_card)
+        if since is None:
+            since = metrics(self.app.db, days=self.insights_days)['since']
+        radar = academics.workload_radar(self.app.db)
+        upcoming = radar['upcoming'][:6]
+        attendance_watch = radar['attendance_watch']
+        active_goals = [g for g in goals.reports(self.app.db) if g['current']]
+        stuck = core.stuck_summary(self.app.db, since)
+        has_friction = bool(stuck['blocked_count'] or stuck['top_stuck_tasks'])
+
+        if not upcoming and not attendance_watch and not active_goals and not has_friction:
+            self.radar_card.hide()
+            return
+
+        head = Gtk.Label(label='Weekly Review & Workload Radar', xalign=0)
+        head.get_style_context().add_class('fd-section')
+        self.radar_card.pack_start(head, False, False, 0)
+
+        def subhead(title, right_widget=None):
+            box = Gtk.Box(spacing=8)
+            box.set_margin_top(6)
+            lbl = Gtk.Label(label=title, xalign=0)
+            lbl.get_style_context().add_class('fd-eyebrow')
+            box.pack_start(lbl, True, True, 0)
+            if right_widget is not None:
+                box.pack_end(right_widget, False, False, 0)
+            self.radar_card.pack_start(box, False, False, 0)
+
+        if upcoming:
+            subhead('Upcoming Assessments (14d)')
+            for item in upcoming:
+                row = Gtk.Box(spacing=8)
+                row.get_style_context().add_class('fd-row')
+                text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                kind_suffix = (
+                    f" ({item['kind']})"
+                    if item.get('kind') and item['kind'].lower() not in item['title'].lower()
+                    else ''
+                )
+                title_lbl = Gtk.Label(
+                    label=f"{item['course_short']} · {item['title']}{kind_suffix}",
+                    xalign=0,
+                    wrap=True,
+                )
+                title_lbl.get_style_context().add_class('fd-goal-line')
+                text.pack_start(title_lbl, False, False, 0)
+
+                mins = item['course_focus_minutes']
+                study_str = f'{mins}m studied this week' if mins < 60 else f'{format_duration(mins * 60)} studied this week'
+                parts = [academics_ui.due_text(item['due_at']), item['course_short'], study_str]
+                if item['topics_total']:
+                    parts.append(f"syllabus {item['topics_done']}/{item['topics_total']}")
+                if item['risk'] == 'high':
+                    parts.append('Needs prep')
+                elif item['risk'] == 'medium':
+                    parts.append('Watch')
+                sub_lbl = Gtk.Label(label=' · '.join(parts), xalign=0, wrap=True)
+                sub_lbl.get_style_context().add_class('fd-badge-focus' if item['risk'] == 'high' else 'fd-muted')
+                text.pack_start(sub_lbl, False, False, 0)
+                row.pack_start(text, True, True, 0)
+
+                start_cls = 'suggested-action' if item['risk'] == 'high' else 'fd-pill-active'
+                row.pack_end(
+                    make_button('Start', lambda it=item: self._start_assessment_prep(it), start_cls),
+                    False, False, 0,
+                )
+                self.radar_card.pack_start(row, False, False, 0)
+
+        if attendance_watch:
+            subhead('Attendance Watch', make_button('Open Timetable', lambda: self.notebook.set_current_page(6), 'fd-mini'))
+            for att in attendance_watch:
+                row = Gtk.Box(spacing=8)
+                row.get_style_context().add_class('fd-row')
+                status_txt = 'Below target' if att['status'] == 'below' else 'Near limit'
+                line = (
+                    f"{att['course_short']}   ·   {att['attended']}/{att['held']} ({att['percentage']:.1f}%)"
+                    f"   ·   target {att['min_attendance']}%   ·   {status_txt}"
+                )
+                lbl = Gtk.Label(label=line, xalign=0, wrap=True)
+                lbl.get_style_context().add_class('fd-badge-focus' if att['status'] == 'below' else 'fd-muted')
+                row.pack_start(lbl, True, True, 0)
+                self.radar_card.pack_start(row, False, False, 0)
+
+        if active_goals:
+            subhead('Goal Pace', make_button('Open Goals', lambda: self.notebook.set_current_page(5), 'fd-mini'))
+            for g in active_goals:
+                row = Gtk.Box(spacing=8)
+                row.get_style_context().add_class('fd-row')
+                name_lbl = Gtk.Label(label=g['name'], xalign=0, wrap=True)
+                name_lbl.get_style_context().add_class('fd-goal-line')
+                row.pack_start(name_lbl, True, True, 0)
+
+                unit_lbl = 'result' if g['target'] == 1 else 'results'
+                prog_txt = (
+                    f"{goal_ui.duration(g['progress'])} / {goal_ui.duration(g['required'])}"
+                    if g['unit'] == 'minutes'
+                    else f"{g['progress']}/{g['target']} {unit_lbl}"
+                )
+                pace_txt = g.get('pace') or goals.pace(g)
+                pace_lbl = Gtk.Label(label=f'{prog_txt} · {pace_txt}', xalign=1)
+                pace_cls = 'fd-badge-break' if pace_txt == 'Done' else ('fd-badge-focus' if pace_txt == 'Behind' else 'fd-muted')
+                pace_lbl.get_style_context().add_class(pace_cls)
+                row.pack_end(pace_lbl, False, False, 0)
+                self.radar_card.pack_start(row, False, False, 0)
+
+        if has_friction:
+            badge = None
+            if stuck['blocked_count']:
+                noun = 'blocked session' if stuck['blocked_count'] == 1 else 'blocked sessions'
+                badge = styled(Gtk.Label(label=f"{stuck['blocked_count']} {noun}", xalign=1), 'fd-muted')
+            subhead('Friction Spots', badge)
+
+            def add_friction_row(msg):
+                row = styled(Gtk.Box(spacing=8), 'fd-row')
+                row.pack_start(styled(Gtk.Label(label=msg, xalign=0, wrap=True), 'fd-muted'), True, True, 0)
+                self.radar_card.pack_start(row, False, False, 0)
+
+            if stuck['top_stuck_tasks']:
+                for task_name, cnt in stuck['top_stuck_tasks']:
+                    noun = 'stalled session' if cnt == 1 else 'stalled sessions'
+                    add_friction_row(f'{task_name}   ·   {cnt} {noun} — break into smaller steps')
+            else:
+                noun = 'session' if stuck['blocked_count'] == 1 else 'sessions'
+                add_friction_row(f"{stuck['blocked_count']} blocked {noun} — break tasks into smaller steps")
+
+        self.radar_card.show_all()
 
     def _refresh_academics_summary(self):
         clear_children(self.academics_card)

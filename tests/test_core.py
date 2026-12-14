@@ -177,6 +177,46 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(sentinel['nested'], [1])
         self.assertIsNone(core.read(bad_file))
 
+    def test_stuck_summary_aggregation_and_since_filter(self):
+        base = 1_700_000_000
+        since = base - 7 * 86400
+        self.assertEqual(core.stuck_summary(self.db, since), {'blocked_count': 0, 'top_stuck_tasks': []})
+
+        rows = [
+            # Before `since`: must be excluded
+            (since - 100, since - 50, 'Old blocked task', 'research', 'Blocked', 3, 'stopped'),
+            # Task A: 3 stuck sessions (Blocked, Stuck, stopped+fatigue=3 counts as 1)
+            (since, since + 600, 'Task A', 'research', 'Blocked', 2, 'completed'),
+            (since + 1000, since + 1500, 'Task A', 'research', 'Stuck', 1, 'completed'),
+            (since + 2000, since + 2300, 'Task A', 'research', 'Blocked', 3, 'stopped'),
+            # Task B: 2 stuck sessions (one ended early, one drained)
+            (since + 3000, since + 3200, 'Task B', 'research', '', 1, 'stopped'),
+            (since + 4000, since + 5500, 'Task B', 'research', 'Progress', 3, 'completed'),
+            # Task C: 2 stuck sessions (more recent than Task B)
+            (since + 6000, since + 6400, 'Task C', 'research', '', 3, 'completed'),
+            (since + 7000, since + 7400, 'Task C', 'research', 'Blocked', 2, 'completed'),
+            # Task D: 1 stuck session (should be truncated by top-3 limit)
+            (since + 8000, since + 8200, 'Task D', 'research', '', 1, 'stopped'),
+            # Normal completed session: must NOT count as stuck
+            (since + 9000, since + 10500, 'Smooth Task', 'research', 'Done', 1, 'completed'),
+            # Blank task with Blocked outcome: increments blocked_count, omitted from top_stuck_tasks
+            (since + 11000, since + 11200, '', 'research', 'Blocked', 2, 'completed'),
+        ]
+        self.db.executemany(
+            'INSERT INTO sessions(start, finish, task, profile, outcome, fatigue, status) VALUES (?,?,?,?,?,?,?)',
+            rows,
+        )
+        self.db.commit()
+
+        summary = core.stuck_summary(self.db, since)
+        self.assertEqual(summary['blocked_count'], 5)
+        self.assertEqual(summary['top_stuck_tasks'], [('Task A', 3), ('Task C', 2), ('Task B', 2)])
+
+        # Narrowing `since` filters out earlier sessions
+        recent = core.stuck_summary(self.db, since + 7500)
+        self.assertEqual(recent['blocked_count'], 1)
+        self.assertEqual(recent['top_stuck_tasks'], [('Task D', 1)])
+
 
 if __name__ == '__main__':
     unittest.main()

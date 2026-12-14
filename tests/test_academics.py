@@ -242,6 +242,142 @@ class AcademicsTests(unittest.TestCase):
         self.assertEqual(academics.unfinished_topics(self.db, cid, limit=4), [])
         self.assertEqual(academics.unfinished_topics(self.db, None, limit=4), [])
 
+    def test_workload_radar_risk_focus_rollup_and_attendance_watch(self):
+        now = dt.datetime.combine(self.monday, dt.time(12, 0))
+        now_ts = int(now.timestamp())
+        today = now.date()
+
+        # Course 1: high risk (due in 2d, 40m focus), overdue assessment, syllabus topics, and BELOW attendance (50% < 75%)
+        c_high = academics.save_course(
+            self.db, 'Algorithms', code='CS 218', target_attendance=75, today=today
+        )
+        t_ids = academics.add_topics_bulk(self.db, c_high, 'DP\nGraphs\nFlows')
+        academics.set_topic_status(self.db, t_ids[0], 'reviewed')
+        academics.set_topic_status(self.db, t_ids[1], 'mastered')
+        academics.set_topic_status(self.db, t_ids[2], 'in_class')
+
+        w1 = worklog.create(self.db, 'DP practice', 'research', source='course', course_id=c_high)
+        w2 = worklog.create(self.db, 'Graph review', 'research', source='course', course_id=c_high)
+        # 25m + 15m = 40m within 7d window; plus an old 120m session outside 7d window and a "Didn't start" session
+        self.db.execute(
+            "INSERT INTO sessions(start, finish, task, profile, work_id, status) VALUES (?,?,?,?,?,?)",
+            (now_ts - 3600, now_ts - 2100, 'DP practice', 'research', w1, 'completed'),
+        )
+        self.db.execute(
+            "INSERT INTO sessions(start, finish, task, profile, work_id, status) VALUES (?,?,?,?,?,?)",
+            (now_ts - 7200, now_ts - 6300, 'Graph review', 'research', w2, 'completed'),
+        )
+        self.db.execute(
+            "INSERT INTO sessions(start, finish, task, profile, work_id, status) VALUES (?,?,?,?,?,?)",
+            (now_ts - 9 * 86400, now_ts - 9 * 86400 + 7200, 'Old study', 'research', w1, 'completed'),
+        )
+        self.db.execute(
+            "INSERT INTO sessions(start, finish, task, profile, outcome, work_id, status) VALUES (?,?,?,?,?,?,?)",
+            (now_ts - 1800, now_ts - 600, 'Skipped', 'research', "Didn't start", w1, 'stopped'),
+        )
+
+        # Overdue assessment (even if another course had >=60m it would still be high), due in 2d, graded/done/no-date/far-future excluded
+        aid_overdue = academics.save_assessment(
+            self.db, c_high, 'Quiz 1', kind='Quiz', due_day=(today - dt.timedelta(days=1)).isoformat(), due_time='10:00'
+        )
+        aid_high = academics.save_assessment(
+            self.db, c_high, 'Midsem', kind='Midsem', due_day=(today + dt.timedelta(days=2)).isoformat(), due_time='09:00'
+        )
+        academics.save_assessment(
+            self.db, c_high, 'Graded Quiz', kind='Quiz', due_day=(today + dt.timedelta(days=1)).isoformat(), score=18.0
+        )
+        aid_done = academics.save_assessment(
+            self.db, c_high, 'Done Prep', kind='Assignment', due_day=(today + dt.timedelta(days=1)).isoformat()
+        )
+        done_wid = academics.create_prep_task(self.db, aid_done)
+        worklog.update(self.db, done_wid, outcome='Done')
+        academics.save_assessment(self.db, c_high, 'Undated Project', kind='Project')
+        academics.save_assessment(
+            self.db, c_high, 'Final Exam', kind='Endsem', due_day=(today + dt.timedelta(days=20)).isoformat()
+        )
+
+        # Attendance: 1 Present, 1 Absent -> 50% (< 75% => below)
+        academics.mark_attendance(self.db, c_high, '2026-12-08', '09:00', '10:00', status='Present')
+        academics.mark_attendance(self.db, c_high, '2026-12-10', '09:00', '10:00', status='Absent')
+
+        # Course 2: medium risk (due in 6d with 70m focus -> < 90m) and due in 2d with 70m -> also medium (>=60, <90);
+        # plus NEAR attendance (80% with target 75% => <= min + 5)
+        c_med = academics.save_course(
+            self.db, 'Systems', code='CS 601', target_attendance=75, today=today
+        )
+        w_med = worklog.create(self.db, 'Lab study', 'research', source='course', course_id=c_med)
+        # 80m raw with a 10m break = 70m net focus
+        b_start = now_ts - 6000
+        self.db.execute(
+            "INSERT INTO sessions(start, finish, task, profile, work_id, status) VALUES (?,?,?,?,?,?)",
+            (b_start, b_start + 4800, 'Lab study', 'research', w_med, 'completed'),
+        )
+        self.db.execute("INSERT INTO timer_breaks VALUES (?,?,?)", (b_start, b_start + 1800, b_start + 2400))
+        aid_med = academics.save_assessment(
+            self.db, c_med, 'Lab Quiz', kind='Quiz', due_day=(today + dt.timedelta(days=6)).isoformat(), due_time='14:00'
+        )
+        for i in range(4):
+            academics.mark_attendance(self.db, c_med, f'2026-12-0{i + 1}', '11:00', '12:00', status='Present')
+        academics.mark_attendance(self.db, c_med, '2026-12-05', '11:00', '12:00', status='Absent')
+
+        # Course 3: ok risk (due in 3d with 95m focus, AND due in 10d with 0m), SAFE attendance (85.7% > 80%)
+        c_ok = academics.save_course(
+            self.db, 'Compilers', code='CS 302', target_attendance=75, today=today
+        )
+        w_ok = worklog.create(self.db, 'Parser prep', 'research', source='course', course_id=c_ok)
+        self.db.execute(
+            "INSERT INTO sessions(start, finish, task, profile, work_id, status) VALUES (?,?,?,?,?,?)",
+            (now_ts - 8000, now_ts - 8000 + 5700, 'Parser prep', 'research', w_ok, 'completed'),
+        )
+        aid_ok_soon = academics.save_assessment(
+            self.db, c_ok, 'Project Demo', kind='Project', due_day=(today + dt.timedelta(days=3)).isoformat(), due_time='16:00'
+        )
+        aid_ok_far = academics.save_assessment(
+            self.db, c_ok, 'Term Paper', kind='Other', due_day=(today + dt.timedelta(days=10)).isoformat(), due_time='23:59'
+        )
+        for i in range(6):
+            academics.mark_attendance(self.db, c_ok, f'2026-12-0{i + 1}', '15:00', '16:00', status='Present')
+        academics.mark_attendance(self.db, c_ok, '2026-12-07', '15:00', '16:00', status='Absent')
+
+        # Course 4: archived course should be excluded from both upcoming and attendance_watch
+        c_arch = academics.save_course(self.db, 'Old Course', code='CS 100', target_attendance=80, today=today)
+        academics.save_assessment(
+            self.db, c_arch, 'Old Exam', due_day=(today + dt.timedelta(days=1)).isoformat()
+        )
+        academics.mark_attendance(self.db, c_arch, '2026-12-01', '09:00', '10:00', status='Absent')
+        academics.archive_course(self.db, c_arch, True)
+
+        # Course 5: held=0 should be excluded from attendance_watch
+        academics.save_course(self.db, 'No Logs Yet', code='CS 101', target_attendance=75, today=today)
+
+        radar = academics.workload_radar(self.db, now=now, days_ahead=14, study_window_days=7)
+        upcoming = radar['upcoming']
+        self.assertEqual([u['id'] for u in upcoming], [aid_overdue, aid_high, aid_ok_soon, aid_med, aid_ok_far])
+
+        by_id = {u['id']: u for u in upcoming}
+        self.assertEqual(by_id[aid_overdue]['days_left'], -1)
+        self.assertEqual(by_id[aid_overdue]['risk'], 'high')
+        self.assertEqual(by_id[aid_high]['course_short'], 'CS 218')
+        self.assertEqual(by_id[aid_high]['course_focus_minutes'], 40)
+        self.assertEqual((by_id[aid_high]['topics_done'], by_id[aid_high]['topics_total']), (2, 3))
+        self.assertEqual(by_id[aid_high]['risk'], 'high')
+
+        self.assertEqual(by_id[aid_med]['course_focus_minutes'], 70)
+        self.assertEqual(by_id[aid_med]['days_left'], 6)
+        self.assertEqual(by_id[aid_med]['risk'], 'medium')
+
+        self.assertEqual(by_id[aid_ok_soon]['course_focus_minutes'], 95)
+        self.assertEqual(by_id[aid_ok_soon]['risk'], 'ok')
+        self.assertEqual(by_id[aid_ok_far]['days_left'], 10)
+        self.assertEqual(by_id[aid_ok_far]['risk'], 'ok')
+
+        watch = radar['attendance_watch']
+        self.assertEqual([(w['course_id'], w['status']) for w in watch], [(c_high, 'below'), (c_med, 'near')])
+        self.assertAlmostEqual(watch[0]['percentage'], 50.0)
+        self.assertEqual((watch[0]['attended'], watch[0]['held'], watch[0]['min_attendance']), (1, 2, 75))
+        self.assertAlmostEqual(watch[1]['percentage'], 80.0)
+        self.assertEqual((watch[1]['attended'], watch[1]['held'], watch[1]['min_attendance']), (4, 5, 75))
+
 
 if __name__ == '__main__':
     unittest.main()

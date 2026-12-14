@@ -1094,3 +1094,119 @@ def course_reports(db, now=None):
             )
         )
     return out
+
+
+def _coerce_datetime(now):
+    if now is None:
+        return dt.datetime.now()
+    if isinstance(now, dt.datetime):
+        return now
+    if isinstance(now, dt.date):
+        return dt.datetime.combine(now, dt.time.min)
+    return dt.datetime.fromtimestamp(now)
+
+
+def workload_radar(db, now=None, days_ahead=14, study_window_days=7):
+    """Return upcoming assessment risk rollups and attendance watch alerts across active courses."""
+    now_dt = _coerce_datetime(now)
+    now_ts = int(now_dt.timestamp())
+    today = now_dt.date()
+    window_start = now_ts - max(0, int(study_window_days)) * 86400
+
+    focus_seconds = defaultdict(int)
+    for course_id, start, finish, paused, resumed in db.execute(
+        """SELECT w.course_id, s.start, s.finish, b.paused, b.resumed
+           FROM sessions s
+           JOIN work_items w ON s.work_id = w.id
+           LEFT JOIN timer_breaks b ON b.session = s.start
+           WHERE w.course_id IS NOT NULL
+             AND coalesce(s.outcome, '') != ?
+             AND s.start < ?
+             AND (s.finish > ? OR s.start >= ?)""",
+        ("Didn't start", now_ts, window_start, window_start),
+    ):
+        for begin, end in worklog.timer_intervals(start, finish, paused, resumed, window_start, now_ts):
+            focus_seconds[course_id] += end - begin
+
+    upcoming = []
+    attendance_watch = []
+    for course in course_reports(db, now=now_dt):
+        if course.get('archived'):
+            continue
+        cid = course['id']
+        short = course.get('short') or short_course(course) or 'General'
+        att = course['attendance']
+        held = att['held']
+        pct = att['percentage']
+        min_att = att['target']
+        if held > 0 and pct is not None:
+            if pct < min_att:
+                att_status = 'below'
+            elif pct <= min_att + 5:
+                att_status = 'near'
+            else:
+                att_status = None
+            if att_status is not None:
+                attendance_watch.append({
+                    'course_id': cid,
+                    'course_short': short,
+                    'percentage': pct,
+                    'min_attendance': min_att,
+                    'attended': att['attended'],
+                    'held': held,
+                    'status': att_status,
+                })
+
+        ts = course['topic_summary']
+        topics_done = ts['reviewed']
+        topics_total = ts['total']
+        course_focus_minutes = int(focus_seconds.get(cid, 0) // 60)
+
+        for a in course['assessments']:
+            if a.get('score') is not None or a.get('work_outcome') == 'Done':
+                continue
+            due_day = a.get('due_day') or ''
+            if not due_day:
+                continue
+            due_date = dt.date.fromisoformat(due_day)
+            clock = a.get('due_time') or '23:59'
+            due_at = int(dt.datetime.combine(due_date, dt.time.fromisoformat(clock)).timestamp())
+            days_left = (due_date - today).days
+            overdue = due_at < now_ts
+            if overdue and days_left >= 0:
+                days_left = -1
+            if days_left > days_ahead:
+                continue
+            if overdue or (days_left <= 3 and course_focus_minutes < 60):
+                risk = 'high'
+            elif days_left <= 7 and course_focus_minutes < 90:
+                risk = 'medium'
+            else:
+                risk = 'ok'
+            upcoming.append({
+                'id': a['id'],
+                'title': a['title'],
+                'kind': a['kind'],
+                'due_at': due_at,
+                'days_left': days_left,
+                'course_id': cid,
+                'course_short': short,
+                'course_focus_minutes': course_focus_minutes,
+                'topics_done': topics_done,
+                'topics_total': topics_total,
+                'risk': risk,
+            })
+
+    upcoming.sort(key=lambda item: (item['due_at'], item['id']))
+    attendance_watch.sort(
+        key=lambda item: (
+            0 if item['status'] == 'below' else 1,
+            item['percentage'] - item['min_attendance'],
+            item['course_short'].casefold(),
+            item['course_id'],
+        )
+    )
+    return {
+        'upcoming': upcoming,
+        'attendance_watch': attendance_watch,
+    }

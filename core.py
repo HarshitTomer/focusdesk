@@ -402,6 +402,37 @@ def metrics(db, days=7, now_ts=None):
     }
 
 
+def stuck_summary(db, since):
+    """Return blocked session count and top tasks where sessions stalled since `since`."""
+    since_ts = 0 if since is None else since
+    blocked_count = (
+        db.execute(
+            "SELECT count(*) FROM sessions WHERE start >= ? AND coalesce(outcome, '') IN ('Blocked', 'Stuck')",
+            (since_ts,),
+        ).fetchone()[0]
+        or 0
+    )
+    rows = db.execute(
+        """SELECT task, count(*) AS cnt
+           FROM sessions
+           WHERE start >= ?
+             AND trim(coalesce(task, '')) != ''
+             AND (
+                 coalesce(outcome, '') IN ('Blocked', 'Stuck')
+                 OR coalesce(status, '') = 'stopped'
+                 OR fatigue = 3
+             )
+           GROUP BY task
+           ORDER BY cnt DESC, max(start) DESC, task ASC
+           LIMIT 3""",
+        (since_ts,),
+    ).fetchall()
+    return {
+        'blocked_count': blocked_count,
+        'top_stuck_tasks': [(task, cnt) for task, cnt in rows],
+    }
+
+
 def record_event(db, kind, detail='', now_ts=None):
     db.execute('INSERT INTO events(stamp, kind, detail) VALUES(?,?,?)', (int(now_ts if now_ts is not None else time.time()), kind, detail))
     db.commit()
