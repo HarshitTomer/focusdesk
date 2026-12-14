@@ -223,6 +223,21 @@ class UiSmokeTests(unittest.TestCase):
             win._use_park_as_goal(parked[0])
             self.assertEqual(win.goal_entry.get_text(), 'Check CS747 syllabus')
 
+            # A click activates the dashboard, but the selected window ID stays bound.
+            app.desktop.windows = {1: {'app': 'zapfast'}, 2: {'app': 'focusdesk'}, 3: {'app': 'zapfast'}}
+            app.desktop.app = 'focusdesk'
+            win.nav_buttons[1].clicked()
+            self.assertEqual(len(win.open_apps.get_children()), 1)
+            win.open_apps.get_children()[0].get_children()[1].clicked()
+            self.assertIn('zapfast', app.cfg['blocked_apps'])
+            self.assertNotIn('focusdesk', app.cfg['blocked_apps'])
+            win.open_apps.get_children()[0].get_children()[1].clicked()
+            self.assertNotIn('zapfast', app.cfg['blocked_apps'])
+            win.version_btn.clicked()
+            with patch.object(app, 'clients', return_value=[{'family':'chromium'}]):
+                win.tick_update()
+                self.assertIn('Connected (1)', win.browser_status.get_text())
+            win.nav_buttons[0].clicked()
             # Rules & Schedule callbacks
             win._set_profile('research')
             app.modify_list_rule('blocked_sites', 'reddit.com', remove=False)

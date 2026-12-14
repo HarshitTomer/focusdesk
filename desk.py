@@ -27,6 +27,7 @@ from core import (
     due,
     friendly_app,
     guard,
+    is_focusdesk,
     list_subtasks,
     matches,
     read,
@@ -774,7 +775,7 @@ class App:
         if self.state.get('phase') != 'focus' or not self.cfg.get('drift_alerts', False):
             self._switch_log.clear()
             return
-        if not app or app == 'Idle' or matches(app, ['focusdesk', 'desk.py', 'org.focusdesk.desktop']):
+        if not app or app == 'Idle' or is_focusdesk(app):
             return
         ctx = (app.lower(), host.lower())
         if ctx != self._last_ctx:
@@ -1020,7 +1021,7 @@ class App:
             denied = matches(app, self.cfg['blocked_apps'])
             if self.state['profile'] == 'closed':
                 denied = not matches(app, self.cfg['allowed_apps'])
-            if app and denied and not matches(app, ['focusdesk', 'desk.py', 'org.focusdesk.desktop']):
+            if app and denied and not is_focusdesk(app):
                 if self.desktop.minimize():
                     record_event(self.db, 'minimize', app, now_ts=now)
                     last_toast = self._last_minimize_toast.get(app, 0)

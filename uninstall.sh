@@ -4,6 +4,13 @@ if [[ $(id -u) == 0 ]]; then echo 'Run as the desktop user.'; exit 1; fi
 configdir="${XDG_CONFIG_HOME:-$HOME/.config}"
 datadir="${XDG_DATA_HOME:-$HOME/.local/share}"
 systemctl --user disable --now focusdesk.service || true
+if [[ -f "$configdir/systemd/user/focusdesk-chrome.socket" ]]; then
+    systemctl --user disable --now focusdesk-chrome.socket || true
+    systemctl --user stop 'focusdesk-chrome@*.service' || true
+    rm -f "$configdir/systemd/user/focusdesk-chrome.socket" "$configdir/systemd/user/focusdesk-chrome@.service"
+    rm -f "$HOME/.var/app/com.google.Chrome/config/google-chrome/NativeMessagingHosts/org.focusdesk.local.json"
+    rm -f "$HOME/.var/app/com.google.Chrome/data/focusdesk/chrome_bridge.py"
+fi
 sudo systemctl disable --now focusdesk-guard.service || true
 # Check cleanup before removing the recovery tool.
 sudo /usr/bin/python3 -I /usr/local/lib/focusdesk/guard.py clean

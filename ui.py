@@ -16,6 +16,7 @@ from core import (
     export_history,
     format_duration,
     friendly_app,
+    is_focusdesk,
     latest_idle_stretch,
     list_park_items,
     list_subtasks,
@@ -736,13 +737,14 @@ class DashboardWindow(Gtk.Window):
     def _build_rules_tab(self):
         scroll, box = self._scrolled_tab()
 
-        fg_card = Gtk.Box(spacing=8)
-        fg_card.get_style_context().add_class('fd-card')
-        self.rules_fg_label = Gtk.Label(label='Observed foreground app: —', xalign=0, wrap=True)
-        fg_card.pack_start(self.rules_fg_label, True, True, 0)
-        fg_card.pack_end(make_button('+ Allow in Closed', lambda: self._add_fg_rule('allowed_apps'), 'fd-mini'), False, False, 0)
-        fg_card.pack_end(make_button('+ Block in Research', lambda: self._add_fg_rule('blocked_apps'), 'fd-mini'), False, False, 0)
-        box.pack_start(fg_card, False, False, 0)
+        apps = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 'fd-card')
+        apps.pack_start(styled(Gtk.Label(label='Open apps', xalign=0), 'fd-section'), False, False, 0)
+        apps.pack_start(styled(Gtk.Label(label='During focus, Research minimizes blocked apps. Closed work minimizes every app except those you allow.',
+                                         xalign=0, wrap=True), 'fd-muted'), False, False, 0)
+        self.open_apps = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._app_rules = None
+        apps.pack_start(self.open_apps, False, False, 0)
+        box.pack_start(apps, False, False, 0)
 
         self.rules_lists_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.pack_start(self.rules_lists_box, False, False, 0)
@@ -963,6 +965,10 @@ class DashboardWindow(Gtk.Window):
             self._refresh_setup()
 
     def tick_update(self):
+        if self.notebook.get_current_page() == 1:
+            self._refresh_open_apps()
+        if self.notebook.get_current_page() == 4:
+            self._refresh_browser_status()
         if self._next_deadline and self._next_deadline <= time.time() and self.notebook.get_current_page() == 2:
             self._refresh_study()
         if self._day != dt.date.today():
@@ -1544,13 +1550,39 @@ class DashboardWindow(Gtk.Window):
     # ------------------------------------------------------------------
     # Rules & Schedule Tab
     # ------------------------------------------------------------------
-    def _refresh_rules(self):
-        fg = self.app.desktop.app if self.app.desktop else ''
-        if fg:
-            self.rules_fg_label.set_text(f'Observed foreground app: {friendly_app(fg)} ({fg})')
-        else:
-            self.rules_fg_label.set_text('Observed foreground app: none (switch to any app to inspect its ID)')
+    def _refresh_open_apps(self):
+        desktop = self.app.desktop
+        ids = {w['app'] for w in getattr(desktop, 'windows', {}).values() if w.get('app')}
+        if desktop and desktop.app:
+            ids.add(desktop.app)
+        rows = sorted((a, matches(a, self.app.cfg['blocked_apps']), matches(a, self.app.cfg['allowed_apps']))
+                      for a in ids if not is_focusdesk(a))
+        if rows == self._app_rules:
+            return
+        self._app_rules = rows
+        clear_children(self.open_apps)
+        if not rows:
+            self.open_apps.add(Gtk.Label(label='Open an app to see it here, or enter its ID below.', xalign=0))
+        for app_id, blocked, allowed in rows:
+            row = styled(Gtk.Box(spacing=6), 'fd-row')
+            name = friendly_app(app_id)
+            label = name if name == app_id else f'{name}  ·  {app_id}'
+            row.pack_start(Gtk.Label(label=label, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR), True, True, 0)
+            for key, selected, caption in (
+                ('blocked_apps', blocked, '✓ Blocked in Research' if blocked else 'Block in Research'),
+                ('allowed_apps', allowed, '✓ Allowed in Closed' if allowed else 'Allow in Closed'),
+            ):
+                btn = make_button(caption, lambda k=key, a=app_id, remove=selected:
+                                  self.app.modify_list_rule(k, a, remove=remove), 'fd-pill')
+                if selected:
+                    btn.get_style_context().add_class('fd-pill-active')
+                btn.set_tooltip_text(('Remove rule for ' if selected else 'Add rule for ') + app_id)
+                row.pack_start(btn, False, False, 0)
+            self.open_apps.pack_start(row, False, False, 0)
+        self.open_apps.show_all()
 
+    def _refresh_rules(self):
+        self._refresh_open_apps()
         clear_children(self.rules_lists_box)
         sections = [
             ('blocked_sites', 'Research Blocked Sites (Browser)', 'Blocked immediately in connected browsers during Research mode (e.g. reddit.com).', 'domain.com'),
@@ -1656,13 +1688,6 @@ class DashboardWindow(Gtk.Window):
         add_row.pack_end(make_button('Add', do_add, 'fd-mini'), False, False, 0)
         card.pack_start(add_row, False, False, 0)
         return card
-
-    def _add_fg_rule(self, key):
-        fg = self.app.desktop.app if self.app.desktop else ''
-        if fg and not matches(fg, ['focusdesk', 'desk.py', 'org.focusdesk.desktop']):
-            self.app.modify_list_rule(key, fg, remove=False)
-        else:
-            self.feedback('No target window', 'Switch briefly to the app you want to add, or enter its app ID below.')
 
     def _add_schedule_slot(self):
         days = [i for i, chk in enumerate(self.sched_day_checks) if chk.get_active()]
@@ -2275,6 +2300,17 @@ class DashboardWindow(Gtk.Window):
             self.notebook.set_current_page(4)
         self.notebook.get_nth_page(4).get_vadjustment().set_value(0)
 
+    def _refresh_browser_status(self):
+        clients = self.app.clients()
+        if clients:
+            families = ', '.join(c.get('family') or 'browser' for c in clients)
+            text = f'Connected ({len(clients)})  ·  {families}'
+        else:
+            text = ('No connection yet. Check that the extension is enabled in this browser profile. '
+                    'For Flatpak Chrome, run bash setup-flatpak-chrome.sh from the project folder.')
+        if text != self.browser_status.get_text():
+            self.browser_status.set_text(text)
+
     def _refresh_setup(self):
         clear_children(self.setup_box)
 
@@ -2334,21 +2370,9 @@ class DashboardWindow(Gtk.Window):
         br_head = Gtk.Label(label='Browser Companion Extension', xalign=0)
         br_head.get_style_context().add_class('fd-section')
         br_card.pack_start(br_head, False, False, 0)
-        clients = self.app.clients()
-        if clients:
-            desc = ', '.join(f"{c.get('family', 'browser')} (host: {c.get('host') or 'idle'})" for c in clients)
-            br_card.pack_start(Gtk.Label(label=f'Connected ({len(clients)}): {desc}', xalign=0, wrap=True), False, False, 0)
-        else:
-            br_card.pack_start(
-                Gtk.Label(
-                    label='No browser companion connected right now. Load the extension in Chromium/Chrome/Brave or Firefox:',
-                    xalign=0,
-                    wrap=True,
-                ),
-                False,
-                False,
-                0,
-            )
+        self.browser_status = Gtk.Label(xalign=0, wrap=True)
+        br_card.pack_start(self.browser_status, False, False, 0)
+        self._refresh_browser_status()
         for label, path in (
             ('Chromium / Chrome / Brave (Load unpacked):', '/usr/local/lib/focusdesk/extension'),
             ('Firefox (about:debugging -> Temporary Add-on):', '/usr/local/lib/focusdesk/firefox/manifest.json'),

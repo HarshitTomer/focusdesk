@@ -43,6 +43,9 @@ done
 install -d "$HOME/.mozilla/native-messaging-hosts" "$configdir/systemd/user" "$datadir/applications"
 install -m 644 firefox-host.json "$HOME/.mozilla/native-messaging-hosts/org.focusdesk.local.json"
 install -m 644 focusdesk-user.service "$configdir/systemd/user/focusdesk.service"
+if command -v flatpak >/dev/null && flatpak info com.google.Chrome >/dev/null 2>&1; then
+    bash setup-flatpak-chrome.sh
+fi
 cat > "$datadir/applications/org.focusdesk.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application

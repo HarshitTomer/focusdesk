@@ -1,0 +1,10 @@
+[Unit]
+Description=Focusdesk native messaging host for Flatpak Chrome
+
+[Service]
+ExecStart=/usr/local/lib/focusdesk/native.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=yes
+UMask=0077

@@ -63,6 +63,7 @@ APP_LABELS = {
     'com.discordapp.Discord': 'Discord',
     'discord': 'Discord',
     'steam': 'Steam',
+    'zapfast': 'ZapFast',
     'code': 'VS Code',
     'code-oss': 'VS Code',
     'firefox': 'Firefox',
@@ -239,6 +240,10 @@ def slot_identifier(slot):
 
 def matches(name, collection):
     return name.casefold() in {s.strip().casefold() for s in collection if s.strip()}
+
+
+def is_focusdesk(app_id):
+    return matches(app_id, ('focusdesk', 'desk.py', 'org.focusdesk', 'org.focusdesk.desktop'))
 
 
 def domain_match(host, names):

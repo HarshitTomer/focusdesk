@@ -1,0 +1,13 @@
+[Unit]
+Description=Focusdesk connection for Flatpak Chrome
+
+[Socket]
+ListenStream=%h/.var/app/com.google.Chrome/data/focusdesk/native.sock
+Accept=yes
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

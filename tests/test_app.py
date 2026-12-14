@@ -244,6 +244,23 @@ class AppIntegrationTests(unittest.TestCase):
         heading = ui._current_popup.get_child().get_children()[0].get_children()[1]
         self.assertEqual(heading.get_text(), 'Blocking service unavailable')
 
+    def test_research_minimizes_zapfast_even_with_sampling_paused(self):
+        app = self.app
+        app.modify_list_rule('blocked_apps', 'zapfast')
+        app.cfg['schedule'] = []
+        app.toggle_pause(True)
+        app.desktop.app = 'ZapFast'
+        app.step()
+        self.assertEqual(app.desktop.minimized_count, 0)
+        app.start(sync=True)
+        app.step()
+        self.assertEqual(app.desktop.minimized_count, 1)
+        app.desktop.app = 'focusdesk'
+        app.step()
+        self.assertEqual(app.desktop.minimized_count, 1)
+        self.assertEqual(core.event_counts(app.db, 0)['minimize'], 1)
+        self.assertFalse(app.db.execute('SELECT * FROM activity').fetchall())
+
     def test_icon_rotation_does_not_leak_pngs(self):
         for sec in range(1500, 1485, -1):
             self.app.icon('focus', sec)
