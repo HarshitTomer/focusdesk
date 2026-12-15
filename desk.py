@@ -18,6 +18,7 @@ import version
 
 from core import (
     BASE,
+    BROWSER_APPS,
     CONF,
     DATA,
     RUN,
@@ -571,6 +572,8 @@ class App:
         if not app or is_focusdesk(app):
             return False
         if self.state['profile'] == 'closed':
+            if self.cfg.get('minimize_browsers_in_closed', False) and matches(app, BROWSER_APPS):
+                return True
             return not matches(app, self.cfg['allowed_apps'])
         return matches(app, self.cfg['blocked_apps'])
 
@@ -587,6 +590,8 @@ class App:
                 self.desktop.sweep(self._restricted)
             except OSError:
                 warnings.append('Could not minimize open apps.')
+        if self.cfg.get('hide_on_focus_start', True) and self.window and self.window.get_visible():
+            self.window.hide()
         if not notify:
             return
         work = worklog.get(self.db, self.state['work_id'])
@@ -604,14 +609,14 @@ class App:
         elif work['resource'] and not launched:
             actions.append(('Open work', lambda: self.open_resource(wid)))
         else:
-            actions.append(('Show task', self._show_focus))
+            actions.append(('Start working', None))
         actions.append(('Make it smaller', lambda: self.simplify(wid)))
         if warnings:
             actions.append(('Open Setup', self._open_setup))
         overlay('Partial protection' if warnings else 'Focus started', task, actions,
                 8 if warnings else 4, center=self.focus_overlays, transition=not automatic,
                 detail=f'{minutes} min  ·  {profile}', warning=' '.join(filter(None, [*warnings, error])),
-                step=cue if cue != task else worklog.smaller_step(task))
+                step=cue if cue != task else '')
 
     def _viewing_focus(self):
         return self.window and self.window.is_active() and self.window.notebook.get_current_page() == 0

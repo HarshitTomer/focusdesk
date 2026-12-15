@@ -947,6 +947,11 @@ class DashboardWindow(Gtk.Window):
             btn = make_button(label, lambda p=key: self._set_profile(p), 'fd-pill')
             self.prof_btns[key] = btn
             prof_row.pack_start(btn, False, False, 0)
+        self.min_browsers_toggle = Gtk.CheckButton(label='Minimize browsers')
+        self.min_browsers_toggle.set_tooltip_text('Minimize browsers during Closed work')
+        self.min_browsers_toggle.set_active(self.app.cfg.get('minimize_browsers_in_closed', core.BASE['minimize_browsers_in_closed']))
+        self.min_browsers_toggle.connect('toggled', self._on_focus_min_browsers_toggled)
+        prof_row.pack_start(self.min_browsers_toggle, False, False, 0)
         self.prof_desc = Gtk.Label(xalign=0, wrap=True)
         self.prof_desc.get_style_context().add_class('fd-muted')
         prof_row.pack_start(self.prof_desc, True, True, 0)
@@ -1248,6 +1253,12 @@ class DashboardWindow(Gtk.Window):
         quiet_desc = styled(Gtk.Label(label='Keep schedules, timer endings and warnings. Silence routine confirmations and follow-ups.',
                                       xalign=0, wrap=True), 'fd-muted')
         adv_card.pack_start(quiet_desc, False, False, 0)
+        self.hide_on_focus_chk = Gtk.CheckButton(label='Hide Focusdesk window when focus starts')
+        self.hide_on_focus_chk.set_active(self.app.cfg.get('hide_on_focus_start', core.BASE['hide_on_focus_start']))
+        adv_card.pack_start(self.hide_on_focus_chk, False, False, 0)
+        self.minimize_browsers_chk = Gtk.CheckButton(label='Minimize browsers during Closed work')
+        self.minimize_browsers_chk.set_active(self.app.cfg.get('minimize_browsers_in_closed', core.BASE['minimize_browsers_in_closed']))
+        adv_card.pack_start(self.minimize_browsers_chk, False, False, 0)
 
         cls_row = Gtk.Box(spacing=10)
         cls_row.pack_start(Gtk.Label(label='Class reminder (min before block):', xalign=0), False, False, 0)
@@ -1644,6 +1655,10 @@ class DashboardWindow(Gtk.Window):
             self.prof_desc.set_text('Allowlist-only websites and apps')
         else:
             self.prof_desc.set_text('Blocks distracting sites & apps')
+        min_browsers = self.app.cfg.get('minimize_browsers_in_closed', core.BASE['minimize_browsers_in_closed'])
+        if self.min_browsers_toggle.get_active() != min_browsers:
+            self.min_browsers_toggle.set_active(min_browsers)
+        self.min_browsers_toggle.set_visible(self.selected_profile == 'closed')
 
     def _set_duration(self, mins):
         self.selected_minutes = mins
@@ -1662,6 +1677,11 @@ class DashboardWindow(Gtk.Window):
     def _set_profile(self, profile):
         self.selected_profile = profile
         self._sync_ready_pills()
+
+    def _on_focus_min_browsers_toggled(self, chk):
+        val = chk.get_active()
+        if val != self.app.cfg.get('minimize_browsers_in_closed', core.BASE['minimize_browsers_in_closed']):
+            self.app.update_config(lambda d: d.update(minimize_browsers_in_closed=val))
 
     def _request_stop(self):
         cooldown = self.app.cfg.get('stop_cooldown_seconds', 8)
@@ -2772,6 +2792,8 @@ class DashboardWindow(Gtk.Window):
         self.drift_chk.set_active(self.app.cfg.get('drift_alerts', core.BASE['drift_alerts']))
         self.overlay_chk.set_active(self.app.cfg.get('focus_overlays', core.BASE['focus_overlays']))
         self.quiet_chk.set_active(self.app.cfg.get('quiet_popups', core.BASE['quiet_popups']))
+        self.hide_on_focus_chk.set_active(self.app.cfg.get('hide_on_focus_start', core.BASE['hide_on_focus_start']))
+        self.minimize_browsers_chk.set_active(self.app.cfg.get('minimize_browsers_in_closed', core.BASE['minimize_browsers_in_closed']))
         self.class_remind_spin.set_value(self.app.cfg.get('class_reminder_minutes', 30))
         self.class_pause_chk.set_active(self.app.cfg.get('pause_auto_during_classes', True))
 
@@ -2890,6 +2912,8 @@ class DashboardWindow(Gtk.Window):
                 drift_alerts=drift,
                 quiet_popups=self.quiet_chk.get_active(),
                 focus_overlays=self.overlay_chk.get_active(),
+                hide_on_focus_start=self.hide_on_focus_chk.get_active(),
+                minimize_browsers_in_closed=self.minimize_browsers_chk.get_active(),
                 class_reminder_minutes=self.class_remind_spin.get_value_as_int(),
                 pause_auto_during_classes=self.class_pause_chk.get_active(),
             )

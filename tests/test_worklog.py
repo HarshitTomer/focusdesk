@@ -307,3 +307,24 @@ class WorkLogTests(unittest.TestCase):
         legacy_row = worklog.get(legacy, 1)
         self.assertEqual(legacy_row['task'], 'Legacy task')
         self.assertEqual(legacy_row['waiting_on'], '')
+
+    def test_smaller_step_heuristics(self):
+        cp_step = worklog.smaller_step('starting the cp before 2pm')
+        self.assertNotIn('draft', cp_step.lower())
+        self.assertEqual(cp_step, 'Open the editor and write the first small function or test')
+        self.assertEqual(
+            worklog.smaller_step('Read lecture slides for CS601'),
+            'Read the first section and note one key takeaway',
+        )
+        self.assertEqual(
+            worklog.smaller_step('Solve assignment 2 proof'),
+            'Write down the given facts for one problem',
+        )
+        self.assertEqual(
+            worklog.smaller_step('Train baseline model and plot loss'),
+            'Open the latest run and check one output',
+        )
+        self.assertEqual(
+            worklog.smaller_step('Organize desk files'),
+            'Spend 5 minutes on the smallest first piece',
+        )

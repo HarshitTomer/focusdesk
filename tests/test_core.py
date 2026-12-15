@@ -28,6 +28,10 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(cfg['idle_minutes'], 3)
         self.assertEqual(cfg['blocked_sites'], [])
         self.assertTrue(cfg['schedule'][0]['enabled'])
+        self.assertTrue(cfg['hide_on_focus_start'])
+        self.assertFalse(cfg['minimize_browsers_in_closed'])
+        self.assertIn('google-chrome', core.BROWSER_APPS)
+        self.assertIn('firefox', core.BROWSER_APPS)
 
         bad = dict(cfg, idle_minutes=0)
         core.write(self.conf / 'settings.json', bad)
@@ -38,6 +42,11 @@ class CoreTests(unittest.TestCase):
         core.write(self.conf / 'settings.json', bad_sites)
         with self.assertRaises(ValueError):
             core.config(self.conf)
+
+        for flag in ('hide_on_focus_start', 'minimize_browsers_in_closed'):
+            core.write(self.conf / 'settings.json', dict(cfg, **{flag: 'yes'}))
+            with self.assertRaises(ValueError):
+                core.config(self.conf)
 
     def test_legacy_sqlite_migration(self):
         legacy_dir = self.root / 'legacy_data'

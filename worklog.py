@@ -380,13 +380,15 @@ def resource_uri(value):
 
 def smaller_step(task):
     title = task.lower()
-    if any(word in title for word in ('paper', 'read', 'article')):
-        return 'Read the abstract and write down one question'
-    if any(word in title for word in ('plot', 'experiment', 'code', 'test', 'run ')):
-        return 'Open the last run and inspect one output'
-    if any(word in title for word in ('solve', 'proof', 'problem', 'assignment')):
-        return 'Write down the known quantities for one problem'
-    return 'Open the draft and write one rough sentence'
+    if any(word in title for word in ('cp', 'codeforces', 'leetcode', 'atcoder', 'dsa', 'algo', 'code', 'debug', 'implement', 'script', 'build', 'fix')):
+        return 'Open the editor and write the first small function or test'
+    if any(word in title for word in ('paper', 'read', 'article', 'notes', 'slides', 'chapter', 'lecture')):
+        return 'Read the first section and note one key takeaway'
+    if any(word in title for word in ('solve', 'proof', 'problem', 'assignment', 'quiz', 'exam', 'hw', 'tutorial')):
+        return 'Write down the given facts for one problem'
+    if any(word in title for word in ('plot', 'experiment', 'run ', 'train', 'eval', 'model')):
+        return 'Open the latest run and check one output'
+    return 'Spend 5 minutes on the smallest first piece'
 
 
 def erase(db):

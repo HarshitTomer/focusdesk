@@ -621,6 +621,67 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertEqual(feedback_msgs[-1], 'Topic updated · In class')
         self.assertEqual(len(refreshed), 1)
 
+    def test_focus_start_overlay_auto_hide_and_closed_browser_minimize(self):
+        app = self.app
+        fake_win = unittest.mock.MagicMock()
+        fake_win.get_visible.return_value = True
+        app.window = fake_win
+
+        with patch.object(desk, 'overlay') as popup, patch.object(app, 'clients', return_value=[{}]), \
+                patch.object(desk.GLib, 'idle_add', side_effect=lambda fn: fn()):
+            app.start(overrides={'task': 'starting the cp before 2pm', 'minutes': 25, 'profile': 'research'})
+            popup.assert_called_once()
+            self.assertEqual(popup.call_args.kwargs['step'], '')
+            actions = popup.call_args.args[2]
+            self.assertEqual(actions[0], ('Start working', None))
+            self.assertNotIn('Show task', dict(actions))
+            self.assertIn('Make it smaller', dict(actions))
+            fake_win.hide.assert_called_once()
+
+            app.stop()
+            fake_win.hide.reset_mock()
+            app.cfg['hide_on_focus_start'] = False
+            app.start(overrides={'task': 'Deep coding', 'minutes': 25, 'profile': 'closed'})
+            fake_win.hide.assert_not_called()
+
+            # Closed work browser minimization respects minimize_browsers_in_closed even when in allowed_apps
+            self.assertIn('google-chrome', app.cfg['allowed_apps'])
+            self.assertFalse(app._restricted('google-chrome'))
+            self.assertFalse(app._restricted('code'))
+
+            app.cfg['minimize_browsers_in_closed'] = True
+            self.assertTrue(app._restricted('google-chrome'))
+            self.assertTrue(app._restricted('firefox'))
+            self.assertFalse(app._restricted('code'))
+        app.window = None
+
+    def test_ui_hide_on_focus_and_minimize_browsers_settings_sync(self):
+        app = self.app
+        app.dashboard()
+        win = app.window
+        self.addCleanup(win.destroy)
+        self.assertTrue(win.hide_on_focus_chk.get_active())
+        self.assertFalse(win.minimize_browsers_chk.get_active())
+        self.assertFalse(win.min_browsers_toggle.get_visible())
+
+        win._set_profile('closed')
+        self.assertTrue(win.min_browsers_toggle.get_visible())
+        win.min_browsers_toggle.set_active(True)
+        self.assertTrue(app.cfg['minimize_browsers_in_closed'])
+        self.assertTrue(core.config(self.conf)['minimize_browsers_in_closed'])
+
+        win.nav_buttons[1].clicked()
+        self.assertTrue(win.minimize_browsers_chk.get_active())
+
+        win.hide_on_focus_chk.set_active(False)
+        win.minimize_browsers_chk.set_active(False)
+        win._save_behavior_settings()
+        saved = core.config(self.conf)
+        self.assertFalse(saved['hide_on_focus_start'])
+        self.assertFalse(saved['minimize_browsers_in_closed'])
+        win.nav_buttons[0].clicked()
+        self.assertFalse(win.min_browsers_toggle.get_active())
+
 
 if __name__ == '__main__':
     unittest.main()
