@@ -56,7 +56,9 @@ def _block_minutes(block, start_local, end_local):
     return max(0, int((end_local - start_local).total_seconds() // 60))
 
 
-def _block_row(block, eligible, on_start):
+def _block_row(block, eligible, on_start, can_start=None):
+    if can_start is None:
+        can_start = eligible
     start_local = _local_dt(block['start'])
     end_local = _local_dt(block['end'])
     minutes = _block_minutes(block, start_local, end_local)
@@ -78,8 +80,9 @@ def _block_row(block, eligible, on_start):
         text_box.pack_start(label(f'Next · {step}', 'fd-muted', max_chars=52), False, False, 0)
 
     row.pack_start(text_box, True, True, 0)
-    if eligible and on_start is not None:
-        row.pack_end(button('Start', lambda b=block: on_start(b), 'fd-pill-active'), False, False, 0)
+    if (eligible or can_start) and on_start is not None:
+        btn_style = 'fd-pill-active' if eligible else 'fd-plain'
+        row.pack_end(button('Start', lambda b=block: on_start(b), btn_style), False, False, 0)
     return row
 
 
@@ -88,8 +91,10 @@ def render_plan(box, plan, on_start, now=None):
     # A minute tick refreshes the plan. Keep the day being inspected open.
     opened = set()
     for child in box.get_children():
-        if isinstance(child, Gtk.ScrolledWindow):
-            for row in child.get_child().get_child().get_children():
+        if isinstance(child, Gtk.Expander) and child.get_expanded():
+            opened.add(child.get_name())
+        elif isinstance(child, Gtk.Container):
+            for row in child.get_children():
                 if isinstance(row, Gtk.Expander) and row.get_expanded():
                     opened.add(row.get_name())
     _clear_box(box)
@@ -122,7 +127,7 @@ def render_plan(box, plan, on_start, now=None):
         content.pack_start(label('Today', 'fd-eyebrow'), False, False, 0)
         if today_blocks:
             for block, eligible in today_blocks:
-                content.pack_start(_block_row(block, eligible, on_start), False, False, 0)
+                content.pack_start(_block_row(block, eligible, on_start, can_start=True), False, False, 0)
         else:
             content.pack_start(label('No study blocks left today.', 'fd-muted'), False, False, 0)
 
@@ -139,7 +144,7 @@ def render_plan(box, plan, on_start, now=None):
             exp.set_expanded(day.isoformat() in opened)
             day_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             for block, eligible in entries:
-                day_box.pack_start(_block_row(block, eligible, on_start), False, False, 0)
+                day_box.pack_start(_block_row(block, eligible, on_start, can_start=False), False, False, 0)
             exp.add(day_box)
             content.pack_start(exp, False, False, 0)
     else:
@@ -158,13 +163,7 @@ def render_plan(box, plan, on_start, now=None):
             row.pack_end(label(f'{short_minutes(sf_mins)} left', 'fd-muted'), False, False, 0)
             content.pack_start(row, False, False, 0)
 
-    scroll = Gtk.ScrolledWindow()
-    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-    scroll.set_shadow_type(Gtk.ShadowType.NONE)
-    scroll.set_propagate_natural_height(True)
-    scroll.set_max_content_height(MAX_PLAN_HEIGHT)
-    scroll.add(content)
-    box.pack_start(scroll, False, False, 0)
+    box.pack_start(content, False, False, 0)
     box.show_all()
 
 

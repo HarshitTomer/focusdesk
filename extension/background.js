@@ -166,6 +166,11 @@ async function receive(next) {
   let cleared = false;
   const nextActive = (next.end || 0) > Date.now() / 1000;
   const starting = nextActive && (!active() || next.session !== policy.session);
+  const rulesChanged = starting
+    || next.profile !== policy.profile
+    || JSON.stringify(next.domains || []) !== JSON.stringify(policy.domains || [])
+    || JSON.stringify(next.blocked_sites || []) !== JSON.stringify(policy.blocked_sites || [])
+    || JSON.stringify(next.allowed_sites || []) !== JSON.stringify(policy.allowed_sites || []);
   if (!nextActive || (policy.session && next.session !== policy.session)) {
     if (temporary.size || redirects.size || detours || lastWorkTab.size) cleared = true;
     temporary.clear();
@@ -181,8 +186,8 @@ async function receive(next) {
     try {
       const tabs = await api.tabs.query({});
       if (policy.session !== next.session || !active()) return;
-      // Sweep background tabs once at entry. Cue edits should not revisit them.
-      await Promise.all(tabs.filter(tab => starting || tab.active || tab.audible)
+      // Sweep all open tabs at entry or rule change; cue edits only check active/audible tabs.
+      await Promise.all(tabs.filter(tab => rulesChanged || tab.active || tab.audible)
         .map(tab => checkTab(tab, false)));
     } catch {}
   }

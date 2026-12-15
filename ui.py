@@ -348,12 +348,10 @@ def _place_overlay(w, *, center=False, transition=False, pill=False):
         if not pill:
             Layer.set_anchor(w, Layer.Edge.RIGHT, True)
             Layer.set_margin(w, Layer.Edge.RIGHT, 14)
-    # A deliberate start gets a brief keyboard handoff. Unsolicited reminders
-    # must never take keystrokes from a document or terminal.
+    # Center and transition overlays use on-demand focus so typing in the active
+    # editor/terminal is never intercepted or blocked.
     mode = Layer.KeyboardMode.NONE
-    if transition:
-        mode = Layer.KeyboardMode.EXCLUSIVE
-    elif center:
+    if center or transition:
         mode = getattr(Layer.KeyboardMode, 'ON_DEMAND', mode)
     Layer.set_keyboard_mode(w, mode)
 
@@ -373,8 +371,9 @@ class MiniTimer(Gtk.Window):
         row.add(close)
         self.connect('delete-event', lambda *_: hide_timer() or True)
 
-    def update_time(self, text):
+    def update_time(self, text, tooltip=''):
         self.timer.set_label(text)
+        self.timer.set_tooltip_text(tooltip or 'Open Focusdesk')
         self.show_all()
 
 
@@ -475,7 +474,8 @@ def overlay(title, message, actions=(), duration=7, *, detail='', center=False,
     w.connect('destroy', cleanup)
     w.show_all()
     if duration or center:
-        timeout = GLib.timeout_add((duration or 7) * 1000, expire)
+        timeout_sec = (min(duration, 3) if duration else 3) if (transition and not warning) else (duration or 7)
+        timeout = GLib.timeout_add(timeout_sec * 1000, expire)
     return w
 
 
@@ -809,9 +809,8 @@ class DashboardWindow(Gtk.Window):
     def _quick_guide(self):
         dialog = Gtk.Dialog(title='Quick guide', transient_for=self, modal=True)
         dialog.add_button('Close', Gtk.ResponseType.CLOSE)
-        area = dialog.get_content_area()
+        area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         area.set_border_width(20)
-        area.set_spacing(8)
         for title, description in (
             ('Task  ·  Ctrl+N', 'One thing to finish. A title is enough. Add a first step, deadline or course if useful.'),
             ('Focus  ·  Ctrl+Enter', 'Start a timer on the Focus tab. Use Ctrl+Shift+Enter for Next Up. A task can take several timers.'),
@@ -823,6 +822,7 @@ class DashboardWindow(Gtk.Window):
         ):
             area.add(styled(Gtk.Label(label=title, xalign=0), 'fd-section'))
             area.add(styled(Gtk.Label(label=description, xalign=0, wrap=True, max_width_chars=52), 'fd-muted'))
+        academics_ui.wrap_dialog_content(dialog, area)
         dialog.show_all()
         dialog.run()
         dialog.destroy()
@@ -2197,9 +2197,9 @@ class DashboardWindow(Gtk.Window):
         dlg.set_default_size(420, -1)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
         dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
-        area = dlg.get_content_area()
-        area.set_spacing(8)
+        area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         area.set_border_width(16)
+        academics_ui.wrap_dialog_content(dlg, area)
         area.pack_start(Gtk.Label(label='What or who are you waiting on?', xalign=0, wrap=True), False, False, 0)
         entry = Gtk.Entry(placeholder_text='e.g. Feedback from advisor, dataset access…')
         if item and item.get('waiting_on'):
@@ -2322,9 +2322,9 @@ class DashboardWindow(Gtk.Window):
         dlg.set_default_size(480, -1)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
         dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
-        area = dlg.get_content_area()
-        area.set_spacing(8)
+        area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         area.set_border_width(16)
+        academics_ui.wrap_dialog_content(dlg, area)
 
         def field(label, widget, parent=area):
             caption = Gtk.Label(label=label, xalign=0)
@@ -3011,9 +3011,8 @@ class DashboardWindow(Gtk.Window):
         dialog = Gtk.Dialog(title=title, transient_for=self, modal=True)
         dialog.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
         dialog.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
-        area = dialog.get_content_area()
+        area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         area.set_border_width(16)
-        area.set_spacing(12)
         area.pack_start(Gtk.Label(label=intro, wrap=True, xalign=0, max_width_chars=52), False, False, 0)
         grid = Gtk.Grid(row_spacing=8, column_spacing=12)
         for row, (label, widget) in enumerate(fields):
@@ -3023,6 +3022,7 @@ class DashboardWindow(Gtk.Window):
         area.pack_start(grid, False, False, 0)
         error = Gtk.Label(xalign=0, wrap=True, max_width_chars=52)
         area.pack_start(error, False, False, 0)
+        academics_ui.wrap_dialog_content(dialog, area)
         dialog.show_all()
         try:
             while dialog.run() == Gtk.ResponseType.OK:
@@ -3467,9 +3467,9 @@ class DashboardWindow(Gtk.Window):
         dlg = Gtk.Dialog(title='Edit session log', transient_for=self, modal=True)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
         dlg.get_style_context().add_class('fd-root')
-        area = dlg.get_content_area()
-        area.set_spacing(8)
+        area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         area.set_border_width(16)
+        academics_ui.wrap_dialog_content(dlg, area)
 
         area.pack_start(Gtk.Label(label=sess['task'] or 'Untitled', xalign=0, wrap=True), False, False, 0)
         outcome_cb = Gtk.ComboBoxText()

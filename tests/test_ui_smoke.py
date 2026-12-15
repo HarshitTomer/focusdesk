@@ -20,6 +20,7 @@ import core
 import goals
 import academics
 import academics_ui
+import planning_ui
 import worklog
 import study
 import desk
@@ -44,6 +45,14 @@ class FakeDesktop:
             'windows': 1,
             'active_app': self.app,
         }
+
+
+def _find_widgets(root, kind):
+    found = [root] if isinstance(root, kind) else []
+    if isinstance(root, Gtk.Container):
+        for child in root.get_children():
+            found.extend(_find_widgets(child, kind))
+    return found
 
 
 class UiSmokeTests(unittest.TestCase):
@@ -137,9 +146,37 @@ class UiSmokeTests(unittest.TestCase):
         self.assertEqual(called, ['open', 'done'])
         with patch.object(GLib, 'timeout_add', return_value=0) as timer:
             prompt = ui.overlay('Focus', 'Task', actions, 4, center=True, transition=True)
-            self.assertEqual(timer.call_args.args[0], 4000)
+            self.assertEqual(timer.call_args.args[0], 3000)
             timer.call_args.args[1]()
             self.assertFalse(prompt.get_visible())
+            warn_prompt = ui.overlay('Partial protection', 'Task', actions, 8, center=True,
+                                     transition=True, warning='Browser offline')
+            self.assertEqual(timer.call_args.args[0], 8000)
+            warn_prompt.destroy()
+
+        mini = ui.MiniTimer(lambda: None, lambda: None)
+        self.addCleanup(mini.destroy)
+        mini.update_time('Focus  24:00', 'CP practice · Closed work')
+        self.assertEqual(mini.timer.get_tooltip_text(), 'CP practice · Closed work')
+        mini.update_time('Focus  23:59')
+        self.assertEqual(mini.timer.get_tooltip_text(), 'Open Focusdesk')
+
+        fake_layer = MagicMock()
+        fake_layer.is_supported.return_value = True
+        fake_layer.Layer.TOP = 1
+        fake_layer.Layer.OVERLAY = 2
+        fake_layer.Edge.TOP = 0
+        fake_layer.Edge.RIGHT = 1
+        fake_layer.KeyboardMode.NONE = 0
+        fake_layer.KeyboardMode.EXCLUSIVE = 1
+        fake_layer.KeyboardMode.ON_DEMAND = 2
+        w = Gtk.Window()
+        self.addCleanup(w.destroy)
+        import gi.repository as gi_repo
+        with patch.object(gi_repo, 'GtkLayerShell', fake_layer, create=True), \
+             patch('gi.require_version'):
+            ui._place_overlay(w, center=True, transition=True)
+        fake_layer.set_keyboard_mode.assert_called_with(w, fake_layer.KeyboardMode.ON_DEMAND)
 
     def test_grid_shift_click_preserves_note_and_plain_click_opens_details(self):
         from types import SimpleNamespace
@@ -236,7 +273,8 @@ class UiSmokeTests(unittest.TestCase):
                 return False
 
             def goal_fields(area):
-                grid = area.get_children()[0]
+                self.assertTrue(_find_widgets(area, Gtk.ScrolledWindow))
+                grid = _find_widgets(area, Gtk.Grid)[0]
                 grid.get_child_at(1, 0).set_text('Practice')
                 grid.get_child_at(1, 1).set_text('Choose one problem')
             GLib.idle_add(respond, 'New goal', goal_fields)
@@ -246,7 +284,7 @@ class UiSmokeTests(unittest.TestCase):
             self.assertTrue(win.next_goal.get_visible())
 
             def log_fields(area):
-                row = next(w for w in area.get_children() if isinstance(w, Gtk.Box) and
+                row = next(w for w in _find_widgets(area, Gtk.Box) if
                            any(isinstance(child, Gtk.SpinButton) for child in w.get_children()))
                 row.get_children()[1].set_value(12)
             GLib.idle_add(respond, 'Log work', log_fields)
@@ -469,7 +507,7 @@ class UiSmokeTests(unittest.TestCase):
             def save_plan():
                 for dialog in Gtk.Window.list_toplevels():
                     if dialog.get_title() == 'Set reminder':
-                        entries = [w for w in dialog.get_content_area().get_children() if isinstance(w, Gtk.Entry)]
+                        entries = _find_widgets(dialog.get_content_area(), Gtk.Entry)
                         entries[-1].set_text('11:15')
                         dialog.response(Gtk.ResponseType.OK)
                         return False
@@ -504,7 +542,7 @@ class UiSmokeTests(unittest.TestCase):
 
             def submit_study(title, changes):
                 dialog = next(d for d in Gtk.Window.list_toplevels() if d.get_title() == title)
-                grid = next(w for w in dialog.get_content_area().get_children() if isinstance(w, Gtk.Grid))
+                grid = _find_widgets(dialog.get_content_area(), Gtk.Grid)[0]
                 for row, value in changes.items():
                     widget = grid.get_child_at(1, row)
                     if isinstance(widget, Gtk.Entry):
@@ -891,7 +929,7 @@ class UiSmokeTests(unittest.TestCase):
 
             def create_slotted_course():
                 dlg = next(d for d in Gtk.Window.list_toplevels() if d.get_title() == 'New course')
-                grid = dlg.get_content_area().get_children()[0]
+                grid = _find_widgets(dlg.get_content_area(), Gtk.Grid)[0]
                 preview_visible.append(grid.get_child_at(1, 4).get_visible())
                 grid.get_child_at(1, 0).set_text('CS 601')
                 grid.get_child_at(1, 1).set_text('Systems')
@@ -911,7 +949,7 @@ class UiSmokeTests(unittest.TestCase):
 
             def edit_room_only():
                 dlg = next(d for d in Gtk.Window.list_toplevels() if d.get_title() == 'Edit course')
-                grid = dlg.get_content_area().get_children()[0]
+                grid = _find_widgets(dlg.get_content_area(), Gtk.Grid)[0]
                 meta_row = grid.get_child_at(1, 2)
                 meta_row.get_children()[1].set_text('LH 305')
                 dlg.response(Gtk.ResponseType.OK)
@@ -920,6 +958,48 @@ class UiSmokeTests(unittest.TestCase):
             GLib.idle_add(edit_room_only)
             win.courses_page.edit_course(created)
             self.assertEqual([s['room'] for s in academics.list_slots(app.db, created['id'])], ['LH 305', 'LH 305'])
+
+            # Study plan renders directly inside box without nested ScrolledWindow and allows starting any today block.
+            plan_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            now_dt = dt.datetime(2026, 12, 15, 10, 15)
+            started_blocks = []
+            b_active = {
+                'start': dt.datetime(2026, 12, 15, 10, 0),
+                'end': dt.datetime(2026, 12, 15, 10, 45),
+                'minutes': 45,
+                'item': {'title': 'Active slot', 'kind': 'work'},
+                'step': '',
+            }
+            b_later = {
+                'start': dt.datetime(2026, 12, 15, 16, 0),
+                'end': dt.datetime(2026, 12, 15, 16, 45),
+                'minutes': 45,
+                'item': {'title': 'Later slot', 'kind': 'work'},
+                'step': '',
+            }
+            b_tmrw = {
+                'start': dt.datetime(2026, 12, 16, 9, 0),
+                'end': dt.datetime(2026, 12, 16, 9, 45),
+                'minutes': 45,
+                'item': {'title': 'Tomorrow slot', 'kind': 'work'},
+                'step': '',
+            }
+            planning_ui.render_plan(plan_box, {'blocks': [b_active, b_later, b_tmrw], 'shortfalls': []},
+                                    started_blocks.append, now=now_dt)
+            self.assertEqual(_find_widgets(plan_box, Gtk.ScrolledWindow), [])
+            today_btns = [b for b in _find_widgets(plan_box, Gtk.Button)
+                          if not b.get_ancestor(Gtk.Expander)]
+            self.assertEqual(len(today_btns), 2)
+            self.assertIn('fd-pill-active', today_btns[0].get_style_context().list_classes())
+            self.assertIn('fd-plain', today_btns[1].get_style_context().list_classes())
+            today_btns[1].clicked()
+            self.assertEqual(started_blocks, [b_later])
+            exps = _find_widgets(plan_box, Gtk.Expander)
+            self.assertEqual(len(exps), 1)
+            exps[0].set_expanded(True)
+            planning_ui.render_plan(plan_box, {'blocks': [b_active, b_later, b_tmrw], 'shortfalls': []},
+                                    started_blocks.append, now=now_dt)
+            self.assertTrue(_find_widgets(plan_box, Gtk.Expander)[0].get_expanded())
 
 
 if __name__ == '__main__':

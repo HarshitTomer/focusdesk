@@ -321,3 +321,27 @@ class ExtensionTests(unittest.TestCase):
         self.js('(() => {\n' + Path('extension/blocked.js').read_text() + '\n})();')
         self.assertEqual(self.js('elements.step.textContent'), 'Check eq 4')
         self.assertEqual(self.js('elements.goal.textContent'), 'Write paper')
+
+    def test_inactive_blocked_tabs_swept_on_policy_activation_and_rule_change(self):
+        self.js("""
+            let swept = [];
+            browser.tabs.query = async () => [
+                {id: 31, active: false, audible: false, url: 'https://youtube.com/watch'},
+                {id: 32, active: false, audible: false, url: 'https://arxiv.org/abs/1'},
+                {id: 33, active: false, audible: false, url: 'https://reddit.com/r/linux'}
+            ];
+            browser.tabs.update = async (id, upd) => swept.push({id, url: upd.url});
+            receive({...current, session: 'activate', profile: 'research',
+                     domains: ['youtube.com'], blocked_sites: []});
+        """)
+        self.assertEqual(self.js('swept.map(x => x.id).join()'), '31')
+        self.assertEqual(self.js('swept[0].url'), 'blocked.html')
+        self.assertEqual(self.js('detours'), '0')
+
+        # Adding a newly blocked site mid-session also sweeps inactive tabs without inflating detours.
+        self.js("""
+            swept = [];
+            receive({...policy, blocked_sites: ['reddit.com']});
+        """)
+        self.assertEqual(self.js('swept.map(x => x.id).join()'), '31,33')
+        self.assertEqual(self.js('detours'), '0')

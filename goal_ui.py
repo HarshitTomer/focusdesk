@@ -2,11 +2,37 @@
 import datetime as dt
 import time
 
-from gi.repository import Gtk, Pango
+from gi.repository import Gdk, Gtk, Pango
 
 import goals
 import worklog
 from core import format_duration
+
+
+def wrap_dialog_content(dialog, widget, max_height=520):
+    limit = max_height
+    display = Gdk.Display.get_default()
+    if display is not None:
+        win = dialog.get_transient_for()
+        gdk_win = win.get_window() if win is not None else None
+        monitor = (
+            display.get_monitor_at_window(gdk_win)
+            if gdk_win is not None
+            else display.get_primary_monitor() or (display.get_monitor(0) if display.get_n_monitors() > 0 else None)
+        )
+        if monitor is not None:
+            geom = monitor.get_geometry()
+            if geom.height > 0:
+                limit = min(limit, max(320, geom.height - 180))
+    limit = max(320, limit)
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    scroll.set_shadow_type(Gtk.ShadowType.NONE)
+    scroll.set_propagate_natural_height(True)
+    scroll.set_max_content_height(limit)
+    scroll.add(widget)
+    dialog.get_content_area().pack_start(scroll, True, True, 0)
+    return scroll
 
 
 def label(text, style='fd-muted'):
@@ -223,13 +249,13 @@ class GoalsPage(Gtk.ScrolledWindow):
         item = item or {}
         gid = item.get('id')
         dlg = Gtk.Dialog(title='Edit goal' if gid else 'New goal', transient_for=self.win, modal=True)
-        dlg.set_default_size(540, 490)
+        dlg.set_default_size(540, -1)
         if gid:
             dlg.add_button('Restore' if item['archived'] else 'Archive', 1)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save goal', Gtk.ResponseType.OK)
         dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
         grid = Gtk.Grid(column_spacing=12, row_spacing=10, margin=18)
-        dlg.get_content_area().add(grid)
+        wrap_dialog_content(dlg, grid)
 
         def field(row, title, widget):
             caption = label(title)

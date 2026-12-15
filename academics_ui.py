@@ -7,6 +7,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 import academics
 import core
 import goal_ui
+from goal_ui import wrap_dialog_content
 import goals
 import worklog
 from core import format_duration
@@ -506,9 +507,8 @@ class TimetablePage(Gtk.ScrolledWindow):
             dlg.add_button('Delete extra class', 3)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
         dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
-        area = dlg.get_content_area()
+        area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         area.set_border_width(16)
-        area.set_spacing(10)
         area.add(label(f"{occ['course_name']}\n{occ['kind']} · {occ['start_time']}–{occ['end_time']}"
                        + (f" · {occ['room']}" if occ['room'] else ''), 'fd-section'))
         status_combo = Gtk.ComboBoxText()
@@ -528,6 +528,7 @@ class TimetablePage(Gtk.ScrolledWindow):
             quick.pack_start(button('Open course folder/link', lambda: self._open_uri(occ['resource']), 'fd-pill'), False, False, 0)
         if quick.get_children():
             area.add(quick)
+        wrap_dialog_content(dlg, area)
         dlg.show_all()
         res = dlg.run()
         chosen = status_combo.get_active_id() or ''
@@ -579,7 +580,7 @@ class TimetablePage(Gtk.ScrolledWindow):
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save slot', Gtk.ResponseType.OK)
         dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
         grid = Gtk.Grid(column_spacing=12, row_spacing=10, margin=18)
-        dlg.get_content_area().add(grid)
+        wrap_dialog_content(dlg, grid)
 
         def field(row, title, widget):
             lbl = label(title)
@@ -657,7 +658,7 @@ class TimetablePage(Gtk.ScrolledWindow):
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Add class', Gtk.ResponseType.OK)
         dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
         grid = Gtk.Grid(column_spacing=12, row_spacing=10, margin=18)
-        dlg.get_content_area().add(grid)
+        wrap_dialog_content(dlg, grid)
 
         def field(row, title, widget):
             grid.attach(label(title), 0, row, 1, 1)
@@ -1041,7 +1042,7 @@ class CoursesPage(Gtk.ScrolledWindow):
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
         dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
         grid = Gtk.Grid(column_spacing=12, row_spacing=10, margin=18)
-        dlg.get_content_area().add(grid)
+        wrap_dialog_content(dlg, grid)
 
         def field(row, title, widget):
             grid.attach(label(title), 0, row, 1, 1)
@@ -1120,7 +1121,7 @@ class CoursesPage(Gtk.ScrolledWindow):
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save course', Gtk.ResponseType.OK)
         dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
         grid = Gtk.Grid(column_spacing=12, row_spacing=10, margin=18)
-        dlg.get_content_area().add(grid)
+        wrap_dialog_content(dlg, grid)
 
         def field(row, title, widget):
             lbl = label(title)
@@ -1447,7 +1448,7 @@ class TasksPage(Gtk.ScrolledWindow):
         save_btn.set_can_default(True)
         dlg.set_default_response(Gtk.ResponseType.OK)
         grid = Gtk.Grid(column_spacing=12, row_spacing=10, margin=18)
-        dlg.get_content_area().add(grid)
+        wrap_dialog_content(dlg, grid)
 
         def field(row, title, widget, target=grid):
             lbl = label(title)
