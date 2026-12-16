@@ -1,36 +1,74 @@
-# Focusdesk · Next improvements
+# Focusdesk · Next phase
 
-## 1. Make the suggested timer match the day
+**Goal** — Open Focusdesk, identify the next useful action in two seconds and start it in one deliberate action. After an interruption, come back to the same work without reconstructing context.
 
-Study Plan reserves lunch and snacks. Next Up checks lunch only when a later class exists, and the shortcut uses the saved duration even when the dashboard shows a different selection. A break button displays a task but asks Next Up to choose again when clicked.
+This is a plan for the release after `904b242`. The [daily guide](docs/daily-use.md) describes the shipped app. Start with the first unchecked item. Record observed problems and skip changes where the existing behavior already passes.
 
-- Share the timetable and meal boundaries across Study Plan, Next Up, the panel, `focusdesk next` and break suggestions. Keep the ten-minute walk to class. Reserve 12:30–14:00 and 17:00–17:30 for meals when suggesting work. Keep a deliberate manual timer available.
-- Show the actual duration on the suggested action, for example **Start · 15 min** with **CS 747 at 14:00** nearby. Use the dashboard selection for its buttons and shortcut, and the saved duration for the CLI and panel. A shortened timer applies once.
-- Bind a named button to its displayed work, assessment or goal ID. Recheck readiness and time on activation. If the task was completed, snoozed or blocked, refresh the suggestion and leave the timer idle. The generic Next Up shortcut can still choose the latest priority.
+| Order | Work | Ready to move on when |
+| --- | --- | --- |
+| P0 | Reliability on COSMIC | Sleep, lock, restart and browser reconnect preserve work and release protection correctly. |
+| P1 | Morning, interruption and evening flows | One task survives the entire day, including a restart, with no duplicate reminders. |
+| P1 | Compact layouts and dark appearance | Core actions work at laptop and split-screen sizes with keyboard or mouse. |
+| P2 | Semester planning | Next Up, Study Plan and Radar agree about deadlines, workload and attendance. |
+| P2 | Maintainability | Measured refresh costs fall without changing user-visible behavior. |
 
-**Acceptance** — At 09:00 before a 09:30 lecture, a 25-minute suggestion fits to 15 minutes. At 12:25 with no afternoon class, the suggestion leaves lunch free. At 17:05 a break ends quietly. Changing the task ranking while the break screen is open never starts an unexpected task. Check cancelled classes, a three-hour lab and a short gap between lectures.
+## 1 · P0 — Trust the timer through interruptions
 
-## 2. Make interruptions easy to recover from
+- [ ] **Establish a device baseline.** Record the build ID, COSMIC version, display scale, browser family and installation type. Use a disposable task, a short timer and a separate test profile. Run the matrix below before changing lifecycle code. Record pass, fail or untested and the exact transition that failed. Keep task text, URLs and personal activity out of diagnostics.
+- [ ] **Reconcile once on wake.** Trace `desk.py` through `_recover`, `step`, `_recover_expired_focus`, `schedule` and `_break_handoff`. Reconcile the guard and session before selecting a prompt. Use work ID and session start to reject callbacks from a previous attempt. Never infer Done from elapsed time.
+- [ ] **Resolve competing prompts.** Keep protection failures visible. For routine prompts, prioritize an imminent class over a fresh work reminder, then a break handoff, then an optional nudge. Keep displaced work in Today’s log. Respect explicit automatic schedules and their class-pause setting. Never replay an overdue automatic start.
 
-The daily guide describes **Waiting on** during a break. The control currently appears during focus, and marking **Blocked** alone can leave the same work eligible for another timer.
+| Device exercise | Expected result |
+| --- | --- |
+| Start Research, lock, unlock before expiry, then restart the dashboard | One live attempt, correct remaining time, no repeat workspace launch. Panel and floating timer agree. |
+| Suspend across focus and break expiry, wake during class, then unlock at lunch | No burst of overlays, stale break prompt or late automatic start. History excludes time beyond the valid attempt. |
+| Restart the service during a timer, then repeat after expiry | A matching guard resumes once. Interrupted work offers recovery with its saved step. No duplicate session or invented result. |
+| Start Closed Work, disconnect and reconnect the browser | Coverage reflects missing protection and clears on reconnect. An unavailable prerequisite produces an actionable setup path. |
+| In Chromium and Firefox, type an unsaved thought, refresh policy, try a research peek and let it expire | Draft and focus survive. The exception expires on time. Saving once creates one thought. |
+| Finish normally, use emergency release, then test guard expiry after the app exits | Restrictions clear in each case. Unrelated hosts entries remain intact. Verify rollback failures with isolated fixtures. |
+| Type in an editor as a reminder appears | The editor keeps keyboard focus. The overlay accepts input only after deliberate interaction. |
 
-- After **Blocked**, offer **Waiting on…** inline beside the next-action field. Keep it optional. A task that needs a smaller step can still continue. A task waiting for someone leaves the ready list until unblocked.
-- Save the result and next action before changing tasks. Carry the same work ID, checklist, goal and workspace through **Unblock → Continue**. Preserve draft text when a dialog is cancelled or the user switches tabs.
-- When a reminder collides with a class or another prompt, keep it accessible in Today’s log. Distinguish a reminder actually shown from one quietly held back. A reminder snoozed into a class should stay quiet through the class and lunch.
+**Evidence** — Add fixed-clock cases to `tests/test_recovery.py` and `tests/test_app.py` for observed failures. Use `test_guard.py`, `test_cosmic.py` and `test_extension.py` for component behavior. A virtual GTK display cannot certify a COSMIC session.
 
-**Acceptance** — Capture a blocker using only the keyboard, switch tabs, restart, unblock and resume the same assignment. Verify one work item, separate timer attempts and intact notes. Repeat with two identically named tasks. Check lock, sleep and overlapping reminders without a burst of prompts on return.
+## 2 · P1 — Carry one task through the day
 
-## 3. Shorten the semester review loop
+- [ ] **Morning.** Reuse the Ready form and Next Up. Preserve typed text and an explicit selection first. Otherwise show an interrupted task with its saved next step, then a due commitment, then the highest-ranked ready item. Show a future reminder as upcoming until it is due. Reuse `worklog.next_up(ready_only=True)` for suggestions. Keep the generic shortcut free to choose the current priority.
+- [ ] **Starting.** Make the task, first step, protection profile and actual duration legible before activation. Keep **Just 10 min**, timetable fits and shortened Study Plan starts temporary. Check the next ordinary start and the saved CLI default after each. Preserve opt-in workspace opening for manual starts only.
+- [ ] **Finding work.** In `ui.py`, review `palette_items` and `_palette_match_score`. Put exact names and course codes ahead of partial matches. Use recent explicit selections to break ties. Distinguish identical titles with course, due date or next step. Keep query and highlighted ID stable across refreshes. Escape returns to the original field.
+- [ ] **Getting unstuck.** Keep **Stuck? → Make it smaller** editable. Cancel leaves the previous step intact. **Waiting on…** removes work from suggestions until unblocked. Preserve text, cursor and selection through tab switches, minute ticks and cancelled dialogs. If a timer changes while a dialog is open, never apply it to another attempt.
+- [ ] **Evening.** Use **Today’s log → Tomorrow** to set one next action and an editable time. Keep automatic start off by default. Show an existing reminder before replacement. No mandatory wrap-up dialog.
 
-- Use the timetable’s 14-day lookback for the unmarked-class count on Focus, which currently uses seven days. Open the first outstanding occurrence from Focus or Attendance Watch. Keep the list expanded and preserve scroll position after each mark. Give keyboard users a way to mark Present and undo a mistake while preserving the note.
-- Carry the work or assessment ID and deadline alongside the title and missing minutes in each Study Plan shortfall. Open the corresponding editor directly, even for duplicate titles. Recompute the plan and Radar after an estimate, deadline or completion changes.
-- In Today’s log, let the user set the first action for tomorrow on an unfinished item. Reuse the existing reminder editor with automatic start off by default. Show the saved action on return. Keep this user-initiated.
+**Walkthrough** — Create two tasks named “Submit lab” in different courses. Start one, add a checklist step, record Progress, block it, switch tabs and restart. Unblock and continue, then schedule tomorrow. Reopen before and after the scheduled time. Expect one work ID, separate attempts, the original goal and workspace, intact saved notes, one pending reminder before it fires and no edits to the other task.
 
-**Acceptance** — Starting from Focus, resolve three missing attendance marks across two weeks, correct one, adjust an unrealistic assignment estimate and prepare tomorrow’s first step. Complete the flow with the keyboard. Check the next morning after a restart for a single task and reminder.
+## 3 · P1 — Make the interface easier to scan
 
-## Verification and rollout
+- [ ] **Responsive layout.** Capture Ready, Active, Break, Tasks and Timetable at 1366×768, 1024×768 and a 680×720 split-screen target. Check 100% and 150% scaling. At narrow widths collapse secondary navigation first, wrap controls before truncating titles and keep the timer, primary action and emergency release reachable. Allow horizontal scrolling inside a wide timetable only. Keep the list view available.
+- [ ] **Dark appearance.** Follow the GTK theme preference. Define shared colors for surfaces, text, selection, warnings and focus rings in `ui.py:APP_CSS`. Check Cairo drawings, course tiles, overlays, popovers and the blocked page. Pair every important color with text or a symbol. Target 4.5:1 contrast for normal text.
+- [ ] **Protection clarity.** Distinguish browser offline, missing window access, guard failure and paused activity tracking. Show one specific next action in the existing footer or Setup page. A paused tracker must never imply that protection is off.
+- [ ] **Keyboard pass.** Test Tab, Shift+Tab, Enter, Space and Escape across Timer, Stuck?, task menus and dialogs. Check long titles, empty lists and enlarged text. Preserve focus and scroll after a mark or refresh. Keep shortcuts and accessible names discoverable.
 
-Ship each numbered pass separately. Cover the time boundaries with a fixed local clock, task identity with SQLite fixtures, and keyboard focus and scroll position with GTK smoke tests. Run the full suite once after integration. On Pop!_OS COSMIC, check lock and wake, non-stealing overlays, panel and floating timer, and a real session with Chromium and Firefox. Check browser reconnect, unsaved thoughts and lease expiry. Keep calendar management with Muse and keep class endings free of review prompts.
+**Acceptance** — Complete capture → start → smaller step → break → save → continue without a mouse. Repeat with a long course name in both themes. Check GTK3 CSS parsing with `test_css_loads_cleanly` and verify the controls in `tests/test_ui_smoke.py`.
+
+## 4 · P2 — Make semester decisions consistent
+
+- [ ] **Compare effort with time left.** Use the earlier of the personal and linked assessment deadlines. Deduct recorded timer and manual work once. Compare remaining effort with usable time before the deadline after class travel, meals, appointments, breaks and daily limits. Show unknown estimates as estimates. Use a shortfall to break ties within the same urgency group before considering wider ranking changes.
+- [ ] **Explain the shortage.** In the existing Study Plan row, show a concrete reason such as “90 min remaining · 40 min free before Fri 16:00 · 50 min short”. Keep direct task and assessment editors. Recompute Next Up, Study Plan and Radar after a save, completion or cancellation. Never change a deadline or book time automatically.
+- [ ] **Attendance.** Use the same 14-day lookback everywhere. Distinguish unknown attendance from absence. Show how many classes can be missed or must be attended to meet the target. Open the relevant occurrence from Attendance Watch. Preserve notes and undo.
+
+**Fixtures** — Check a cancelled lecture, back-to-back classes ending at 12:30, a 14:00–17:00 lab, an assessment with linked prep, overlapping commitments, a changed deadline and a course with no marked classes. Verify duplicate titles by ID. At 09:00 before a 09:30 class, a 25-minute suggestion still fits to 15 minutes. At 12:25 and 17:05 keep meal time free. Manual timers remain available.
+
+## 5 · P2 — Reduce refresh work and keep changes reviewable
+
+- [ ] Measure SQLite statement count, refresh time and widget rebuilds for idle ticks, minute changes, tab switches and edits. Use the same sample semester before and after. A steady countdown should update the clock without rebuilding task lists.
+- [ ] Start with the most expensive measured path. Invalidate only affected pages, retain midnight rollover and refresh visible time-sensitive content after wake. Keep draft state separate from rendered widgets.
+- [ ] Extract one cohesive part of `ui.py` at a time, beginning with the launcher or Ready controls. Keep lifecycle decisions in `desk.py` and ranking in `worklog.py`. Update installer and build identity lists for new desktop modules. Separate behavior changes from file moves.
+
+## Delivery checklist
+
+- [ ] Ship in the order above, in focused commits. Review diffs and update the daily guide wherever a control moves. Preserve the existing data and workflows. Use `PRAGMA table_info` for any required idempotent SQLite column migration.
+- [ ] Keep GTK3 CSS valid, Wayland overlays `ON_DEMAND`, and Chrome MV3 and Firefox MV2 compatible. Guard session storage with `api.storage && api.storage.session`. Preserve guard rollback, panel countdown, auto-hide and optional Closed Work browser minimization.
+- [ ] Run `python3 -m unittest discover -s tests -v` once after integration. Fix regressions and rerun affected checks. Record the tested commit, results, skipped checks and remaining device checks separately.
+- [ ] Keep calendar management with Muse. No post-class review popups, new dashboards, gamification or background telemetry. Keep the existing experiment below optional and outside the release criteria.
 
 ## Existing experiment · Does Focusdesk help me finish?
 
