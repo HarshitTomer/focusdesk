@@ -254,7 +254,7 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
     morning = dt.datetime.combine(today, _DAY_START)
     day_free[0] = [(max(start, morning), end) for start, end in day_free[0] if end > morning]
 
-    queue = worklog.next_up(db, now=now_dt, ready_only=True, limit=None)
+    queue = worklog.next_up(db, now=now_dt, ready_only=True, limit=None, respect_pin=False)
     topics_cache = {}
     blocks = []
     shortfalls = []

@@ -7,6 +7,7 @@ from gi.repository import Gdk, Gtk, Pango
 import goals
 import worklog
 from core import format_duration
+from date_time_ui import DatePicker, TimePicker
 
 
 def wrap_dialog_content(dialog, widget, max_height=580):
@@ -301,10 +302,10 @@ class GoalsPage(Gtk.ScrolledWindow):
             btn.get_style_context().add_class('fd-mini')
             days.add(btn)
         field(3, 'Days', days)
-        reminder = field(4, 'Reminder', Gtk.Entry(text=item.get('reminder',''), placeholder_text='HH:MM  ·  optional'))
+        reminder = field(4, 'Reminder', TimePicker(item.get('reminder', ''), optional=True))
         auto = Gtk.CheckButton(label='Start 10 min of Research automatically', active=bool(item.get('automatic')))
         grid.attach(auto, 1, 5, 1, 1)
-        end = field(6, 'End date', Gtk.Entry(text=item.get('until_day',''), placeholder_text='YYYY-MM-DD  ·  optional'))
+        end = field(6, 'End date', DatePicker(item.get('until_day', ''), optional=True))
         hint = label('Mark work Done to count a result.\nReminders stop when you meet the target.')
         hint.set_line_wrap(False)
         grid.attach(hint, 0, 7, 2, 1)

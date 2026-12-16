@@ -898,7 +898,7 @@ def next_class_today(db, now=None):
     return upcoming[0] if upcoming else None
 
 
-_FOCUS_DURATIONS = (60, 45, 30, 25, 15, 10)
+_FOCUS_DURATIONS = (360, 300, 240, 180, 120, 90, 60, 45, 30, 25, 15, 10)
 
 
 CLASS_BUFFER_MINUTES = 10

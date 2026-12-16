@@ -19,7 +19,7 @@ LEASE = Path('/run/focusdesk/lease')
 JOURNAL = Path('/var/lib/focusdesk/hosts-transaction')
 MARK = b' # managed by focusdesk'
 NAME = re.compile(r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$')
-MAX_LEASE_MINUTES = 180
+MAX_LEASE_MINUTES = 360
 
 
 def atomic(path, data, mode):
@@ -165,8 +165,8 @@ class Guard:
                     raise ValueError('Invalid remaining focus time')
             else:
                 minutes = msg.get('minutes')
-                if type(minutes) is not int or not 1 <= minutes <= 120:
-                    raise ValueError('Choose 1 to 120 minutes')
+                if type(minutes) is not int or not 1 <= minutes <= MAX_LEASE_MINUTES:
+                    raise ValueError(f'Choose 1 to {MAX_LEASE_MINUTES} minutes')
                 seconds = minutes * 60
             end = int(time.time()) + seconds
             atomic(self.lease_path, str(end).encode(), 0o600)

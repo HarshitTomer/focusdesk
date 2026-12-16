@@ -648,7 +648,6 @@ class App:
             actions.append(('Open work', lambda: self.open_resource(wid)))
         else:
             actions.append(('Start working', None))
-        actions.append(('Make it smaller', lambda: self.simplify(wid)))
         if warnings:
             actions.append(('Open Setup', self._open_setup))
         overlay('Partial protection' if warnings else 'Focus started', task, actions,
@@ -717,8 +716,8 @@ class App:
             return
         now = now or dt.datetime.now()
         window = academics.suggestion_window(self.db, now)
-        minutes = academics.fit_focus_minutes(window, minutes or self.cfg['minutes'])
-        if not minutes:
+        requested = minutes or self.cfg['minutes']
+        if not academics.fit_focus_minutes(window, requested):
             if window.get('in_meal'):
                 self._confirmation(window['label'], f"Free until {window['ends_at']}")
             elif window['in_class']:
@@ -732,6 +731,7 @@ class App:
         for item in items:
             if candidate and worklog.candidate_key(candidate) != worklog.candidate_key(item):
                 continue
+            minutes = worklog.suggestion_minutes(item, window, requested)
             wid = item['work_id']
             if item['kind'] == 'goal':
                 pending = goals.pending_today(self.db, item['goal_id'])
@@ -894,16 +894,6 @@ class App:
         if work_id and self.state.get('work_id') == work_id and self.state.get('phase') == 'focus':
             self._show_focus()
             self.window.make_smaller()
-
-    def shrink_scheduled(self, work_id):
-        item = worklog.get(self.db, work_id)
-        if not item:
-            return
-        if not item['action']:
-            self.update_work(work_id, action=worklog.smaller_step(item['task']))
-        self._show_focus()
-        if self.window:
-            self.window.focus_smaller(work_id)
 
     def toggle_focus_pause(self):
         return self.resume_focus() if self.state.get('phase') == 'paused' else self.pause_focus()
@@ -1460,7 +1450,6 @@ class App:
                 self.schedule_action(key, 'requested')
             actions.append(('Open work', open_and_start))
         actions.extend([
-            ('Make it smaller', lambda: self.shrink_scheduled(item['id'])),
             ('Snooze 10 min', lambda: self.schedule_action(key, 'snoozed')),
             ('Skip', lambda: self.schedule_action(key, 'skipped')),
         ])

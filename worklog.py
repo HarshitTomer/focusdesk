@@ -56,6 +56,11 @@ def migrate(db):
             automatic INTEGER NOT NULL,
             decision TEXT NOT NULL DEFAULT 'planned'
         );
+        CREATE TABLE IF NOT EXISTS next_up_pin (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            kind TEXT NOT NULL,
+            item_id INTEGER NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS appointment_due ON appointments(decision, due);
         CREATE INDEX IF NOT EXISTS appointment_work ON appointments(work_id);
     """)
@@ -321,7 +326,7 @@ def summary(db, since):
     planned = rows(db, """
         SELECT w.id, w.outcome, w.first_work, min(a.planned) AS planned
         FROM work_items w JOIN appointments a ON a.work_id=w.id
-        WHERE a.planned BETWEEN ? AND ? AND a.decision NOT IN ('replaced','cancelled')
+        WHERE a.planned BETWEEN ? AND ? AND a.decision NOT IN ('replaced','cancelled','cleared')
         GROUP BY w.id
     """, (since, int(time.time())))
     if not planned:
@@ -345,6 +350,12 @@ def book(db, work_id, planned, automatic, key=None):
         db.execute('INSERT INTO appointments(key, work_id, planned, due, automatic) VALUES (?,?,?,?,?)',
                    (key, work_id, planned, planned, int(automatic)))
     return key
+
+
+def clear_reminder(db, work_id):
+    with db:
+        db.execute(f"UPDATE appointments SET decision='cleared' WHERE work_id=? AND decision IN {PENDING_SQL}",
+                   (work_id, *PENDING_DECISIONS))
 
 
 def appointment(db, key):
@@ -409,7 +420,7 @@ def smaller_step(task):
 def erase(db):
     with db:
         for table in ('study_days', 'timer_breaks', 'focus_pauses', 'sessions', 'activity', 'events', 'appointments',
-                      'work_items', 'goals', 'subtasks', 'parking_lot'):
+                      'work_items', 'goals', 'subtasks', 'parking_lot', 'next_up_pin'):
             db.execute(f'DELETE FROM {table}')
         for table in ('attendance_log', 'class_overrides', 'assessments'):
             if _has_table(db, table):
@@ -487,7 +498,26 @@ def candidate_key(item):
     return kind, item[kind + '_id']
 
 
-def next_up(db, now=None, limit=6, *, ready_only=False):
+def pinned_candidate(db):
+    return db.execute('SELECT kind, item_id FROM next_up_pin WHERE singleton=1').fetchone()
+
+
+def set_pinned_candidate(db, item):
+    with db:
+        if item is None:
+            db.execute('DELETE FROM next_up_pin WHERE singleton=1')
+        else:
+            db.execute('INSERT OR REPLACE INTO next_up_pin VALUES (1, ?, ?)', candidate_key(item))
+
+
+def suggestion_minutes(item, window, minutes):
+    from academics import fit_focus_minutes
+
+    remaining = item.get('remaining_minutes')
+    return fit_focus_minutes(window, min(minutes, remaining) if remaining else minutes)
+
+
+def next_up(db, now=None, limit=6, *, ready_only=False, respect_pin=True):
     """Build a deduplicated, urgency-ranked queue across work items, assessments, and goals."""
     if limit is not None and limit <= 0:
         return []
@@ -534,6 +564,13 @@ def next_up(db, now=None, limit=6, *, ready_only=False):
         import goals
         goal_reports = goals.reports(db, now=now_ts)
         inactive_goals = {g['id'] for g in goal_reports if not g['current']}
+
+    daily_minutes_left = {
+        goal['id']: (goal['required'] - goal['progress'] + 59) // 60
+        for goal in goal_reports
+        if goal['current'] and goal['due'] and not goal['met']
+        and goal['period'] == 'daily' and goal['unit'] == 'minutes'
+    }
 
     candidates = []
     open_work_ids = set()
@@ -749,7 +786,17 @@ def next_up(db, now=None, limit=6, *, ready_only=False):
             covered_goals.add(gid)
             if entry['kind'] == 'goal' or src == 'goal reminder':
                 goal_kind_seen.add(gid)
+        if gid in daily_minutes_left:
+            entry['remaining_minutes'] = daily_minutes_left[gid]
         result.append(entry)
-        if limit is not None and len(result) >= limit:
-            break
-    return result
+
+    pinned = pinned_candidate(db) if respect_pin else None
+    if pinned:
+        kind, item_id = pinned
+        # An assessment or goal can become linked work after its first start.
+        index = next((i for i, item in enumerate(result) if candidate_key(item) == pinned), None)
+        if index is None and kind != 'work':
+            index = next((i for i, item in enumerate(result) if item.get(f'{kind}_id') == item_id), None)
+        if index is not None:
+            result.insert(0, result.pop(index))
+    return result[:limit]

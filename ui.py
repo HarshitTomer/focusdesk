@@ -17,6 +17,7 @@ import goals
 import goal_ui
 import academics
 import academics_ui
+from date_time_ui import DatePicker, TimePicker
 
 from core import (
     domain_match,
@@ -362,6 +363,7 @@ def _place_overlay(w, *, center=False, transition=False, pill=False):
     if center or transition:
         mode = getattr(Layer.KeyboardMode, 'ON_DEMAND', mode)
     Layer.set_keyboard_mode(w, mode)
+    return True
 
 
 class MiniTimer(Gtk.Window):
@@ -413,7 +415,7 @@ class MiniTimer(Gtk.Window):
 def distraction_overlay(app, app_name):
     """A held timer owns this prompt independently of transient notifications."""
     w = Gtk.Window(title='Focus paused')
-    _place_overlay(w, center=True, transition=True)
+    layer_backed = _place_overlay(w, center=True, transition=True)
     w.get_style_context().add_class('fd-toast')
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=22)
     w.add(box)
@@ -427,7 +429,8 @@ def distraction_overlay(app, app_name):
     entry = Gtk.Entry(placeholder_text='Save a thought for later…', max_length=240)
     entry.get_accessible().set_name('Thought for later')
     capture.pack_start(entry, True, True, 0)
-    hint = goal_ui.label('Enter to return   ·   Esc to stay paused')
+    hint = goal_ui.label('Enter to return   ·   Esc to stay paused' if not layer_backed else '')
+    hint.set_no_show_all(bool(layer_backed))
 
     def save():
         text = entry.get_text().strip()
@@ -435,14 +438,17 @@ def distraction_overlay(app, app_name):
             return True
         if not app.park_thought(text):
             hint.set_text('Could not save. Copy your thought or try again.')
+            hint.show()
             return False
         entry.set_text('')
-        hint.set_text('Saved for later. Press Enter to return.')
+        hint.set_text('Saved for later.' if layer_backed else 'Saved for later. Press Enter to return.')
+        hint.show()
         return True
 
     def resume():
         if save() and not app.resume_focus():
             hint.set_text('Still paused. Check Setup in Focusdesk.')
+            hint.show()
 
     def leave(adjust=False):
         if save():
@@ -456,8 +462,9 @@ def distraction_overlay(app, app_name):
     def changed(e):
         writing = bool(e.get_text().strip())
         save_btn.set_sensitive(writing)
-        hint.set_text('Enter to save   ·   Ctrl+Enter to save and return' if writing else
-                      'Enter to return   ·   Esc to stay paused')
+        if not layer_backed:
+            hint.set_text('Enter to save   ·   Ctrl+Enter to save and return' if writing else
+                          'Enter to return   ·   Esc to stay paused')
 
     entry.connect('changed', changed)
     entry.connect('activate', lambda e: save() if e.get_text().strip() else resume())
@@ -494,7 +501,7 @@ def overlay(title, message, actions=(), duration=7, *, detail='', center=False,
     dismiss_popup()
     w = Gtk.Window(title='Focusdesk')
     _current_popup = w
-    _place_overlay(w, center=center, transition=center and transition)
+    layer_backed = _place_overlay(w, center=center, transition=center and transition)
     w.set_size_request(510 if center else 370, -1)
     w.get_style_context().add_class('fd-toast')
     if center:
@@ -527,9 +534,11 @@ def overlay(title, message, actions=(), duration=7, *, detail='', center=False,
     line(detail, 'fd-muted', 54 if center else 40)
     keys = {}
     if center:
-        hint = 'Enter or Esc to dismiss' if transition or not actions else 'Enter · ' + actions[0][0] + '     Esc · Dismiss'
-        line(hint, 'fd-muted', 54)
         keys = {Gdk.KEY_1 + i: fn for i, (_, fn) in enumerate(shortcuts or actions[:3])}
+        if not layer_backed:
+            hint = 'Enter or Esc to dismiss' if transition or not actions else (
+                'Enter · ' + actions[0][0] + '     Esc · Dismiss')
+            line(hint, 'fd-muted', 54)
 
     def invoke(callback):
         w.destroy()
@@ -539,12 +548,15 @@ def overlay(title, message, actions=(), duration=7, *, detail='', center=False,
     def keypress(_, event):
         if event.state & Gtk.accelerator_get_default_mod_mask():
             return False
-        if event.keyval == Gdk.KEY_Escape:
+        key = event.keyval
+        if Gdk.KEY_KP_1 <= key <= Gdk.KEY_KP_3:
+            key = Gdk.KEY_1 + key - Gdk.KEY_KP_1
+        if key == Gdk.KEY_Escape:
             w.destroy()
-        elif event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+        elif key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not layer_backed:
             invoke(None if transition or not actions else actions[0][1])
-        elif event.keyval in keys:
-            invoke(keys[event.keyval])
+        elif key in keys:
+            invoke(keys[key])
         else:
             return False
         return True
@@ -561,31 +573,56 @@ def overlay(title, message, actions=(), duration=7, *, detail='', center=False,
         box.add(row)
         for caption, fn in chunk:
             number = next((key - Gdk.KEY_1 + 1 for key, cb in keys.items() if cb is fn), None)
-            if number:
+            if number and not layer_backed:
                 caption = f'{number}  {caption}'
             style = 'suggested-action' if actions and fn is actions[0][1] else 'fd-plain'
             row.add(make_button(caption, lambda cb=fn: invoke(cb), style))
 
     timeout = None
+    hovered = False
+    closed = False
+    timeout_sec = max(duration, 12) if duration and transition and (actions or shortcuts) else duration
+
+    def cancel_timer():
+        nonlocal timeout
+        if timeout is not None:
+            GLib.source_remove(timeout)
+            timeout = None
 
     def cleanup(_window):
         global _current_popup
+        nonlocal closed
+        closed = True
         if _current_popup is w:
             _current_popup = None
-        if timeout:
-            GLib.source_remove(timeout)
+        cancel_timer()
 
     def expire():
         nonlocal timeout
         timeout = None
         w.destroy()
+        return GLib.SOURCE_REMOVE
+
+    def sync_timer(*_args):
+        nonlocal timeout
+        cancel_timer()
+        if timeout_sec and not closed and not hovered and not w.is_active():
+            timeout = GLib.timeout_add(timeout_sec * 1000, expire)
+
+    def pointer_crossing(_window, event):
+        nonlocal hovered
+        if event.detail != Gdk.NotifyType.INFERIOR:
+            hovered = event.type == Gdk.EventType.ENTER_NOTIFY
+            sync_timer()
         return False
 
+    w.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+    w.connect('enter-notify-event', pointer_crossing)
+    w.connect('leave-notify-event', pointer_crossing)
+    w.connect('notify::is-active', sync_timer)
     w.connect('destroy', cleanup)
     w.show_all()
-    if duration or center:
-        timeout_sec = (min(duration, 3) if duration else 3) if (transition and not warning) else (duration or 7)
-        timeout = GLib.timeout_add(timeout_sec * 1000, expire)
+    sync_timer()
     return w
 
 
@@ -780,7 +817,6 @@ def palette_items(db, query='', phase=None, extended=False):
         caption = 'Resume focus' if phase == 'paused' else 'Pause focus'
         commands.append((caption, 'Timer and blocking  ·  Ctrl+Space', 'toggle_focus', None))
         commands.append(('End session early', 'Release focus rules and end the session', 'end_early', None))
-        commands.append(('Make it smaller', 'Set a smaller concrete next action', 'make_smaller', None))
     commands.append(('Park a thought', 'Save an idea for later without switching tasks', 'park_thought', None))
     for page_idx, tab_name, tab_desc in PALETTE_TABS:
         commands.append((f'Switch to {tab_name}', tab_desc, 'switch_tab', page_idx))
@@ -1042,7 +1078,7 @@ class DashboardWindow(Gtk.Window):
         form.pack_start(self.first_entry, False, False, 0)
         self.plan_details = Gtk.MenuButton()
         self.plan_details.get_style_context().add_class('fd-options')
-        self.plan_details.set_tooltip_text('Change timer, break, protection or goal')
+        self.plan_details.set_tooltip_text('Change timer, break or goal')
         settings = Gtk.Popover()
         self.plan_details.set_popover(settings)
         options = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=14)
@@ -1057,11 +1093,11 @@ class DashboardWindow(Gtk.Window):
         dur_row = Gtk.Box(spacing=6)
         options.add(styled(Gtk.Label(label='Focus minutes', xalign=0), 'fd-section'))
         self.preset_btns = {}
-        for mins, caption in ((10, '10'), (25, '25'), (45, '45'), (50, '50'), (90, '90')):
+        for mins, caption in ((10, '10'), (25, '25'), (60, '60'), (120, '120'), (240, '240'), (360, '360')):
             btn = make_button(caption, lambda m=mins: self._set_duration(m), 'fd-pill')
             self.preset_btns[mins] = btn
             dur_row.pack_start(btn, False, False, 0)
-        self.minutes_spin = Gtk.SpinButton.new_with_range(1, 120, 1)
+        self.minutes_spin = Gtk.SpinButton.new_with_range(1, core.MAX_FOCUS_MINUTES, 1)
         self.minutes_spin.set_value(self.app.cfg['minutes'])
         self.minutes_spin.connect('value-changed', self._on_minutes_spin)
         dur_row.pack_start(self.minutes_spin, False, False, 0)
@@ -1069,7 +1105,7 @@ class DashboardWindow(Gtk.Window):
         options.pack_start(dur_row, False, False, 0)
         rest_row = Gtk.Box(spacing=6)
         rest_row.add(Gtk.Label(label='Break minutes', xalign=0))
-        self.break_spin = Gtk.SpinButton.new_with_range(1, 120, 1)
+        self.break_spin = Gtk.SpinButton.new_with_range(1, core.MAX_BREAK_MINUTES, 1)
         self.break_spin.set_value(self.app.cfg['break_minutes'])
         self.break_spin.connect('value-changed', self._on_break_spin)
         self.break_spin.get_accessible().set_name('Break minutes')
@@ -1077,22 +1113,20 @@ class DashboardWindow(Gtk.Window):
         options.add(rest_row)
         options.add(Gtk.Separator())
 
-        # Profile selector
-        prof_row = Gtk.Box(spacing=8)
-        prof_row.pack_start(styled(Gtk.Label(label='Mode', xalign=0), 'fd-section'), True, True, 0)
+        # Direct protection mode controls
+        prof_row = Gtk.Box(spacing=6)
         self.prof_btns = {}
         for key, label in (('research', 'Research'), ('closed', 'Closed work')):
-            btn = make_button(label, lambda p=key: self._set_profile(p), 'fd-pill')
+            btn = make_button(label, lambda p=key: self._set_profile(p, remember=True), 'fd-pill')
+            btn.set_tooltip_text('Block distracting sites and apps' if key == 'research'
+                                 else 'Allow only approved sites and apps')
             self.prof_btns[key] = btn
             prof_row.pack_start(btn, False, False, 0)
         self.min_browsers_toggle = Gtk.CheckButton(label='Minimize browsers')
         self.min_browsers_toggle.set_tooltip_text('Minimize browsers during Closed work')
         self.min_browsers_toggle.set_active(self.app.cfg.get('minimize_browsers_in_closed', core.BASE['minimize_browsers_in_closed']))
         self.min_browsers_toggle.connect('toggled', self._on_focus_min_browsers_toggled)
-        self.prof_desc = Gtk.Label(xalign=0, wrap=True, max_width_chars=42)
-        self.prof_desc.get_style_context().add_class('fd-muted')
-        options.add(prof_row)
-        options.add(self.prof_desc)
+        form.pack_start(prof_row, False, False, 0)
         options.add(self.min_browsers_toggle)
 
         start_row = Gtk.Box(spacing=8)
@@ -1136,10 +1170,7 @@ class DashboardWindow(Gtk.Window):
         self.advance_btn = make_button('Step done', self.app.advance, 'suggested-action')
         self.open_btn = make_button('Open work', lambda: self.app.open_resource(self.app.state['work_id']))
         self.started_btn = make_button('I’ve started', self._confirm_start, 'fd-plain')
-        self.stuck_btn = academics_ui.action_menu('Stuck?  ▾', [
-            ('Make it smaller', self.make_smaller),
-            ('Waiting on…', self._prompt_waiting_on),
-        ], description='Choose a smaller step or record a blocker')
+        self.stuck_btn = make_button('Waiting on…', self._prompt_waiting_on, 'fd-plain')
         for btn in (self.advance_btn, self.open_btn, self.started_btn):
             step_actions.pack_start(btn, False, False, 0)
         step_actions.pack_end(self.stuck_btn, False, False, 0)
@@ -1357,8 +1388,7 @@ class DashboardWindow(Gtk.Window):
         add_box.pack_start(days_row, False, False, 0)
 
         fields_row = Gtk.Box(spacing=6)
-        self.sched_time_entry = Gtk.Entry(text='09:30', placeholder_text='HH:MM')
-        self.sched_time_entry.set_width_chars(6)
+        self.sched_time_entry = TimePicker('09:30')
         fields_row.pack_start(self.sched_time_entry, False, False, 0)
         self.sched_prof_combo = Gtk.ComboBoxText()
         self.sched_prof_combo.append_text('research')
@@ -1868,8 +1898,8 @@ class DashboardWindow(Gtk.Window):
     def _sync_suggestion_buttons(self):
         if not getattr(self, '_suggestion_buttons', None):
             return
-        minutes = academics.fit_focus_minutes(self._suggestion_window, self.selected_minutes)
-        for button in self._suggestion_buttons:
+        for button, item in zip(self._suggestion_buttons, self._suggestion_candidates):
+            minutes = worklog.suggestion_minutes(item, self._suggestion_window, self.selected_minutes)
             button.set_label(f'Start · {minutes} min' if minutes else 'Later')
             button.set_sensitive(bool(minutes))
             button.set_visible(bool(minutes))
@@ -1881,7 +1911,7 @@ class DashboardWindow(Gtk.Window):
         self.quick_btn.set_visible(self.selected_minutes != 10)
         mode = 'Research' if self.selected_profile == 'research' else 'Closed work'
         rest = self.break_spin.get_value_as_int()
-        self.plan_details.set_label(f'Timer  ·  {mode}  ·  {rest} min break  ▾')
+        self.plan_details.set_label('Timer ▾')
         self.plan_details.get_accessible().set_name(
             f'Timer settings, {self.selected_minutes} minutes, {mode}, {rest} minute break')
         for mins, btn in self.preset_btns.items():
@@ -1896,10 +1926,6 @@ class DashboardWindow(Gtk.Window):
                 ctx.add_class('fd-pill-active')
             else:
                 ctx.remove_class('fd-pill-active')
-        if self.selected_profile == 'closed':
-            self.prof_desc.set_text('Allowlist-only websites and apps')
-        else:
-            self.prof_desc.set_text('Blocks distracting sites & apps')
         min_browsers = self.app.cfg.get('minimize_browsers_in_closed', core.BASE['minimize_browsers_in_closed'])
         if self.min_browsers_toggle.get_active() != min_browsers:
             self.min_browsers_toggle.set_active(min_browsers)
@@ -1919,8 +1945,10 @@ class DashboardWindow(Gtk.Window):
         if val != self.app.cfg['break_minutes']:
             self.app.update_config(lambda d: d.update(break_minutes=val))
 
-    def _set_profile(self, profile):
+    def _set_profile(self, profile, *, remember=False):
         self.selected_profile = profile
+        if remember and profile != self.app.cfg['profile']:
+            self.app.update_config(lambda cfg: cfg.update(profile=profile))
         self._sync_ready_pills()
 
     def _on_focus_min_browsers_toggled(self, chk):
@@ -2124,7 +2152,7 @@ class DashboardWindow(Gtk.Window):
         self.notebook.set_current_page(0)
         window = academics.suggestion_window(self.app.db)
         selected = self.selected_minutes
-        mins = academics.fit_focus_minutes(window, selected)
+        mins = worklog.suggestion_minutes(item, window, selected)
         if not mins:
             self.feedback('Keep this gap free', 'Check the timetable or choose your own timer in Focus.')
             return
@@ -2206,6 +2234,8 @@ class DashboardWindow(Gtk.Window):
             dismiss_popup()
             return True
         if plain and not in_text and self.app.state.get('phase') == 'break':
+            if Gdk.KEY_KP_1 <= keyval <= Gdk.KEY_KP_3:
+                keyval = Gdk.KEY_1 + keyval - Gdk.KEY_KP_1
             if keyval in (Gdk.KEY_1, Gdk.KEY_2, Gdk.KEY_3):
                 if self.notebook.get_current_page() != 0:
                     self.notebook.set_current_page(0)
@@ -2417,9 +2447,6 @@ class DashboardWindow(Gtk.Window):
                 if self.app.state.get('phase') in ('focus', 'paused'):
                     self.notebook.set_current_page(0)
                     self._request_stop()
-            elif cmd == 'make_smaller':
-                if self.app.state.get('phase') in ('focus', 'paused'):
-                    self.make_smaller()
             elif cmd == 'park_thought':
                 self._focus_park_entry()
             elif cmd == 'switch_tab':
@@ -2436,21 +2463,6 @@ class DashboardWindow(Gtk.Window):
         self.active_note_entry.grab_focus()
         self.active_note_entry.select_region(0, -1)
 
-    def focus_smaller(self, work_id):
-        self.notebook.set_current_page(0)
-        item = worklog.get(self.app.db, work_id)
-        if not item:
-            return
-        if self.app.state.get('phase') in ('focus', 'paused') and self.app.state.get('work_id') == work_id:
-            self.make_smaller()
-            return
-        if not self.app.state:
-            self._select_work(item)
-            if not self.first_entry.get_text().strip():
-                self.first_entry.set_text(worklog.smaller_step(item['task']))
-            self.first_entry.grab_focus()
-            self.first_entry.select_region(0, -1)
-
     def _prompt_waiting_on(self):
         wid = self._work_id()
         phase = self.app.state.get('phase')
@@ -2462,6 +2474,7 @@ class DashboardWindow(Gtk.Window):
         dlg.set_default_size(420, -1)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
         dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
+        dlg.set_default_response(Gtk.ResponseType.OK)
         area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         area.set_border_width(16)
         academics_ui.wrap_dialog_content(dlg, area)
@@ -2574,7 +2587,7 @@ class DashboardWindow(Gtk.Window):
             self.break_feedback.set_text('Notes saved')
 
     def _plan_ready(self):
-        self._work_dialog(worklog.get(self.app.db, self.selected_work), plan=True)
+        self._reminder_dialog(worklog.get(self.app.db, self.selected_work), from_focus=True)
 
     def _plan_break(self):
         self._save_break_reflection()
@@ -2585,12 +2598,108 @@ class DashboardWindow(Gtk.Window):
         if item:
             self._work_dialog(item)
 
+    def _reminder_dialog(self, item, *, from_focus=False):
+        now = dt.datetime.now()
+        current = worklog.pending_for(self.app.db, item['id']) if item else None
+        selected = (dt.datetime.fromtimestamp(current['due']) if current else
+                    (now + dt.timedelta(minutes=30)).replace(second=0, microsecond=0))
+        dlg = Gtk.Dialog(title='Set reminder', transient_for=self, modal=True)
+        dlg.set_default_size(410, -1)
+        dlg.add_button('Cancel', Gtk.ResponseType.CANCEL)
+        if current:
+            dlg.add_button('Clear reminder', Gtk.ResponseType.REJECT)
+        save = dlg.add_button('Save reminder', Gtk.ResponseType.OK)
+        save.get_style_context().add_class('suggested-action')
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+        academics_ui.wrap_dialog_content(dlg, area)
+        name = item['task'] if item else self.goal_entry.get_text().strip()
+        wid = item['id'] if item else None
+        title = Gtk.Entry(text=name, placeholder_text='What do you want to finish?', activates_default=True)
+        if item:
+            area.add(styled(Gtk.Label(label=name, xalign=0, wrap=True, max_width_chars=46), 'fd-goal-line'))
+        else:
+            title.get_accessible().set_name('Intended result')
+            area.add(title)
+
+        date = DatePicker(selected.date().isoformat(), activates_default=True)
+        clock = TimePicker(selected.strftime('%H:%M'), activates_default=True)
+        fields = Gtk.Box(spacing=8)
+        fields.pack_start(date, True, True, 0)
+        fields.pack_start(clock, True, True, 0)
+        area.add(fields)
+        presets = Gtk.Grid(column_spacing=6, row_spacing=6, column_homogeneous=True)
+        area.add(presets)
+        later = min(now.replace(hour=23, minute=59), max(now.replace(hour=18, minute=0),
+                                                       now + dt.timedelta(hours=2)))
+        morning = dt.datetime.combine(now.date() + dt.timedelta(days=1), dt.time(9))
+        shortcuts = (
+            ('In 30 min', now + dt.timedelta(minutes=30)),
+            ('In 1 hr', now + dt.timedelta(hours=1)),
+            ('Later today', later),
+            ('Tomorrow morning', morning),
+        )
+        for index, (caption, when) in enumerate(shortcuts):
+            when = when.replace(second=0, microsecond=0)
+
+            def pick(value=when):
+                date.set_text(value.date().isoformat())
+                clock.set_text(value.strftime('%H:%M'))
+                dlg.response(Gtk.ResponseType.OK)
+
+            button = make_button(caption, pick, 'fd-pill')
+            button.set_sensitive(when > now)
+            presets.attach(button, index % 2, index // 2, 1, 1)
+        automatic = Gtk.CheckButton(label='Start focus automatically',
+                                    active=bool(current and current['automatic']))
+        area.add(automatic)
+        error = styled(Gtk.Label(xalign=0, wrap=True, max_width_chars=46), 'fd-error')
+        area.add(error)
+        dlg.show_all()
+        (date if name else title).grab_focus()
+        try:
+            while True:
+                response = dlg.run()
+                if response == Gtk.ResponseType.REJECT and current:
+                    worklog.clear_reminder(self.app.db, item['id'])
+                    break
+                if response != Gtk.ResponseType.OK:
+                    return
+                try:
+                    name = title.get_text().strip()
+                    if not name:
+                        raise ValueError('Enter an intended result.')
+                    try:
+                        day = dt.date.fromisoformat(date.get_text())
+                    except ValueError as exc:
+                        raise ValueError('Choose a valid reminder date.') from exc
+                    planned = worklog.next_time(clock.get_text(), day=day)
+                    if wid is None:
+                        wid = worklog.create(self.app.db, name, self.selected_profile, source='plan',
+                                             action=self.first_entry.get_text().strip() if from_focus else '',
+                                             goal_id=goal_ui.goal_id(self.goal_choice) if from_focus else None)
+                    elif from_focus:
+                        worklog.update(self.app.db, wid, action=self.first_entry.get_text().strip(),
+                                       goal_id=goal_ui.goal_id(self.goal_choice), profile=self.selected_profile)
+                    worklog.book(self.app.db, wid, planned, automatic.get_active())
+                    if not item and not self.app.state:
+                        self._select_work(worklog.get(self.app.db, wid))
+                    break
+                except (ValueError, OSError) as exc:
+                    error.set_text(str(exc))
+        finally:
+            dlg.destroy()
+        self.app.refresh_dashboard()
+
     def _work_dialog(self, item=None, plan=False, goal=None, *, tomorrow=False):
-        target_day = dt.date.today() + dt.timedelta(days=1) if tomorrow else None
-        title = 'Set reminder' if plan else ('Edit work' if item else 'Log work')
+        if plan and not tomorrow:
+            return self._reminder_dialog(item)
+        target_day = dt.date.today() + dt.timedelta(days=1)
+        title = 'Plan tomorrow' if plan else ('Edit work' if item else 'Log work')
         dlg = Gtk.Dialog(title=title, transient_for=self, modal=True)
         dlg.set_default_size(480, -1)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.OK)
         dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
         area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         area.set_border_width(16)
@@ -2616,8 +2725,8 @@ class DashboardWindow(Gtk.Window):
             field('Long-term goal', choice)
         course_choice = Gtk.ComboBoxText()
         has_courses = bool(academics_ui.course_choices(course_choice, self.app.db, item.get('course_id') if item else None))
-        due_day_entry = Gtk.Entry(placeholder_text='YYYY-MM-DD')
-        due_time_entry = Gtk.Entry(placeholder_text='HH:MM')
+        due_day_entry = DatePicker(optional=True)
+        due_time_entry = TimePicker(optional=True)
         kind_choice = Gtk.ComboBoxText()
         for k, cap in academics_ui.KIND_LABELS.items():
             kind_choice.append(k, cap)
@@ -2641,8 +2750,8 @@ class DashboardWindow(Gtk.Window):
         manual = not plan and (not item or item['source'] == 'manual log')
         if manual:
             line = Gtk.Box(spacing=8)
-            date = Gtk.Entry(text=(item and item['manual_day']) or
-                             (dt.date.fromtimestamp(item['created']) if item else dt.date.today()).isoformat())
+            date = DatePicker((item and item['manual_day']) or
+                              (dt.date.fromtimestamp(item['created']) if item else dt.date.today()).isoformat())
             minutes = Gtk.SpinButton.new_with_range(0, 1440, 1)
             minutes.set_value(item['manual_minutes'] if item else 0)
             line.pack_start(date, True, True, 0)
@@ -2669,11 +2778,10 @@ class DashboardWindow(Gtk.Window):
         action = field('Next action', Gtk.Entry(text=initial), extras)
         pin = field('Pinned work · absolute path or web link', Gtk.Entry(text=item['resource'] if item else ''), extras)
         if plan:
-            if target_day:
-                when = field(f'Tomorrow · {target_day:%a %d %b} · HH:MM', Gtk.Entry(text='09:30'))
-            else:
-                when = field('Next occurrence · HH:MM, or leave empty to start manually', Gtk.Entry())
-            auto = Gtk.CheckButton(label='Automatically apply protection at that time')
+            day = field('Reminder date', DatePicker(target_day.isoformat(), optional=True))
+            when = field('Reminder time', TimePicker('09:30', optional=True, activates_default=True))
+            pending = worklog.pending_for(self.app.db, item['id']) if item else None
+            auto = Gtk.CheckButton(label='Start focus automatically', active=bool(pending and pending['automatic']))
             area.pack_start(auto, False, False, 0)
         error = Gtk.Label(xalign=0, wrap=True)
         area.pack_start(error, False, False, 0)
@@ -2682,7 +2790,6 @@ class DashboardWindow(Gtk.Window):
             action.grab_focus()
             action.select_region(0, -1)
             action.connect('activate', lambda *_: when.grab_focus())
-            when.connect('activate', lambda *_: dlg.response(Gtk.ResponseType.OK))
         while dlg.run() == Gtk.ResponseType.OK:
             name = task.get_text().strip()
             resource = pin.get_text().strip()
@@ -2695,8 +2802,10 @@ class DashboardWindow(Gtk.Window):
                 if resource and (not item or item['resource'] != resource):
                     worklog.resource_uri(resource)
                 planned = None
-                if plan and (target_day or when.get_text().strip()):
-                    planned = worklog.next_time(when.get_text(), day=target_day)
+                if plan and (day.get_text() or when.get_text()):
+                    if not day.get_text() or not when.get_text():
+                        raise ValueError('Choose both a reminder date and time, or clear both.')
+                    planned = worklog.next_time(when.get_text(), day=dt.date.fromisoformat(day.get_text()))
                 due_at_val = None
                 d_txt, t_txt = due_day_entry.get_text().strip(), due_time_entry.get_text().strip()
                 if d_txt:
@@ -2782,7 +2891,7 @@ class DashboardWindow(Gtk.Window):
                 start = dt.datetime.fromtimestamp(item['study_start']).strftime('%d %b %H:%M')
                 end = dt.datetime.fromtimestamp(item['deadline']).strftime('%H:%M')
                 lines.append(f"{item['routine']} · {start}–{end}")
-            if item['planned']:
+            if item['planned'] and item['decision'] != 'cleared':
                 date = dt.datetime.fromtimestamp(item['reminder_due'] or item['planned']).strftime('%a %H:%M')
                 mode = 'Automatic' if item['automatic'] else 'Reminder'
                 decision = {'held': 'kept in log', 'offered': 'prompt shown'}.get(item['decision'], item['decision'])
@@ -2866,6 +2975,13 @@ class DashboardWindow(Gtk.Window):
         planning_ui.render_plan(self.plan_box, plan, self._start_block, now=now, on_edit=self._edit_shortfall)
         self.feedback('Plan refreshed', 'Check today’s available time and tasks.')
 
+    def _toggle_next_up_pin(self, item, pinned):
+        worklog.set_pinned_candidate(self.app.db, None if pinned else item)
+        self._refresh_today_card()
+        pin_button = self._next_up_pins.get(worklog.candidate_key(item))
+        if pin_button:
+            pin_button.grab_focus()
+
     def _refresh_today_card(self):
         gid = goal_ui.goal_id(self.goal_choice)
         if not self.selected_work and gid:
@@ -2875,6 +2991,8 @@ class DashboardWindow(Gtk.Window):
         goal_ui.choices(self.goal_choice, self.app.db, gid)
         clear_children(self.next_up_box)
         self._suggestion_buttons = []
+        self._suggestion_candidates = []
+        self._next_up_pins = {}
         self.class_banner = styled(Gtk.Box(spacing=8), 'fd-dayline')
         if not self.app.state:
             now_dt = dt.datetime.now()
@@ -2932,6 +3050,7 @@ class DashboardWindow(Gtk.Window):
             head.pack_end(capture, False, False, 0)
             self.next_up_box.pack_start(head, False, False, 0)
             if candidates:
+                pin = worklog.pinned_candidate(self.app.db)
                 for index, item in enumerate(candidates):
                     row = styled(Gtk.Box(spacing=8), 'fd-row')
                     text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -2951,9 +3070,19 @@ class DashboardWindow(Gtk.Window):
                         candidate=it, minutes=self.selected_minutes), start_cls)
                     button.set_no_show_all(True)
                     self._suggestion_buttons.append(button)
+                    self._suggestion_candidates.append(item)
                     row.pack_end(button, False, False, 0)
                     if item.get('resource'):
                         row.pack_end(make_button('Open', lambda r=item['resource']: self._open_uri(r), 'fd-mini'), False, False, 0)
+                    pinned = bool(pin and (worklog.candidate_key(item) == pin or (
+                        index == 0 and pin[0] != 'work' and item.get(f'{pin[0]}_id') == pin[1])))
+                    pin_label = 'Unpin' if pinned else 'Pin to top'
+                    pin_button = make_button(pin_label, lambda it=item, active=pinned:
+                                             self._toggle_next_up_pin(it, active), 'fd-mini')
+                    pin_button.set_tooltip_text(f'{pin_label} · {item["title"]}')
+                    pin_button.get_accessible().set_name(f'{pin_label} · {item["title"]}')
+                    self._next_up_pins[worklog.candidate_key(item)] = pin_button
+                    row.pack_end(pin_button, False, False, 0)
                     self.next_up_box.pack_start(row, False, False, 0)
                 self._sync_suggestion_buttons()
             else:
@@ -3365,9 +3494,9 @@ class DashboardWindow(Gtk.Window):
             dialog.destroy()
 
     def _plan_study(self):
-        dates = [Gtk.Entry(text=(dt.date.today() + dt.timedelta(days=n)).isoformat()) for n in (1, 2)]
+        dates = [DatePicker((dt.date.today() + dt.timedelta(days=n)).isoformat()) for n in (1, 2)]
         tasks = [Gtk.Entry(placeholder_text='One concrete result', max_length=180) for _ in dates]
-        clock = Gtk.Entry(text='09:30')
+        clock = TimePicker('09:30')
         duration = Gtk.SpinButton.new_with_range(1, 1440, 1)
         duration.set_value(90)
         fields = [

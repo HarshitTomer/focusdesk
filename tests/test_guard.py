@@ -47,7 +47,7 @@ class GuardTests(unittest.TestCase):
 
     def test_resume_exact_seconds_is_bounded_and_does_not_replace_a_lease(self):
         g = guard.Guard(self.domains, self.hosts, self.lease, self.journal)
-        for seconds in (False, 0, -1, 1.5, 10801):
+        for seconds in (False, 0, -1, 1.5, guard.MAX_LEASE_MINUTES * 60 + 1):
             with self.assertRaises(ValueError):
                 g.act({'op': 'resume', 'seconds': seconds})
         before = int(time.time())

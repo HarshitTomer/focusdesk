@@ -11,6 +11,7 @@ from goal_ui import wrap_dialog_content
 import goals
 import worklog
 from core import format_duration
+from date_time_ui import DatePicker, TimePicker
 
 
 KIND_LABELS = {
@@ -698,8 +699,8 @@ class TimetablePage(Gtk.ScrolledWindow):
         field(2, 'Weekday', day_combo)
 
         time_row = Gtk.Box(spacing=6)
-        start_e = Gtk.Entry(text=slot.get('start_time', default_start or '09:30'), placeholder_text='HH:MM')
-        end_e = Gtk.Entry(text=slot.get('end_time', default_end or '10:30'), placeholder_text='HH:MM')
+        start_e = TimePicker(slot.get('start_time', default_start or '09:30'), name='Start time')
+        end_e = TimePicker(slot.get('end_time', default_end or '10:30'), name='End time')
         time_row.pack_start(start_e, True, True, 0)
         time_row.pack_start(Gtk.Label(label='to'), False, False, 0)
         time_row.pack_start(end_e, True, True, 0)
@@ -707,8 +708,8 @@ class TimetablePage(Gtk.ScrolledWindow):
 
         room_e = field(4, 'Room', Gtk.Entry(text=slot.get('room', ''), placeholder_text='Optional override e.g. LH 102'))
         eff_row = Gtk.Box(spacing=6)
-        from_e = Gtk.Entry(text=slot.get('effective_from', ''), placeholder_text='From YYYY-MM-DD')
-        until_e = Gtk.Entry(text=slot.get('effective_until', ''), placeholder_text='Until YYYY-MM-DD')
+        from_e = DatePicker(slot.get('effective_from', ''), optional=True, name='From date')
+        until_e = DatePicker(slot.get('effective_until', ''), optional=True, name='Until date')
         eff_row.pack_start(from_e, True, True, 0)
         eff_row.pack_start(until_e, True, True, 0)
         field(5, 'Dates (opt.)', eff_row)
@@ -765,10 +766,10 @@ class TimetablePage(Gtk.ScrolledWindow):
             kind_combo.append(k, k)
         kind_combo.set_active_id('Lecture')
         field(1, 'Type', kind_combo)
-        day_e = field(2, 'Date', Gtk.Entry(text=dt.date.today().isoformat(), placeholder_text='YYYY-MM-DD'))
+        day_e = field(2, 'Date', DatePicker(dt.date.today().isoformat()))
         time_row = Gtk.Box(spacing=6)
-        start_e = Gtk.Entry(text='14:00')
-        end_e = Gtk.Entry(text='15:00')
+        start_e = TimePicker('14:00', name='Start time')
+        end_e = TimePicker('15:00', name='End time')
         time_row.pack_start(start_e, True, True, 0)
         time_row.pack_start(Gtk.Label(label='to'), False, False, 0)
         time_row.pack_start(end_e, True, True, 0)
@@ -802,10 +803,10 @@ class TimetablePage(Gtk.ScrolledWindow):
         dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
         area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=16)
         wrap_dialog_content(dlg, area)
-        day_e = Gtk.Entry(text=dt.date.today().isoformat())
+        day_e = DatePicker(dt.date.today().isoformat())
         note_e = Gtk.Entry(text='Holiday', placeholder_text='Reason (optional)')
         error = label('')
-        for w in (label('Date (YYYY-MM-DD)'), day_e, label('Reason'), note_e, error):
+        for w in (label('Date'), day_e, label('Reason'), note_e, error):
             area.add(w)
         dlg.show_all()
         while dlg.run() == Gtk.ResponseType.OK:
@@ -815,7 +816,7 @@ class TimetablePage(Gtk.ScrolledWindow):
                 self.win.feedback('Day marked cancelled', f'{cnt} class(es) on {day.isoformat()} excluded from attendance.')
                 break
             except ValueError:
-                error.set_text('Use YYYY-MM-DD format.')
+                error.set_text('Choose a valid date.')
         dlg.destroy()
         self.win.refresh_all()
 
@@ -1151,8 +1152,8 @@ class CoursesPage(Gtk.ScrolledWindow):
         kind_c.set_active_id(item.get('kind', 'Exam'))
         field(1, 'Type', kind_c)
         when_row = Gtk.Box(spacing=6)
-        day_e = Gtk.Entry(text=item.get('due_day', ''), placeholder_text='YYYY-MM-DD')
-        time_e = Gtk.Entry(text=item.get('due_time', ''), placeholder_text='HH:MM opt.')
+        day_e = DatePicker(item.get('due_day', ''), optional=True)
+        time_e = TimePicker(item.get('due_time', ''), optional=True)
         when_row.pack_start(day_e, True, True, 0)
         when_row.pack_start(time_e, True, True, 0)
         field(2, 'Date & time', when_row)
@@ -1275,8 +1276,8 @@ class CoursesPage(Gtk.ScrolledWindow):
         field(5, 'Attendance goal %', target_spin)
 
         dates_row = Gtk.Box(spacing=6)
-        start_e = Gtk.Entry(text=item.get('start_day', ''), placeholder_text='Start YYYY-MM-DD')
-        end_e = Gtk.Entry(text=item.get('end_day', ''), placeholder_text='End YYYY-MM-DD')
+        start_e = DatePicker(item.get('start_day', ''), optional=True, name='Start date')
+        end_e = DatePicker(item.get('end_day', ''), optional=True, name='End date')
         dates_row.pack_start(start_e, True, True, 0)
         dates_row.pack_start(end_e, True, True, 0)
         field(6, 'Term dates (opt.)', dates_row)
@@ -1596,8 +1597,8 @@ class TasksPage(Gtk.ScrolledWindow):
         if item.get('due_at'):
             d = dt.datetime.fromtimestamp(item['due_at'])
             due_day, due_clock = d.date().isoformat(), d.strftime('%H:%M')
-        day_e = Gtk.Entry(activates_default=True, text=due_day, placeholder_text='YYYY-MM-DD')
-        time_e = Gtk.Entry(activates_default=True, text=due_clock, placeholder_text='HH:MM (23:59)')
+        day_e = DatePicker(due_day, optional=True, activates_default=True)
+        time_e = TimePicker(due_clock, optional=True, activates_default=True)
         due_row.pack_start(day_e, True, True, 0)
         due_row.pack_start(time_e, True, True, 0)
         field(2, 'Due (opt.)', due_row)

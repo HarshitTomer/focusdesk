@@ -17,6 +17,8 @@ RUN = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid()))) /
 CONF = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'focusdesk'
 DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'focusdesk'
 SYSTEM_DOMAINS = Path('/etc/focusdesk/domains')
+MAX_FOCUS_MINUTES = 360
+MAX_BREAK_MINUTES = 120
 
 BASE = {
     'profile': 'research',
@@ -118,7 +120,8 @@ def read(path, default=None):
 def validate_config(raw):
     c = BASE | raw
     if c['profile'] not in ('research', 'closed') or any(
-        type(c[k]) is not int or not 1 <= c[k] <= 120 for k in ('minutes', 'break_minutes')
+        type(c[key]) is not int or not 1 <= c[key] <= limit
+        for key, limit in (('minutes', MAX_FOCUS_MINUTES), ('break_minutes', MAX_BREAK_MINUTES))
     ):
         raise ValueError('Check the profile and durations in settings.json')
     if type(c.get('idle_minutes', 3)) is not int or not 1 <= c.get('idle_minutes', 3) <= 30:

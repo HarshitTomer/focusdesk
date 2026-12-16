@@ -730,7 +730,7 @@ class AppIntegrationTests(unittest.TestCase):
             actions = dict(popup.call_args.args[2])
             self.assertIn('Start now', actions)
             self.assertIn('Open work', actions)
-            self.assertIn('Make it smaller', actions)
+            self.assertNotIn('Make it smaller', actions)
             self.assertIn('Snooze 10 min', actions)
             self.assertIn('Skip', actions)
 
@@ -740,16 +740,7 @@ class AppIntegrationTests(unittest.TestCase):
                 open_res.assert_called_once_with(wid_res)
                 sched_act.assert_called_once_with(key_res, 'requested')
 
-            # Invoking Make it smaller fills smaller_step when action is empty and opens Focus tab
-            with patch.object(app, '_show_focus') as show_focus:
-                actions['Make it smaller']()
-                show_focus.assert_called_once()
-            self.assertEqual(
-                worklog.get(app.db, wid_res)['action'],
-                worklog.smaller_step('Read paper on scheduling'),
-            )
-
-        # Without a resource, Open work is omitted while Make it smaller remains
+        # A task with no resource offers the direct scheduling actions.
         wid_plain = worklog.create(app.db, 'Draft summary', 'research', now=now)
         key_plain = worklog.book(app.db, wid_plain, now, False)
         appt_plain = worklog.appointment(app.db, key_plain)
@@ -757,21 +748,10 @@ class AppIntegrationTests(unittest.TestCase):
             app._offer(appt_plain, 'Ready to start?')
             actions = dict(popup.call_args.args[2])
             self.assertNotIn('Open work', actions)
-            self.assertIn('Make it smaller', actions)
+            self.assertNotIn('Make it smaller', actions)
             self.assertIn('Start now', actions)
             self.assertIn('Snooze 10 min', actions)
             self.assertIn('Skip', actions)
-
-        # shrink_scheduled preserves an existing non-empty action and calls window.focus_smaller
-        wid_existing = worklog.create(app.db, 'Write thesis', 'research', action='Edit section 2', now=now)
-        fake_win = unittest.mock.MagicMock()
-        app.window = fake_win
-        with patch.object(app, '_show_focus') as show_focus:
-            app.shrink_scheduled(wid_existing)
-            show_focus.assert_called_once()
-            fake_win.focus_smaller.assert_called_once_with(wid_existing)
-        self.assertEqual(worklog.get(app.db, wid_existing)['action'], 'Edit section 2')
-        app.window = None
 
     def test_waiting_unblock_and_break_topic_helpers_headless(self):
         from types import SimpleNamespace
@@ -831,7 +811,7 @@ class AppIntegrationTests(unittest.TestCase):
             actions = popup.call_args.args[2]
             self.assertEqual(actions[0], ('Start working', None))
             self.assertNotIn('Show task', dict(actions))
-            self.assertIn('Make it smaller', dict(actions))
+            self.assertNotIn('Make it smaller', dict(actions))
             fake_win.hide.assert_called_once()
 
             app.stop()
