@@ -1460,6 +1460,10 @@ class TasksPage(Gtk.ScrolledWindow):
         meta = []
         if item.get('due_at'):
             meta.append(due_text(item['due_at'], now=now))
+        if item.get('reminder_due') and item['decision'] in worklog.PENDING_DECISIONS:
+            reminder = dt.datetime.fromtimestamp(item['reminder_due'])
+            mode = 'Auto start' if item['automatic'] else 'Reminder'
+            meta.append(f'{mode} {reminder:%a %d %b, %H:%M}')
         if item.get('estimate_minutes'):
             meta.append(f"Est {item['estimate_minutes']}m")
         if steps:
@@ -1554,6 +1558,7 @@ class TasksPage(Gtk.ScrolledWindow):
     def _task_dialog(self, item=None, *, parked=None):
         item = dict(task=parked['text'], course_id=None, kind='') if parked else (item or {})
         wid = item.get('id')
+        created_id = None
         dlg = Gtk.Dialog(title='Edit task' if wid else 'New task', transient_for=self.win, modal=True)
         dlg.set_default_size(500, -1)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save task', Gtk.ResponseType.OK)
@@ -1704,7 +1709,7 @@ class TasksPage(Gtk.ScrolledWindow):
                         )
                     self.app.update_work(wid, **updates)
                 else:
-                    worklog.create(
+                    created_id = worklog.create(
                         self.db,
                         task_name,
                         self.win.selected_profile,
@@ -1729,3 +1734,4 @@ class TasksPage(Gtk.ScrolledWindow):
                 error.grab_focus()
         dlg.destroy()
         self.win.refresh_all()
+        return created_id

@@ -969,10 +969,12 @@ class DashboardWindow(Gtk.Window):
         area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         area.set_border_width(20)
         for title, description in (
-            ('Task  ·  Ctrl+N', 'Name one result. Use ••• in Tasks to edit, add steps or set a reminder.'),
-            ('Focus  ·  Ctrl+Enter', 'Choose the length, mode and goal under Timer. Ctrl+Shift+Enter starts Next Up.'),
-            ('Pause or resume  ·  Ctrl+Space', 'Freeze the timer and release blocking. Pause tracking only stops activity recording.'),
-            ('Stuck?', 'During focus, choose a smaller step or record what you’re waiting on.'),
+            ('Task  ·  Ctrl+N', 'Name one result and press Enter. On Focus, the new task is ready to start or schedule.'),
+            ('Reminder', 'Choose Set reminder, then pick a preset or set a date and time. Open it again to reschedule or clear it.'),
+            ('Focus  ·  Ctrl+Enter', 'Start the selected task. Choose Research or Closed work on the card. Under Timer, set 1–360 minutes of focus, 1–120 minutes of break, and a linked goal.'),
+            ('Next Up  ·  Ctrl+Shift+Enter', 'Pin a ready item to choose what starts first. The timer can shorten to fit a daily target or the gap before class.'),
+            ('Pause or resume  ·  Ctrl+Space', 'Use Focusdesk or the floating timer to pause or resume focus and blocking. Pause tracking stops activity recording.'),
+            ('Break', 'Choose Done, Progress or Blocked. In the dashboard, 1, 2 or 3 also work when you’re outside a text field. On Wayland, click a transition prompt to interact with it.'),
             ('Classes', 'Save an exam or quiz as an assessment. Start prep to create its linked task once.'),
             ('Study plan', 'Expand this under Next Up for suggested times around classes. Nothing starts automatically.'),
             ('Goals', 'Optional targets for repeated work, such as three hours of reading per week.'),
@@ -2187,6 +2189,14 @@ class DashboardWindow(Gtk.Window):
             self.park_expand.set_expanded(True)
         self.park_entry.grab_focus()
 
+    def _capture_task(self):
+        wid = self.tasks_page._task_dialog()
+        if wid and not self.app.state and self.notebook.get_current_page() == 0:
+            minutes = self.selected_minutes
+            self._select_work(worklog.get(self.app.db, wid))
+            self._set_duration(minutes)
+            self.start_btn.grab_focus()
+
     def _on_key_press(self, _widget, event):
         keyval = Gdk.keyval_to_lower(event.keyval)
         mods = event.state & Gtk.accelerator_get_default_mod_mask()
@@ -2199,7 +2209,7 @@ class DashboardWindow(Gtk.Window):
         if ctrl and keyval == Gdk.KEY_z and not in_text and self.notebook.get_current_page() == 6:
             return self.timetable_page.undo_attendance()
         if ctrl and keyval == Gdk.KEY_n:
-            self.tasks_page._task_dialog()
+            self._capture_task()
             return True
         if ctrl and keyval == Gdk.KEY_space and self.app.state.get('phase') in ('focus', 'paused'):
             self.app.toggle_focus_pause()
@@ -2424,7 +2434,7 @@ class DashboardWindow(Gtk.Window):
         elif kind == 'command':
             cmd = item.get('command')
             if cmd == 'new_task':
-                self.tasks_page._task_dialog()
+                self._capture_task()
             elif cmd == 'new_assessment':
                 self.courses_page._edit_assessment()
             elif cmd == 'new_course':
@@ -3045,7 +3055,7 @@ class DashboardWindow(Gtk.Window):
                     hint = f"{window['next_label']} at {window['next_time']}"
                 if hint:
                     head.pack_start(goal_ui.label(hint), False, False, 0)
-            capture = make_button('+ Task', self.tasks_page._task_dialog, 'fd-mini')
+            capture = make_button('+ Task', self._capture_task, 'fd-mini')
             capture.set_tooltip_text('New task · Ctrl+N')
             head.pack_end(capture, False, False, 0)
             self.next_up_box.pack_start(head, False, False, 0)

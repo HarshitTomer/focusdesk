@@ -2,7 +2,7 @@
 
 Plan one result, protect time for it, and record what changed. Focusdesk connects a COSMIC panel timer, browser and app restrictions, recurring reminders, and a local work log. It runs offline. Opening a pinned web link uses your browser as usual.
 
-**[Daily guide — what to create and when](docs/daily-use.md)** · Press **Ctrl+N**, type a result, press **Enter**, then open **Tasks** to start. The dashboard footer also has a **Quick guide**.
+**[Daily guide — what to create and when](docs/daily-use.md)** · On **Focus**, press **Ctrl+N**, type a result and press **Enter**. Start it with **Ctrl+Enter** or choose **Set reminder**. The dashboard footer also has a **Quick guide**.
 
 Earlier layout previews include the [start screen](docs/previews/ready.png), [active timer](docs/previews/focus.png), [long-term goals](docs/previews/goals.png), [app controls](docs/previews/rules.png), [reminder](docs/previews/popup.png) and [blocked tab](docs/previews/blocked.png) with sample data.
 
@@ -51,15 +51,15 @@ Open **Goals**. Choose a template for CP practice, a semester course or a daily 
 
 ## One work session
 
-**Start Next Up** runs from the panel, **Ctrl+K**, **Ctrl+Shift+Enter**, or `focusdesk next`. It takes the first available item in the queue and shortens your usual duration to fit the timetable’s free window, keeping a ten-minute buffer. During a class, lunch (12:30–14:00), snacks (17:00–17:30) or a gap too short for ten minutes, it leaves the timer off. **Super+Shift+F** still starts or resumes your own selection.
+**Next Up** shows up to three ready items. Use **Pin to top** to move one to the front, or unpin it to return to automatic ordering. **Ctrl+Shift+Enter**, **Start Next Up** in the panel, **Ctrl+K → Start Next Up**, and `focusdesk next` start the first ready item. The timer shortens to fit the remaining minutes on a linked daily goal and the free window before class, with ten minutes reserved for travel. During class, lunch (12:30–14:00), snacks (17:00–17:30), or a gap shorter than ten minutes, the timer stays off. **Super+Shift+F** starts or resumes your own selection.
 
 The panel dot is green during focus, amber while paused and blue during breaks. If your panel hides the countdown label, open the menu to see the time or enable **Floating timer during focus and breaks**. The floating bar shows the task and remaining time. Click the time to open Focusdesk, use Pause or Resume to control focus, or click × to hide the bar.
 
-The centered start card shows your task, next step, duration and mode. **Enter** or **Esc** dismisses it, and **Open work** opens a pinned resource. Scheduled prompts and breaks leave your keyboard with the current app until you focus the prompt. Use the numbered buttons or keys, including **1** for Done, **2** for Progress and **3** for Blocked on a break. Disable **Centered focus transitions** in Rules to use compact notices.
+The centered start card shows your task, next step, duration and mode. Click its action or **×** to dismiss it. On Wayland, the current app keeps keyboard focus until you focus the prompt. Disable **Centered focus transitions** in Rules to use compact notices.
 
-1. In **Focus**, name a result such as “Save a comparison plot.” Optionally enter a first action such as “Load run 12.” Open **Timer** to choose the duration, break, protection profile or goal. Use **Just 10 min** for a short start without changing your usual duration.
-2. Choose **Set reminder** to save a first action and optionally pin an existing absolute document path, folder or HTTP(S) link. Enter a local time for the next occurrence today or tomorrow, or leave it blank for manual use. The default for a new plan is reminder only. Automatic protection is opt-in. Use **Open work** to launch pinned resources. In **Tasks → ••• → Edit task** you can opt into opening your workspace at manual start.
-3. When real work begins, **I’ve started** records the first confirmed start for this item. This is optional. **Stuck? → Make it smaller** offers an editable suggestion. **Stuck? → Waiting on…** saves a blocker for later. **Step done** retires the action and shows the next unfinished checklist step. **Save for later** captures a thought from the desktop or a blocked tab. Review the list outside focus.
+1. In **Focus**, name a result such as “Save a comparison plot.” Optionally add a first action such as “Load run 12.” Click **Research** or **Closed work** on the card. Focusdesk remembers the mode you chose. **Timer** holds focus length (1–360 minutes), break length (1–120 minutes), and the linked goal. **Just 10 min** starts a short timer using your current selection.
+2. Click **Set reminder** and choose a preset, or pick a date and type or select a time. Open the same dialog to reschedule or clear it. Reminders and deadlines use the same calendar and time controls, with **Clear** available for optional fields. Manage pinned files, folders and links in **Tasks → ••• → Edit task**. Enable **Open workspace on manual start** there to open them with the timer.
+3. **I’ve started** records the first confirmed start. **Waiting on…** records a blocker, and **Step done** moves to the next unfinished checklist step. **Save for later** captures a thought from the desktop or a blocked tab.
 4. Choose **Finish and log** for a break. One click records **Done**, **Progress**, **Blocked** or **Didn't start**. Skipping leaves that attempt unreported. You can add a result or next action, continue the same work or set up the next start. Every fourth completed timer gives a longer break. Ending the timer alone never marks the work Done.
 5. **Today’s log** groups timers by work item. Use **Continue** to resume an existing item and **Log work** for work without a timer, including paper or whiteboard work. Edit results under Today’s log or **Review → Insights**.
 
@@ -67,7 +67,7 @@ Use **Make task** beside a saved thought to add a course, deadline or first step
 
 **Pause focus** (Ctrl+Space in Focusdesk) freezes the countdown and releases app, browser and system blocking. **Resume focus** restores protection for the remaining seconds. Both actions are also available from the panel and as `focusdesk pause-focus` and `focusdesk resume-focus`. Pauses survive a restart and are excluded from time totals.
 
-In **Closed work**, switching to a restricted app pauses focus and brings up a prompt even with quiet popups enabled. Type a thought and press Enter to save it. Press Enter with an empty field to return, or Esc to stay paused. **Adjust** opens Focusdesk.
+In **Closed work**, switching to a restricted app pauses focus and opens a prompt even with quiet popups enabled. Click **Return to work** to resume or **Stay paused** to dismiss. You can also click the thought field, type a note and press **Enter** to save it or **Ctrl+Enter** to save it and resume. **Adjust** opens Focusdesk.
 
 **Pause tracking** (`focusdesk pause` and `focusdesk resume`) stops foreground activity sampling. Timers and restrictions continue, and explicit saves, sessions and restriction events are still recorded. **End early** has a configurable delay. **Emergency Stop** releases protection immediately without a reflection form.
 
