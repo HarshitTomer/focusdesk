@@ -79,9 +79,10 @@ def archive(db, gid, archived=True):
     with db:
         db.execute('UPDATE goals SET archived=? WHERE id=?', (int(archived), gid))
         if archived:
-            db.execute("""UPDATE appointments SET decision='cancelled' WHERE decision IN
-                ('planned','snoozed','offered','missed') AND work_id IN
-                (SELECT id FROM work_items WHERE source='goal reminder' AND goal_id=?)""", (gid,))
+            db.execute(f"""UPDATE appointments SET decision='cancelled'
+                WHERE decision IN {worklog.PENDING_SQL} AND work_id IN
+                (SELECT id FROM work_items WHERE source='goal reminder' AND goal_id=?)""",
+                       (*worklog.PENDING_DECISIONS, gid))
 
 
 def current(goal, day):
@@ -196,11 +197,12 @@ def reports(db, now=None):
 
 def pending_today(db, gid):
     """Reuse the work item created when a reminder appeared for this goal."""
-    row = db.execute("""SELECT a.key FROM appointments a JOIN work_items w ON w.id=a.work_id
+    row = db.execute(f"""SELECT a.key FROM appointments a JOIN work_items w ON w.id=a.work_id
                         WHERE w.goal_id=? AND w.source='goal reminder' AND w.outcome!='Done' AND trim(w.waiting_on)=''
-                        AND a.decision IN ('planned','missed','snoozed','offered')
+                        AND a.decision IN {worklog.PENDING_SQL}
                         AND date(a.planned,'unixepoch','localtime')=?
-                        ORDER BY a.planned DESC LIMIT 1""", (gid, dt.date.today().isoformat())).fetchone()
+                        ORDER BY a.planned DESC LIMIT 1""",
+                     (gid, *worklog.PENDING_DECISIONS, dt.date.today().isoformat())).fetchone()
     return worklog.appointment(db, row[0]) if row else None
 
 

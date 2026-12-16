@@ -542,6 +542,43 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(guard_end[0], 0)
             self.assertFalse(app.state)
 
+            # A blocked break keeps the draft through cancellation and resumes by ID.
+            wid = worklog.create(app.db, 'Lab', 'research', resource='https://example.org')
+            worklog.create(app.db, 'Lab', 'research')
+            app.start(overrides={'work_id': wid}, sync=True)
+            app.finish_early()
+            win.outcome_buttons['Blocked'].clicked()
+            self.assertTrue(win.break_waiting_btn.get_visible())
+            win.break_note.set_text('Check units')
+            win.break_result.set_text('Waiting for data')
+            with patch.object(Gtk.Dialog, 'run', return_value=Gtk.ResponseType.CANCEL):
+                win.break_waiting_btn.clicked()
+            self.assertEqual(win.break_note.get_text(), 'Check units')
+
+            def enter_reason():
+                dialog = next(d for d in Gtk.Window.list_toplevels() if d.get_title() == 'Waiting on…')
+                entry = _find_widgets(dialog, Gtk.Entry)[0]
+                entry.set_text('TA')
+                entry.emit('activate')
+                return False
+
+            GLib.idle_add(enter_reason)
+            win.break_waiting_btn.clicked()
+            self.assertFalse(win.continue_btn.get_visible())
+            app.skip_break()
+            self.assertEqual(worklog.list_waiting(app.db)[0]['id'], wid)
+            win.waiting_expand.set_expanded(True)
+            _find_widgets(win.waiting_list_box, Gtk.Button)[0].clicked()
+            self.assertEqual(win.selected_work, wid)
+            self.assertEqual(win.first_entry.get_text(), 'Check units')
+            win.start_btn.clicked()
+            while app.starting:
+                Gtk.main_iteration_do(False)
+            self.assertEqual(app.state['work_id'], wid)
+            self.assertEqual(worklog.get(app.db, wid)['result'], 'Waiting for data')
+            self.assertEqual(app.db.execute('SELECT count(*) FROM sessions WHERE work_id=?', (wid,)).fetchone()[0], 2)
+            app.stop()
+
             # Plan and review a comparison through the actual Insights dialogs.
             win.notebook.set_current_page(2)
             win.study_expand.set_expanded(True)

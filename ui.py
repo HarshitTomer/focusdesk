@@ -1085,6 +1085,8 @@ class DashboardWindow(Gtk.Window):
         self.break_feedback = Gtk.Label(xalign=0, wrap=True)
         self.break_feedback.get_style_context().add_class('fd-muted')
         save_row.pack_start(self.break_feedback, True, True, 0)
+        self.break_waiting_btn = make_button('Waiting on…', self._prompt_waiting_on)
+        save_row.pack_start(self.break_waiting_btn, False, False, 0)
         self.plan_next_btn = make_button('Set reminder', self._plan_break)
         save_row.pack_end(self.plan_next_btn, False, False, 0)
         save_row.pack_end(make_button('Save notes', self._save_break_reflection), False, False, 0)
@@ -1642,7 +1644,10 @@ class DashboardWindow(Gtk.Window):
                 self._saved_result = result or ''
                 self.break_note.set_text(self._saved_note)
                 self.break_result.set_text(self._saved_result)
-            self.break_feedback.set_text(f'Saved · {outcome}' if outcome else 'Choose a result or skip')
+            self.break_waiting_btn.set_visible(can_continue and outcome == 'Blocked')
+            waiting = item and item.get('waiting_on')
+            message = f'Saved · {outcome}' if outcome else 'Choose a result or skip'
+            self.break_feedback.set_text(f'Waiting on · {waiting}' if waiting else message)
             for name, button in self.outcome_buttons.items():
                 style = button.get_style_context()
                 if name == outcome:
@@ -2294,7 +2299,9 @@ class DashboardWindow(Gtk.Window):
 
     def _prompt_waiting_on(self):
         wid = self._work_id()
-        if not wid:
+        phase = self.app.state.get('phase')
+        start = self.app.state.get('start')
+        if not wid or not start or phase not in ('focus', 'break'):
             return
         item = worklog.get(self.app.db, wid)
         dlg = Gtk.Dialog(title='Waiting on…', transient_for=self, modal=True)
@@ -2325,20 +2332,30 @@ class DashboardWindow(Gtk.Window):
             break
         dlg.destroy()
         if reason:
-            self.note_row.hide()
-            if self.app.state.get('phase') == 'focus' and self.app.state.get('start'):
-                self.app.update_session(self.app.state['start'], outcome='Blocked')
+            # Gtk.Dialog.run runs the timer loop too. Never stop a subsequent session.
+            state = self.app.state
+            if (state.get('work_id'), state.get('start'), state.get('phase')) != (wid, start, phase):
+                self.feedback('Timer changed', 'Waiting reason was not saved.')
+                return
+            if phase == 'break':
+                self._save_break_reflection('Blocked')
+            else:
+                note = self.active_note_entry.get_text().strip() if self.note_row.get_visible() else ''
+                self.app.update_session(start, outcome='Blocked', note=note or None)
             self.app.update_work(wid, waiting_on=reason, outcome='Blocked')
-            if self.app.state.get('phase') == 'focus':
+            if phase == 'focus':
                 self.app.stop()
             self.feedback('Waiting on saved', f"{item['task'] if item else 'Task'} · {reason}")
 
-    def _unblock_work(self, work_id):
+    def _unblock_work(self, work_id, *, select=False):
         updates = {'waiting_on': ''}
         item = worklog.get(self.app.db, work_id)
         if item and item.get('outcome') == 'Blocked':
             updates['outcome'] = ''
         self.app.update_work(work_id, **updates)
+        if select and not self.app.state:
+            self._select_work(worklog.get(self.app.db, work_id))
+            self.start_btn.grab_focus()
 
     def _refresh_break_topics(self, item=None):
         clear_children(self.break_topics_box)
@@ -2603,7 +2620,8 @@ class DashboardWindow(Gtk.Window):
             if item['planned']:
                 date = dt.datetime.fromtimestamp(item['reminder_due'] or item['planned']).strftime('%a %H:%M')
                 mode = 'Automatic' if item['automatic'] else 'Reminder'
-                lines.append(f"{date} · {mode} · {item['decision']}")
+                decision = {'held': 'kept in log', 'offered': 'prompt shown'}.get(item['decision'], item['decision'])
+                lines.append(f"{date} · {mode} · {decision}")
             if history:
                 stamp = item['manual_day'] or dt.datetime.fromtimestamp(item['updated']).strftime('%d %b')
                 lines.append(f"{stamp} · {item['timers']} timers · {item['source']}")
@@ -2615,7 +2633,7 @@ class DashboardWindow(Gtk.Window):
                 text.pack_start(detail, False, False, 0)
             row.pack_start(text, True, True, 0)
             row.pack_end(make_button('Edit', lambda w=item: self._work_dialog(w), 'fd-mini'), False, False, 0)
-            if item['decision'] in ('planned', 'snoozed', 'missed', 'offered'):
+            if item['decision'] in worklog.PENDING_DECISIONS:
                 row.pack_end(make_button('Skip', lambda k=item['appointment']: self.app.schedule_action(k, 'skipped'),
                                          'fd-mini'), False, False, 0)
             study_ready = not item['routine'] or (
@@ -2629,7 +2647,7 @@ class DashboardWindow(Gtk.Window):
     def _resume(self, item):
         self.notebook.set_current_page(0)
         self._select_work(item)
-        if item['decision'] in ('planned', 'snoozed', 'missed', 'offered'):
+        if item['decision'] in worklog.PENDING_DECISIONS:
             self.app.schedule_action(item['appointment'], 'requested')
         else:
             self._on_start_clicked()
@@ -2771,7 +2789,8 @@ class DashboardWindow(Gtk.Window):
                     False, False, 0,
                 )
                 row.pack_start(text, True, True, 0)
-                row.pack_end(make_button('Unblock', lambda wid=item['id']: self._unblock_work(wid), 'fd-mini'), False, False, 0)
+                row.pack_end(make_button('Unblock & select', lambda wid=item['id']: self._unblock_work(
+                    wid, select=True), 'fd-mini'), False, False, 0)
                 self.waiting_list_box.pack_start(row, False, False, 0)
             self.waiting_list_box.show_all()
             self.waiting_expand.set_visible(True)
@@ -2809,8 +2828,9 @@ class DashboardWindow(Gtk.Window):
             empty = styled(Gtk.Label(label='Your first result will appear here.', xalign=0), 'fd-muted')
             self.today_slot_box.pack_start(empty, False, False, 0)
         self.today_slot_box.show_all()
-        if upcoming or any(w['decision'] in ('offered', 'missed', 'snoozed', 'planned') for w in items):
-            self.log_expand.set_label('Today’s log · Upcoming reminders')
+        if upcoming or any(w['decision'] in worklog.PENDING_DECISIONS for w in items):
+            held = any(w['decision'] == 'held' for w in items)
+            self.log_expand.set_label('Today’s log · Held reminders' if held else 'Today’s log · Reminders')
 
     # ------------------------------------------------------------------
     # Rules & Schedule Tab

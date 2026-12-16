@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 import study
 
 
+PENDING_DECISIONS = ('planned', 'snoozed', 'missed', 'offered', 'held')
+PENDING_SQL = '(' + ','.join('?' for _ in PENDING_DECISIONS) + ')'
 OUTCOMES = ('Done', 'Progress', 'Blocked', "Didn't start")
 TASK_KINDS = ('', 'study', 'assignment', 'lab', 'reading', 'exam_prep', 'admin')
 
@@ -246,8 +248,8 @@ def update(db, work_id, **values):
             db.execute('UPDATE subtasks SET task=? WHERE work_id=?', (values['task'], work_id))
         if values.get('outcome') == 'Done' or values.get('waiting_on'):
             decision = 'closed' if values.get('outcome') == 'Done' else 'deferred'
-            db.execute("""UPDATE appointments SET decision=? WHERE work_id=?
-                          AND decision IN ('planned','snoozed','missed','offered')""", (decision, work_id))
+            db.execute(f"""UPDATE appointments SET decision=? WHERE work_id=?
+                          AND decision IN {PENDING_SQL}""", (decision, work_id, *PENDING_DECISIONS))
 
 
 def validate_log(day, minutes):
@@ -331,8 +333,8 @@ def summary(db, since):
 def book(db, work_id, planned, automatic, key=None):
     key = key or uuid.uuid4().hex
     with db:
-        db.execute("""UPDATE appointments SET decision='replaced' WHERE work_id=?
-                      AND decision IN ('planned', 'snoozed', 'missed', 'offered')""", (work_id,))
+        db.execute(f"""UPDATE appointments SET decision='replaced' WHERE work_id=?
+                      AND decision IN {PENDING_SQL}""", (work_id, *PENDING_DECISIONS))
         db.execute('INSERT INTO appointments(key, work_id, planned, due, automatic) VALUES (?,?,?,?,?)',
                    (key, work_id, planned, planned, int(automatic)))
     return key
@@ -408,8 +410,8 @@ def erase(db):
 
 
 def pending_for(db, work_id):
-    found = rows(db, """SELECT * FROM appointments WHERE work_id=?
-        AND decision IN ('planned','snoozed','missed','offered') ORDER BY rowid DESC LIMIT 1""", (work_id,))
+    found = rows(db, f"""SELECT * FROM appointments WHERE work_id=?
+        AND decision IN {PENDING_SQL} ORDER BY rowid DESC LIMIT 1""", (work_id, *PENDING_DECISIONS))
     return found[0] if found else None
 
 
@@ -566,7 +568,7 @@ def next_up(db, now=None, limit=6, *, ready_only=False):
                 and dt.date.fromtimestamp(planned) < today and not w['timers'] and not w['outcome']):
             continue
         sched_today = (
-            w.get('decision') in ('planned', 'snoozed', 'missed', 'offered')
+            w.get('decision') in PENDING_DECISIONS
             and planned is not None
             and dt.date.fromtimestamp(planned) == today
         )

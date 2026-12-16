@@ -9,7 +9,6 @@ import worklog
 _DAY_START = dt.time(8, 0)
 _DAY_END = dt.time(22, 0)
 _PLAN_DAYS = 7
-_PENDING_APPT_DECISIONS = ('planned', 'snoozed', 'missed', 'offered')
 
 
 def _coerce_now(now):
@@ -76,17 +75,16 @@ def _pending_appointments_by_day(db, first_day, last_day, default_minutes):
     by_day = defaultdict(list)
     start_ts = int(dt.datetime.combine(first_day, dt.time.min).timestamp())
     end_ts = int(dt.datetime.combine(last_day + dt.timedelta(days=1), dt.time.min).timestamp())
-    placeholders = ','.join('?' for _ in _PENDING_APPT_DECISIONS)
     rows = db.execute(
         f"""SELECT a.planned, a.due, d.planned, d.deadline
             FROM appointments a
             JOIN work_items w ON w.id = a.work_id
             LEFT JOIN study_days d ON d.work_id=a.work_id
-            WHERE a.decision IN ({placeholders})
+            WHERE a.decision IN {worklog.PENDING_SQL}
               AND w.outcome != 'Done'
               AND coalesce(nullif(a.due, 0), a.planned) >= ?
               AND coalesce(nullif(a.due, 0), a.planned) < ?""",
-        (*_PENDING_APPT_DECISIONS, start_ts, end_ts),
+        (*worklog.PENDING_DECISIONS, start_ts, end_ts),
     )
     for planned, due, study_planned, study_deadline in rows:
         when_ts = due or planned

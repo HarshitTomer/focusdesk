@@ -1319,7 +1319,7 @@ class App:
 
     def schedule_action(self, key, action, slot=None):
         appt = self.prepare_slot(key, slot) if slot else worklog.appointment(self.db, key)
-        if not appt or appt['decision'] not in ('planned', 'snoozed', 'missed', 'offered'):
+        if not appt or appt['decision'] not in worklog.PENDING_DECISIONS:
             return
         if action == 'requested' and (self.state.get('phase') == 'focus' or self.starting):
             return
@@ -1431,6 +1431,7 @@ class App:
         busy = bool(self.state.get('phase') or self.starting)
         pause_classes = self.cfg.get('pause_auto_during_classes', True)
         in_class_now = academics.in_class_at(self.db, now)
+        meal = any(start <= now.time() < end for _, start, end in academics.MEAL_WINDOWS)
         if (not available or in_class_now) and stamp < self._reminder_until:
             dismiss_popup()
             self._reminder_until = 0
@@ -1461,10 +1462,6 @@ class App:
                     worklog.decide(self.db, key, 'cancelled')
                     changed = True
                     continue
-                if pause_classes and academics.in_class_at(self.db, dt.datetime.fromtimestamp(appt['planned'])):
-                    worklog.decide(self.db, key, 'cancelled')
-                    changed = True
-                    continue
                 if appt['automatic'] != slot.get('automatic', True):
                     appt['automatic'] = slot.get('automatic', True)
                     with self.db:
@@ -1479,6 +1476,8 @@ class App:
                     and not busy
                     and not in_class_now
                     and appt['decision'] == 'planned'
+                    and not (pause_classes and academics.in_class_at(
+                        self.db, dt.datetime.fromtimestamp(appt['due'])))
                 ):
                     self._reminder_until = stamp + 45
                     self._offer(appt, 'Focus in two minutes')
@@ -1489,9 +1488,12 @@ class App:
                 continue
             # Keep older reminders actionable in the log without replaying a queue
             # after a class, a long sleep or several overlapping start times.
-            if (delta < -3600 or dt.datetime.fromtimestamp(appt['due']).date() != now.date()
-                    or (in_class_now and (pause_classes or not appt['automatic']))):
-                worklog.decide(self.db, key, 'offered')
+            due_at = dt.datetime.fromtimestamp(appt['due'])
+            avoid_class = pause_classes or not appt['automatic']
+            if (delta < -3600 or due_at.date() != now.date()
+                    or (meal and (delta < -15 or appt['decision'] in ('snoozed', 'missed')))
+                    or (avoid_class and (in_class_now or academics.in_class_at(self.db, due_at)))):
+                worklog.decide(self.db, key, 'held')
                 changed = True
                 continue
             if not available or busy:
@@ -1503,9 +1505,10 @@ class App:
                 self.schedule_action(key, 'requested')
                 busy = True
             else:
-                worklog.decide(self.db, key, 'offered')
+                can_offer = not in_class_now and stamp >= self._reminder_until
+                worklog.decide(self.db, key, 'offered' if can_offer else 'held')
                 changed = True
-                if not in_class_now and stamp >= self._reminder_until:
+                if can_offer:
                     self._reminder_until = stamp + 45
                     self._offer(appt, 'Ready to start?' if delta > -15 else 'Pick up this task?')
         if changed:

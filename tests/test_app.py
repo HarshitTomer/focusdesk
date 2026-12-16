@@ -214,7 +214,7 @@ class AppIntegrationTests(unittest.TestCase):
 
     @patch('desk.locked', return_value=False)
     def test_schedule_skip_snooze_and_missed(self, lock):
-        now = dt.datetime.now().replace(second=0, microsecond=0)
+        now = dt.datetime.combine(dt.date.today(), dt.time(9))
         slot = dict(days=[now.weekday()], time=now.strftime('%H:%M'), task='One')
         self.app.cfg['schedule'] = [slot]
         key = self.app.slot_key(now.date(), slot)
@@ -244,7 +244,7 @@ class AppIntegrationTests(unittest.TestCase):
 
     @patch('desk.locked', return_value=False)
     def test_reminder_only_and_no_automatic_late_start(self, lock):
-        now = dt.datetime.now().replace(second=0, microsecond=0)
+        now = dt.datetime.combine(dt.date.today(), dt.time(9))
         self.app.cfg['schedule'] = []
         wid = worklog.create(self.app.db, 'Lab', 'research')
         key = worklog.book(self.app.db, wid, int(now.timestamp()), False)
@@ -306,8 +306,27 @@ class AppIntegrationTests(unittest.TestCase):
             offer.assert_called_once()
             self.assertEqual(offer.call_args.args[0]['key'], keys[-1])
             start.assert_not_called()
-        for key in keys:
-            self.assertEqual(worklog.appointment(app.db, key)['decision'], 'offered')
+        self.assertEqual([worklog.appointment(app.db, k)['decision'] for k in keys],
+                         ['held', 'held', 'offered'])
+
+    @patch('desk.locked', return_value=False)
+    def test_snooze_into_class_is_quiet_and_actionable_after_sleep(self, lock):
+        app = self.app
+        app.cfg['schedule'] = []
+        now = dt.datetime.combine(dt.date.today(), dt.time(12))
+        cid = academics.save_course(app.db, 'Design')
+        academics.save_slot(app.db, cid, now.weekday(), '12:05', '12:30')
+        wid = worklog.create(app.db, 'Review draft', 'research')
+        key = worklog.book(app.db, wid, int(now.timestamp()), True)
+        worklog.decide(app.db, key, 'snoozed', int(now.timestamp()) + 600)
+        with patch.object(app, '_offer') as offer, patch.object(app, 'start') as start:
+            app.schedule(now.replace(minute=35), 2100)
+            app.schedule(now.replace(hour=14), 1)
+            offer.assert_not_called()
+            start.assert_not_called()
+            self.assertEqual(worklog.pending_for(app.db, wid)['decision'], 'held')
+            app.schedule_action(key, 'requested')
+            start.assert_called_once_with({'work_id': wid, 'appointment': key})
 
     @patch('desk.locked', return_value=False)
     def test_reminders_around_focus_and_waiting_work(self, lock):
