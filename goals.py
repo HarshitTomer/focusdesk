@@ -197,7 +197,7 @@ def reports(db, now=None):
 def pending_today(db, gid):
     """Reuse the work item created when a reminder appeared for this goal."""
     row = db.execute("""SELECT a.key FROM appointments a JOIN work_items w ON w.id=a.work_id
-                        WHERE w.goal_id=? AND w.source='goal reminder' AND w.outcome!='Done'
+                        WHERE w.goal_id=? AND w.source='goal reminder' AND w.outcome!='Done' AND trim(w.waiting_on)=''
                         AND a.decision IN ('planned','missed','snoozed','offered')
                         AND date(a.planned,'unixepoch','localtime')=?
                         ORDER BY a.planned DESC LIMIT 1""", (gid, dt.date.today().isoformat())).fetchone()

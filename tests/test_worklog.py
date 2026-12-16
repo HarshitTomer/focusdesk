@@ -106,8 +106,9 @@ class WorkLogTests(unittest.TestCase):
         self.assertEqual(len(core.list_subtasks(self.db, task='Stale title', work_id=wid)), 1)
 
     def test_next_up_ranking_deduplication_and_limit(self):
-        now = dt.datetime(2026, 12, 14, 10, 0)
-        today = now.date()
+        # Completion dates are recorded in local calendar time.
+        today = dt.date.today()
+        now = dt.datetime.combine(today, dt.time(10))
         cid = academics.save_course(
             self.db,
             'Distributed Systems',

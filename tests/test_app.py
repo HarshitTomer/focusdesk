@@ -255,7 +255,8 @@ class AppIntegrationTests(unittest.TestCase):
             self.assertEqual(offer.call_count, 2)
             start.assert_not_called()
 
-    def test_running_build_and_quiet_popups(self):
+    @patch('desk.locked', return_value=False)
+    def test_running_build_and_quiet_popups(self, lock):
         app = self.app
         app.cfg['focus_overlays'] = False
         status = core.read(self.run / 'status.json', {})
@@ -283,6 +284,65 @@ class AppIntegrationTests(unittest.TestCase):
             popup.assert_called_once()
             self.assertIn('Partial protection', popup.call_args.args)
             self.assertIn('Open Setup', dict(popup.call_args.args[2]))
+
+    @patch('desk.locked')
+    def test_return_from_lock_offers_one_fresh_task_and_keeps_the_rest_in_log(self, lock):
+        app = self.app
+        app.cfg['schedule'] = []
+        now = dt.datetime.combine(dt.date.today(), dt.time(16))
+        keys = []
+        for age in (100, 8, 2):
+            wid = worklog.create(app.db, f'Task {age}', 'research')
+            keys.append(worklog.book(app.db, wid, int(now.timestamp()) - age * 60, True))
+        with patch.object(app, '_offer') as offer, patch.object(app, 'start') as start:
+            lock.return_value = True
+            app.schedule(now, 7200)
+            offer.assert_not_called()
+            lock.return_value = False
+            app.schedule(now + dt.timedelta(seconds=6), 1)
+            app.schedule(now + dt.timedelta(minutes=2), 1)
+            offer.assert_called_once()
+            self.assertEqual(offer.call_args.args[0]['key'], keys[-1])
+            start.assert_not_called()
+        for key in keys:
+            self.assertEqual(worklog.appointment(app.db, key)['decision'], 'offered')
+
+    @patch('desk.locked', return_value=False)
+    def test_reminders_around_focus_and_waiting_work(self, lock):
+        app = self.app
+        app.cfg['schedule'] = []
+        now = dt.datetime.combine(dt.date.today(), dt.time(9, 45))
+        cid = academics.save_course(app.db, 'Design')
+        academics.save_slot(app.db, cid, now.weekday(), '10:00', '11:00')
+        wid = worklog.create(app.db, 'Review draft', 'research')
+        key = worklog.book(app.db, wid, int(now.timestamp()), True)
+        app.update_work(wid, waiting_on='Review comments')
+        app.start(overrides={'task': 'Proof'}, sync=True)
+        with patch.object(desk, 'overlay') as popup, patch.object(app, 'start') as start:
+            app.schedule(now, 1)
+            popup.assert_not_called()
+            app.stop()
+            app.schedule(now + dt.timedelta(minutes=1), 1)
+            self.assertEqual(popup.call_args.args[0], 'Class in 14 min')
+            self.assertEqual(worklog.appointment(app.db, key)['decision'], 'deferred')
+            start.assert_not_called()
+
+    @patch('desk.locked')
+    def test_nudges_expire_while_away(self, lock):
+        app = self.app
+        start = int(time.time())
+        app.cfg.update(halfway_nudge=True, winddown_nudge=True)
+        app.state = dict(phase='focus', start=start, end=start + 1800, task='Paper')
+        with patch.object(desk, 'overlay') as popup:
+            lock.return_value = True
+            app._check_nudges(start + 900)
+            lock.return_value = False
+            app._check_nudges(start + 1200)
+            popup.assert_not_called()
+            app._check_nudges(start + 1500)
+            app._check_nudges(start + 1501)
+            popup.assert_called_once()
+            self.assertEqual(popup.call_args.args[0], '5 minutes left')
 
     def test_transition_sweep_and_break_shortcuts(self):
         app = self.app
@@ -476,7 +536,8 @@ class AppIntegrationTests(unittest.TestCase):
         self.app.icon('focus', 120)
         self.assertEqual(len(list(self.run.glob('*.png'))), 1)
 
-    def test_sampling_drift_and_cli_park(self):
+    @patch('desk.locked', return_value=False)
+    def test_sampling_drift_and_cli_park(self, lock):
         self.app.start(overrides={'task': 'Deep work', 'minutes': 25, 'profile': 'research'}, sync=True)
         base = time.time()
         self.app.last_sample = base - 6

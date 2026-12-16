@@ -951,6 +951,15 @@ def free_focus_window(db, now=None, buffer_minutes=10):
     }
 
 
+def fit_focus_minutes(window, minutes):
+    """Keep the chosen length when it fits, reserving travel time before class."""
+    if not window:
+        return minutes
+    if window['in_class'] or not window['suggested_minutes']:
+        return 0
+    return minutes if minutes <= window['available_minutes'] else window['suggested_minutes']
+
+
 def due_class_reminder(db, now=None, lead_minutes=30, gap_minutes=15):
     """Return one unnotified class block starting within `lead_minutes` from `now`."""
     if not lead_minutes or lead_minutes <= 0:

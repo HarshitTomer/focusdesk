@@ -244,9 +244,10 @@ def update(db, work_id, **values):
         db.execute(f'UPDATE work_items SET {fields} WHERE id=?', (*values.values(), work_id))
         if 'task' in values:
             db.execute('UPDATE subtasks SET task=? WHERE work_id=?', (values['task'], work_id))
-        if values.get('outcome') == 'Done':
-            db.execute("""UPDATE appointments SET decision='closed' WHERE work_id=?
-                          AND decision IN ('planned','snoozed','missed','offered')""", (work_id,))
+        if values.get('outcome') == 'Done' or values.get('waiting_on'):
+            decision = 'closed' if values.get('outcome') == 'Done' else 'deferred'
+            db.execute("""UPDATE appointments SET decision=? WHERE work_id=?
+                          AND decision IN ('planned','snoozed','missed','offered')""", (decision, work_id))
 
 
 def validate_log(day, minutes):
@@ -331,7 +332,7 @@ def book(db, work_id, planned, automatic, key=None):
     key = key or uuid.uuid4().hex
     with db:
         db.execute("""UPDATE appointments SET decision='replaced' WHERE work_id=?
-                      AND decision IN ('planned', 'snoozed', 'missed')""", (work_id,))
+                      AND decision IN ('planned', 'snoozed', 'missed', 'offered')""", (work_id,))
         db.execute('INSERT INTO appointments(key, work_id, planned, due, automatic) VALUES (?,?,?,?,?)',
                    (key, work_id, planned, planned, int(automatic)))
     return key
@@ -554,11 +555,14 @@ def next_up(db, now=None, limit=6, *, ready_only=False):
                 dt.time.fromisoformat(clock),
             ).timestamp())
 
-        planned = w.get('planned')
+        planned = w.get('reminder_due') or w.get('planned')
+        if (w['source'] in ('schedule', 'goal reminder') and planned
+                and dt.date.fromtimestamp(planned) < today and not w['timers'] and not w['outcome']):
+            continue
         sched_today = (
             w.get('decision') in ('planned', 'snoozed', 'missed', 'offered')
             and planned is not None
-            and dt.date.fromtimestamp(planned) <= today
+            and dt.date.fromtimestamp(planned) == today
         )
         study_today = (
             w.get('routine') == 'Focusdesk'
