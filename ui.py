@@ -2021,6 +2021,8 @@ class DashboardWindow(Gtk.Window):
         focus = self.get_focus()
         in_text = isinstance(focus, (Gtk.Entry, Gtk.TextView, Gtk.SpinButton))
 
+        if ctrl and keyval == Gdk.KEY_z and not in_text and self.notebook.get_current_page() == 6:
+            return self.timetable_page.undo_attendance()
         if ctrl and keyval == Gdk.KEY_n:
             self.tasks_page._task_dialog()
             return True
@@ -2431,7 +2433,8 @@ class DashboardWindow(Gtk.Window):
         if item:
             self._work_dialog(item)
 
-    def _work_dialog(self, item=None, plan=False, goal=None):
+    def _work_dialog(self, item=None, plan=False, goal=None, *, tomorrow=False):
+        target_day = dt.date.today() + dt.timedelta(days=1) if tomorrow else None
         title = 'Set reminder' if plan else ('Edit work' if item else 'Log work')
         dlg = Gtk.Dialog(title=title, transient_for=self, modal=True)
         dlg.set_default_size(480, -1)
@@ -2514,12 +2517,20 @@ class DashboardWindow(Gtk.Window):
         action = field('Next action', Gtk.Entry(text=initial), extras)
         pin = field('Pinned work · absolute path or web link', Gtk.Entry(text=item['resource'] if item else ''), extras)
         if plan:
-            when = field('Next occurrence · HH:MM, or leave empty to start manually', Gtk.Entry())
+            if target_day:
+                when = field(f'Tomorrow · {target_day:%a %d %b} · HH:MM', Gtk.Entry(text='09:30'))
+            else:
+                when = field('Next occurrence · HH:MM, or leave empty to start manually', Gtk.Entry())
             auto = Gtk.CheckButton(label='Automatically apply protection at that time')
             area.pack_start(auto, False, False, 0)
         error = Gtk.Label(xalign=0, wrap=True)
         area.pack_start(error, False, False, 0)
         dlg.show_all()
+        if tomorrow:
+            action.grab_focus()
+            action.select_region(0, -1)
+            action.connect('activate', lambda *_: when.grab_focus())
+            when.connect('activate', lambda *_: dlg.response(Gtk.ResponseType.OK))
         while dlg.run() == Gtk.ResponseType.OK:
             name = task.get_text().strip()
             resource = pin.get_text().strip()
@@ -2531,7 +2542,9 @@ class DashboardWindow(Gtk.Window):
                     worklog.validate_log(date.get_text().strip(), minutes.get_value_as_int())
                 if resource and (not item or item['resource'] != resource):
                     worklog.resource_uri(resource)
-                planned = worklog.next_time(when.get_text()) if plan and when.get_text().strip() else None
+                planned = None
+                if plan and (target_day or when.get_text().strip()):
+                    planned = worklog.next_time(when.get_text(), day=target_day)
                 due_at_val = None
                 d_txt, t_txt = due_day_entry.get_text().strip(), due_time_entry.get_text().strip()
                 if d_txt:
@@ -2640,6 +2653,12 @@ class DashboardWindow(Gtk.Window):
                 item['routine'] == 'Focusdesk' and item['study_date'] <= dt.date.today().isoformat()
             )
             if status != 'Done' and not item.get('waiting_on') and not self.app.state and study_ready:
+                if not history and not item['routine'] and (
+                        item['decision'] not in worklog.PENDING_DECISIONS or item['reminder_due'] <= time.time()):
+                    tomorrow = make_button('Tomorrow', lambda w=item: self._work_dialog(
+                        w, plan=True, tomorrow=True), 'fd-mini')
+                    tomorrow.set_tooltip_text('Set the first action and a reminder for tomorrow')
+                    row.pack_end(tomorrow, False, False, 0)
                 row.pack_end(make_button('Continue', lambda w=item: self._resume(w), 'fd-pill'), False, False, 0)
             box.pack_start(row, False, False, 0)
         box.show_all()
@@ -2661,7 +2680,22 @@ class DashboardWindow(Gtk.Window):
     def _refresh_plan(self):
         if not self.app.state and self.plan_expand.get_expanded():
             now = dt.datetime.now()
-            planning_ui.render_plan(self.plan_box, self._study_plan(now), self._start_block, now=now)
+            planning_ui.render_plan(self.plan_box, self._study_plan(now), self._start_block,
+                                    now=now, on_edit=self._edit_shortfall)
+
+    def _edit_shortfall(self, kind, ident):
+        if kind == 'work':
+            item = worklog.get(self.app.db, ident)
+            if item:
+                self.tasks_page._task_dialog(item)
+                return
+        elif kind == 'assessment':
+            item = next((a for a in academics.list_assessments(self.app.db) if a['id'] == ident), None)
+            if item:
+                self.courses_page._edit_assessment(item['course_id'], item)
+                return
+        self.refresh_all()
+        self.feedback('Plan refreshed', 'This item is no longer available.')
 
     def _start_block(self, block):
         if self.app.state or self.app.starting:
@@ -2677,7 +2711,7 @@ class DashboardWindow(Gtk.Window):
             # Pull a later task into the current free slot without moving the next commitment.
             self.app.start_next(candidate=selected['item'], minutes=min(current['minutes'], selected['minutes']))
             return
-        planning_ui.render_plan(self.plan_box, plan, self._start_block, now=now)
+        planning_ui.render_plan(self.plan_box, plan, self._start_block, now=now, on_edit=self._edit_shortfall)
         self.feedback('Plan refreshed', 'Choose a current block.')
 
     def _refresh_today_card(self):
@@ -2691,7 +2725,7 @@ class DashboardWindow(Gtk.Window):
         if self.app.state.get('phase', 'ready') == 'ready':
             now_dt = dt.datetime.now()
             fw = academics.free_focus_window(self.app.db, now_dt)
-            unmarked_cls = academics.unmarked_classes(self.app.db, now_dt, days_back=7)
+            unmarked_cls = academics.unmarked_classes(self.app.db, now_dt)
             parts = []
             fit_mins = None
             if fw and fw['in_class']:
@@ -2707,11 +2741,16 @@ class DashboardWindow(Gtk.Window):
                     parts.append(
                         f"Next class · {fw['next_label']} at {fw['next_time']} ({max(1, fw['gap_minutes'])}m free)"
                     )
-            if unmarked_cls:
-                parts.append(f"{len(unmarked_cls)} unmarked class{'es' if len(unmarked_cls) != 1 else ''}")
-            if parts:
-                self.class_banner.pack_start(goal_ui.label('   ·   '.join(parts), 'fd-goal-line'), True, True, 0)
-                self.class_banner.pack_end(make_button('Open Classes', lambda: self.notebook.set_current_page(6), 'fd-mini'), False, False, 0)
+            if parts or unmarked_cls:
+                if parts:
+                    self.class_banner.pack_start(goal_ui.label('   ·   '.join(parts), 'fd-goal-line'), True, True, 0)
+                if unmarked_cls:
+                    caption = f"{len(unmarked_cls)} unmarked class{'es' if len(unmarked_cls) != 1 else ''}"
+                    review = make_button(caption, self.timetable_page.review_unmarked, 'fd-mini')
+                    self.class_banner.pack_end(review, False, False, 0)
+                else:
+                    self.class_banner.pack_end(make_button('Open Classes', lambda: self.notebook.set_current_page(6),
+                                                            'fd-mini'), False, False, 0)
                 if fit_mins is not None:
                     self.class_banner.pack_end(
                         make_button(f'Fit · {fit_mins}m', lambda m=fit_mins: self._set_duration(m), 'fd-mini'),
@@ -3540,7 +3579,7 @@ class DashboardWindow(Gtk.Window):
                 self.radar_card.pack_start(row, False, False, 0)
 
         if attendance_watch:
-            subhead('Attendance Watch', make_button('Open Timetable', lambda: self.notebook.set_current_page(6), 'fd-mini'))
+            subhead('Attendance Watch', make_button('Open Timetable', self.timetable_page.review_unmarked, 'fd-mini'))
             for att in attendance_watch:
                 row = Gtk.Box(spacing=8)
                 row.get_style_context().add_class('fd-row')

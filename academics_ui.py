@@ -130,6 +130,10 @@ class TimetablePage(Gtk.ScrolledWindow):
         self.app = window.app
         self.db = self.app.db
         self.week_offset = 0
+        self.unmarked_expanded = False
+        self._review_buttons = []
+        self._review_index = None
+        self._undo_mark = None
         self.view_mode = 'grid'
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.box.set_border_width(18)
@@ -140,6 +144,11 @@ class TimetablePage(Gtk.ScrolledWindow):
         return dt.date.today() + dt.timedelta(weeks=self.week_offset)
 
     def refresh(self):
+        scroll = self.get_vadjustment().get_value()
+        focus = self.win.get_focus()
+        if self._review_index is None and focus in self._review_buttons:
+            self._review_index = self._review_buttons.index(focus)
+        self._review_buttons = []
         for child in self.box.get_children():
             child.destroy()
 
@@ -181,15 +190,22 @@ class TimetablePage(Gtk.ScrolledWindow):
             return
 
         now = dt.datetime.now()
-        today_list = academics.day_classes(self.db, today, now=now, include_cancelled=True)
         if self.week_offset == 0:
+            today_list = academics.day_classes(self.db, today, now=now, include_cancelled=True)
+            unmarked = academics.unmarked_classes(self.db, now=now)
+            self._outstanding = {self._occ_key(o): i for i, o in enumerate(unmarked)}
             self._render_today_card(today_list)
+            earlier = [o for o in unmarked if o['day'] != today.isoformat()]
+            if earlier:
+                self._render_unmarked_card(earlier)
 
-        unmarked = academics.unmarked_classes(self.db, now=now, days_back=14)
-        shown_today = {(o['day'], o['start_time'], o['course_id'], o['kind']) for o in today_list}
-        earlier_unmarked = [u for u in unmarked if (u['day'], u['start_time'], u['course_id'], u['kind']) not in shown_today]
-        if earlier_unmarked and self.week_offset == 0:
-            self._render_unmarked_card(earlier_unmarked)
+        undo = None
+        if self._undo_mark:
+            occ, status = self._undo_mark
+            caption = f"Undo {status or 'clear'} · {occ['day']} {occ['start_time']}   Ctrl+Z"
+            undo = button(caption, self.undo_attendance, 'fd-plain')
+            undo.set_tooltip_text(occ['label'])
+            self.box.pack_start(undo, False, False, 0)
 
         grid_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         grid_card.get_style_context().add_class('fd-card')
@@ -216,6 +232,30 @@ class TimetablePage(Gtk.ScrolledWindow):
             self._render_time_grid(grid_card, ref_day, today, now)
         self.box.pack_start(grid_card, False, False, 0)
         self.box.show_all()
+        index, self._review_index = self._review_index, None
+        if index is not None:
+            buttons = self._review_buttons
+            target = buttons[min(index, len(buttons) - 1)] if buttons else undo
+
+            def restore():
+                if target and target.get_mapped() and self.get_mapped():
+                    self.get_vadjustment().set_value(scroll)
+                    target.grab_focus()
+                return False
+
+            GLib.idle_add(restore)
+
+    @staticmethod
+    def _occ_key(occ):
+        return occ['day'], occ['course_id'], occ['slot_id'], occ['override_id'], occ['start_time'], occ['kind']
+
+    def review_unmarked(self):
+        self.week_offset = 0
+        self.unmarked_expanded = True
+        self._review_index = 0
+        self.get_vadjustment().set_value(0)
+        self.win._dirty_pages.add(6)
+        self.win.notebook.set_current_page(6)
 
     def _set_view_mode(self, mode):
         self.view_mode = mode
@@ -352,13 +392,12 @@ class TimetablePage(Gtk.ScrolledWindow):
 
     def _render_unmarked_card(self, items):
         exp = Gtk.Expander(label=f'Earlier unmarked classes · {len(items)}')
-        exp.set_expanded(False)
+        exp.set_expanded(self.unmarked_expanded)
+        exp.connect('notify::expanded', lambda widget, *_: setattr(self, 'unmarked_expanded', widget.get_expanded()))
         inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         inner.get_style_context().add_class('fd-card')
-        for occ in items[:10]:
+        for occ in items:
             inner.pack_start(self._attendance_row(occ, show_day=True), False, False, 0)
-        if len(items) > 10:
-            inner.add(label(f'Showing 10 of {len(items)} unmarked classes.'))
         exp.add(inner)
         self.box.pack_start(exp, False, False, 0)
 
@@ -383,6 +422,8 @@ class TimetablePage(Gtk.ScrolledWindow):
         row.pack_start(txt, True, True, 0)
         for status, caption in (('Present', 'Present'), ('Absent', 'Absent'), ('Excused', 'Excused'), ('Cancelled', 'No class')):
             btn = button(caption, lambda o=occ, s=status: self._toggle_status(o, s), 'fd-mini')
+            if status == 'Present' and self._occ_key(occ) in self._outstanding:
+                self._review_buttons.append(btn)
             if occ['attendance_status'] == status or (status == 'Cancelled' and occ['cancelled']):
                 btn.get_style_context().add_class('fd-pill-active')
             row.pack_start(btn, False, False, 0)
@@ -477,6 +518,8 @@ class TimetablePage(Gtk.ScrolledWindow):
         event = Gtk.get_current_event()
         if (event and event.type == Gdk.EventType.BUTTON_RELEASE and event.get_button()[1] == 1
                 and event.get_state()[1] & Gdk.ModifierType.SHIFT_MASK and not occ.get('cancelled')):
+            if occ.get('attendance_status') != 'Present':
+                self._undo_mark = (occ, 'Present')
             self.app.mark_class_attendance(occ, 'Present', note=occ.get('attendance_note', ''))
         else:
             self._occurrence_dialog(occ)
@@ -487,19 +530,36 @@ class TimetablePage(Gtk.ScrolledWindow):
 
     def _toggle_status(self, occ, status):
         if occ['attendance_status'] == status or (status == 'Cancelled' and occ['cancelled']):
-            academics.clear_attendance(
-                self.db,
-                occ['course_id'],
-                occ['day'],
-                occ['start_time'],
-                kind=occ['kind'],
-                slot_id=occ.get('slot_id'),
-                override_id=occ.get('override_id'),
-            )
-        else:
+            status = ''
+        if self.week_offset == 0:
+            self._review_index = self._outstanding.get(self._occ_key(occ))
+        self._undo_mark = (occ, status)
+        self._apply_mark(occ, status)
+
+    def _apply_mark(self, occ, status):
+        if status:
             self.app.mark_class_attendance(occ, status, note=occ.get('attendance_note', ''))
-            return
-        self.win.refresh_all()
+        else:
+            academics.clear_attendance(
+                self.db, occ['course_id'], occ['day'], occ['start_time'], kind=occ['kind'],
+                slot_id=occ.get('slot_id'), override_id=occ.get('override_id'))
+            self.win.refresh_all()
+
+    def undo_attendance(self):
+        if not self._undo_mark:
+            return False
+        occ, status = self._undo_mark
+        self._undo_mark = None
+        day = dt.date.fromisoformat(occ['day'])
+        latest = next((o for o in academics.day_classes(self.db, day, include_cancelled=True)
+                       if self._occ_key(o) == self._occ_key(occ)), None)
+        if (not latest or latest['attendance_status'] != status
+                or (status and latest['attendance_note'] != occ['attendance_note'])):
+            self.refresh()
+            self.win.feedback('Attendance changed', 'Kept the newer entry.')
+        else:
+            self._apply_mark(occ, occ['attendance_status'])
+        return True
 
     def _occurrence_dialog(self, occ):
         dlg = Gtk.Dialog(title=f"{occ['label']} · {occ['day']}", transient_for=self.win, modal=True)

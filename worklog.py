@@ -288,12 +288,13 @@ def list_work(db, since=0, today=None, goal_id=None, course_id=None):
                    AND (CASE WHEN w.manual_day!='' THEN w.manual_day>=date(?,'unixepoch','localtime')
                              ELSE w.updated>=? END))
                OR s.start>=?
+               OR (a.decision IN {PENDING_SQL} AND date(a.due,'unixepoch','localtime')=?)
                OR EXISTS (SELECT 1 FROM appointments a WHERE a.work_id=w.id AND a.planned>=?
                           AND a.planned<=?))
         GROUP BY w.id ORDER BY coalesce(nullif(w.manual_day,''),date(w.updated,'unixepoch','localtime')) DESC,
                                w.updated DESC, w.id DESC
     """, (goal_id, goal_id, course_id, course_id, today, today, today,
-          today, today, today, today, today, since, since, since, since, now))
+          today, today, today, today, today, since, since, since, *PENDING_DECISIONS, today, since, now))
     totals = {item['id']: 0 for item in items if item['timers']}
     ids = list(totals)
     for offset in range(0, len(ids), 500):
@@ -352,11 +353,16 @@ def decide(db, key, decision, due=None):
         db.execute('INSERT OR IGNORE INTO slots VALUES(?)', (key,))
 
 
-def next_time(text, now=None):
+def next_time(text, now=None, *, day=None):
     now = now or dt.datetime.now()
-    clock = dt.datetime.strptime(text.strip(), '%H:%M').time()
-    when = dt.datetime.combine(now.date(), clock)
+    try:
+        clock = dt.datetime.strptime(text.strip(), '%H:%M').time()
+    except ValueError as exc:
+        raise ValueError('Enter a reminder time as HH:MM.') from exc
+    when = dt.datetime.combine(day or now.date(), clock)
     if when <= now:
+        if day:
+            raise ValueError('Choose a time that is still ahead.')
         when += dt.timedelta(days=1)
     return int(when.timestamp())
 

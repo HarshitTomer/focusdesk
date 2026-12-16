@@ -287,7 +287,10 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
                 'step': steps[idx] if idx < len(steps) else fallback,
             })
         if remaining and deadline is not None and deadline <= horizon_end:
-            shortfalls.append({'title': item['title'], 'minutes': remaining})
+            shortfalls.append({
+                'title': item['title'], 'minutes': remaining, 'deadline': deadline,
+                'work_id': item.get('work_id'), 'assessment_id': item.get('assessment_id'),
+            })
 
     blocks.sort(key=lambda b: (b['start'], b['end']))
     return {'blocks': blocks, 'shortfalls': shortfalls}

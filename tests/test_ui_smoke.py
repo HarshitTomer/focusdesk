@@ -525,6 +525,11 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(worklog.get(app.db, other)['action'], 'Own step')
             self.assertEqual(win.first_entry.get_text(), 'Open results')
             self.assertIsNotNone(worklog.pending_for(app.db, other))
+            GLib.idle_add(save_plan)
+            win._work_dialog(worklog.get(app.db, other), plan=True, tomorrow=True)
+            tomorrow = worklog.pending_for(app.db, other)
+            self.assertFalse(tomorrow['automatic'])
+            self.assertEqual(dt.date.fromtimestamp(tomorrow['due']), dt.date.today() + dt.timedelta(days=1))
             worklog.update(app.db, other, outcome='Done')
             GLib.idle_add(save_plan)
             win._plan_ready()
@@ -877,6 +882,75 @@ class UiSmokeTests(unittest.TestCase):
         with patch.object(ui, '_current_popup', object()), patch.object(ui, 'dismiss_popup') as mock_dismiss:
             self.assertTrue(press(Gdk.KEY_Escape, 0))
             mock_dismiss.assert_called_once()
+
+    def test_attendance_review_and_shortfall_navigation(self):
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        app = desk.App(conf_dir=root / 'conf', data_dir=root / 'data', run_dir=root / 'run',
+                       guard_fn=lambda *a: {'end': 0, 'domains': []},
+                       enable_tray=False, enable_desktop=False, enable_timer=False)
+        self.addCleanup(app.db.close)
+        self.addCleanup(app.lock.close)
+        self.addCleanup(app.cmd.close)
+        app.desktop = FakeDesktop()
+        today = dt.date.today()
+        cid = academics.save_course(app.db, 'Physics', start_day=(today - dt.timedelta(days=14)).isoformat())
+        for age in (1, 8, 12):
+            day = (today - dt.timedelta(days=age)).isoformat()
+            academics.add_extra_class(app.db, cid, day, '09:00', '10:00', note='Bring notebook')
+        app.dashboard()
+        win = app.window
+        self.addCleanup(win.destroy)
+        page = win.timetable_page
+        page.week_offset = -1
+
+        def settle():
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+
+        settle()
+        next(b for b in _find_widgets(win.class_banner, Gtk.Button)
+             if b.get_label() == '3 unmarked classes').clicked()
+        settle()
+        self.assertEqual(win.notebook.get_current_page(), 6)
+        self.assertTrue(page.unmarked_expanded)
+        self.assertIs(win.get_focus(), page._review_buttons[0])
+        page.get_vadjustment().set_value(20)
+        offset = page.get_vadjustment().get_value()
+        win.get_focus().clicked()
+        settle()
+        self.assertEqual(len(page._review_buttons), 2)
+        self.assertIs(win.get_focus(), page._review_buttons[0])
+        self.assertAlmostEqual(page.get_vadjustment().get_value(), offset, delta=1)
+        win.get_focus().clicked()
+        settle()
+        self.assertEqual(len(page._review_buttons), 1)
+        event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+        event.keyval = Gdk.KEY_z
+        event.state = Gdk.ModifierType.CONTROL_MASK
+        self.assertTrue(win._on_key_press(win, event))
+        settle()
+        remaining = academics.unmarked_classes(app.db)
+        self.assertEqual(len(remaining), 2)
+        self.assertEqual(remaining[0]['attendance_note'], 'Bring notebook')
+        self.assertTrue(page.unmarked_expanded)
+
+        win.notebook.set_current_page(0)
+        worklog.create(app.db, 'Quiz', 'research')
+        wid = worklog.create(app.db, 'Quiz', 'research')
+        aid = academics.save_assessment(app.db, cid, 'Quiz', due_day=today.isoformat())
+        box = Gtk.Box()
+        shortfalls = [dict(title='Quiz', minutes=25, work_id=wid), dict(title='Quiz', minutes=50, assessment_id=aid)]
+        planning_ui.render_plan(box, {'shortfalls': shortfalls}, None, on_edit=win._edit_shortfall)
+        with patch.object(win.tasks_page, '_task_dialog') as task, \
+                patch.object(win.courses_page, '_edit_assessment') as assessment:
+            for btn in _find_widgets(box, Gtk.Button):
+                btn.clicked()
+            self.assertEqual(task.call_args.args[0]['id'], wid)
+            self.assertEqual(assessment.call_args.args[1]['id'], aid)
 
     def test_class_banner_timetable_live_and_edit_course(self):
         if not Gtk.init_check([])[0]:

@@ -200,7 +200,10 @@ class PlanningTests(unittest.TestCase):
         tight_blocks = [b for b in blocks if b['item']['work_id'] == tight_wid]
         self.assertEqual(len(tight_blocks), 1)
         self.assertLessEqual(tight_blocks[0]['end'], dt.datetime.combine(self.monday, dt.time(10, 0)))
-        self.assertEqual(plan['shortfalls'], [{'title': 'Submit proof', 'minutes': 50}])
+        self.assertEqual(plan['shortfalls'], [{
+            'title': 'Submit proof', 'minutes': 50, 'deadline': dt.datetime.fromtimestamp(tight_due),
+            'work_id': tight_wid, 'assessment_id': None,
+        }])
 
         # Linked prep: 40m total (25m + 15m), no duplicate raw assessment entry
         linked_blocks = [b for b in blocks if b['item']['assessment_id'] == aid_linked]

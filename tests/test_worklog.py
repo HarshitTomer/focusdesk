@@ -62,6 +62,24 @@ class WorkLogTests(unittest.TestCase):
         now = dt.datetime(2026, 12, 12, 21, 15)
         self.assertEqual(dt.datetime.fromtimestamp(worklog.next_time('09:00', now)), dt.datetime(2026, 12, 13, 9))
 
+    def test_tomorrow_keeps_one_action_visible_before_its_reminder_after_restart(self):
+        now = dt.datetime(2030, 2, 1, 8, 15)
+        tomorrow = now.date() + dt.timedelta(days=1)
+        when = worklog.next_time('09:30', now, day=tomorrow)
+        self.assertEqual(dt.datetime.fromtimestamp(when), dt.datetime(2030, 2, 2, 9, 30))
+        wid = worklog.create(self.db, 'Draft', 'research', action='Check units', now=int(now.timestamp()))
+        old = worklog.book(self.db, wid, int(now.timestamp()), True)
+        worklog.decide(self.db, old, 'held')
+        key = worklog.book(self.db, wid, when, False)
+        again = core.setup(self.root, self.root, self.root)
+        self.addCleanup(again.close)
+        midnight = int(dt.datetime.combine(tomorrow, dt.time.min).timestamp())
+        items = worklog.list_work(again, midnight, today=tomorrow.isoformat())
+        self.assertEqual([(w['id'], w['action'], w['appointment']) for w in items], [(wid, 'Check units', key)])
+        self.assertFalse(items[0]['automatic'])
+        self.assertEqual(worklog.appointment(again, old)['decision'], 'replaced')
+        self.assertFalse(worklog.next_up(again, now=midnight, ready_only=True))
+
     def test_summary_distinguishes_skip_unknown_and_reported_start(self):
         for name in ('A', 'B', 'C', 'D'):
             wid = worklog.create(self.db, name, 'research')

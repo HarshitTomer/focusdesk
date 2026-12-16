@@ -85,7 +85,7 @@ def _block_row(block, eligible, on_start, *, can_start_early=False):
     return row
 
 
-def render_plan(box, plan, on_start, now=None):
+def render_plan(box, plan, on_start, now=None, *, on_edit=None):
     """Clear and populate a vertical Gtk.Box from a read-only study plan dict."""
     # A minute tick refreshes the plan. Keep the day being inspected open.
     opened = set()
@@ -163,8 +163,19 @@ def render_plan(box, plan, on_start, now=None):
             sf_mins = max(0, int(sf.get('minutes') or 0))
             row = Gtk.Box(spacing=8)
             row.get_style_context().add_class('fd-row')
-            row.pack_start(label(sf_title, 'fd-muted', max_chars=44), True, True, 0)
-            row.pack_end(label(f'{short_minutes(sf_mins)} left', 'fd-muted'), False, False, 0)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            text.pack_start(label(sf_title, 'fd-goal-line', max_chars=44), False, False, 0)
+            detail = f'{short_minutes(sf_mins)} left'
+            if sf.get('deadline'):
+                detail += f" · Due {_local_dt(sf['deadline']):%a %d %b, %H:%M}"
+            text.pack_start(label(detail, 'fd-muted'), False, False, 0)
+            row.pack_start(text, True, True, 0)
+            if on_edit:
+                for kind, caption in (('work', 'Edit task'), ('assessment', 'Edit assessment')):
+                    ident = sf.get(kind + '_id')
+                    if ident:
+                        edit = button(caption, lambda k=kind, i=ident: on_edit(k, i), 'fd-mini')
+                        row.pack_start(edit, False, False, 0)
             content.pack_start(row, False, False, 0)
 
     if len(today_blocks) > 8:
