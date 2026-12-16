@@ -116,9 +116,10 @@ class PlanningUiRenderTests(unittest.TestCase):
         self.assertIn('1h 15m left', texts)
 
         buttons = _collect(box, Gtk.Button)
-        self.assertEqual([btn.get_label() for btn in buttons], ['Start'])
+        self.assertEqual([btn.get_label() for btn in buttons], ['Start', 'Start early'])
         buttons[0].clicked()
-        self.assertEqual(started, [b_now])
+        buttons[1].clicked()
+        self.assertEqual(started, [b_now, b_later_today])
 
         expanders = _collect(box, Gtk.Expander)
         self.assertEqual(len(expanders), 2)

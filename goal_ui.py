@@ -21,7 +21,7 @@ def wrap_dialog_content(dialog, widget, max_height=520):
             else display.get_primary_monitor() or (display.get_monitor(0) if display.get_n_monitors() > 0 else None)
         )
         if monitor is not None:
-            geom = monitor.get_geometry()
+            geom = monitor.get_workarea()
             if geom.height > 0:
                 limit = min(limit, max(320, geom.height - 180))
     limit = max(320, limit)
@@ -130,7 +130,7 @@ class GoalsPage(Gtk.ScrolledWindow):
                 template = dict(name=name, period=period, unit=unit, target=target, action=action)
                 intro.add(button(title, lambda t=template: self.edit(t), 'fd-template'))
             self.box.pack_start(intro, False, False, 0)
-        if active and not self.show_archived:
+        if len(active) > 1 and not self.show_archived:
             first = next_goal(active)
             caption = (f"Up next   ·   {first['name']}   ·   {remaining(first)}" if first else
                        'No targets left for today. Extra work still counts.')
@@ -173,7 +173,13 @@ class GoalsPage(Gtk.ScrolledWindow):
             schedule += ('   ·   Auto ' if g['automatic'] else '   ·   Remind ') + g['reminder']
         if g['until_day']:
             schedule += '   ·   Until ' + g['until_day']
-        box.add(label(f"{g['period'].title()}   ·   {target}   ·   {status}      /      {schedule}", 'fd-goal-line'))
+        progress = Gtk.Box(spacing=10)
+        progress.pack_start(label(f"{g['period'].title()}   ·   {target}", 'fd-goal-line'), True, True, 0)
+        badge = label(status, 'fd-badge')
+        if g['met']:
+            badge.get_style_context().add_class('fd-badge-break')
+        progress.pack_end(badge, False, False, 0)
+        box.add(progress)
         bar = Gtk.ProgressBar(fraction=min(1, g['progress'] / g['required']))
         if g['met']:
             bar.get_style_context().add_class('fd-met')
@@ -190,15 +196,7 @@ class GoalsPage(Gtk.ScrolledWindow):
             day.set_tooltip_text(f"{d['day']}   ·   {duration(d['seconds'])}   ·   {d['done']} done")
             grid.pack_start(day, True, True, 0)
         box.add(grid)
-        totals = (f"Today {duration(g['today'])}    ·    Week {duration(g['week'])}    ·    Month {duration(g['month'])}"
-                  f"    ·    All time {duration(g['total'])}    ·    {g['done']} done")
-        if daily and g['current']:
-            due = [d for d in g['week_days'] if d['due']]
-            if due:
-                totals += f"    ·    {sum(d['met'] for d in due)}/{len(due)} days met"
-        totals_label = label(totals)
-        totals_label.set_tooltip_text(f"Timer {duration(g['total'] - g['manual'])}   ·   Manual {duration(g['manual'])}")
-        box.add(totals_label)
+        box.add(label(schedule))
         history = Gtk.Expander(label='History and unfinished work')
         history.connect('notify::expanded', self._history, g)
         box.add(history)
@@ -223,6 +221,13 @@ class GoalsPage(Gtk.ScrolledWindow):
             return
         self.expanded.add(goal['id'])
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        content.add(label(f"Today {duration(goal['today'])}   ·   Week {duration(goal['week'])}   ·   "
+                          f"Month {duration(goal['month'])}   ·   All time {duration(goal['total'])}   ·   "
+                          f"{goal['done']} done"))
+        if goal['period'] == 'daily' and goal['current']:
+            due = [day for day in goal['week_days'] if day['due']]
+            if due:
+                content.add(label(f"{sum(day['met'] for day in due)}/{len(due)} days met"))
         content.add(label(f"All time   ·   Timer {duration(goal['total'] - goal['manual'])}   ·   Manual {duration(goal['manual'])}"))
         weeks = Gtk.Box(spacing=6, homogeneous=True)
         for week in goal['weeks']:

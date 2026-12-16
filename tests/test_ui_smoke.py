@@ -495,7 +495,13 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(item['outcome'], 'Progress')
             self.assertEqual(item['result'], 'Solved base case')
             self.assertEqual(item['action'], 'Continue Lemma 2')
+            win.notebook.set_current_page(8)
+            win.notebook.set_current_page(0)
+            self.assertEqual(win.break_result.get_text(), 'Solved base case')
+            self.assertTrue(win.outcome_buttons['Progress'].get_style_context().has_class('fd-pill-active'))
+            worklog.create(app.db, 'Prepare the next report', 'research')
             win.outcome_buttons['Done'].clicked()
+            self.assertTrue(win.break_next_btn.get_visible())
             self.assertFalse(win.continue_btn.get_visible())
             app.skip_break()
             self.assertIsNone(win.selected_work)
@@ -994,6 +1000,15 @@ class UiSmokeTests(unittest.TestCase):
             self.assertIn('fd-plain', today_btns[1].get_style_context().list_classes())
             today_btns[1].clicked()
             self.assertEqual(started_blocks, [b_later])
+            # Start early must use the current free interval, including after a refresh.
+            available = dict(b_active, minutes=15)
+            with patch.object(ui.dt, 'datetime', wraps=dt.datetime) as clock, \
+                    patch.object(win, '_study_plan', return_value={'blocks': [available, b_later]}), \
+                    patch.object(win, '_start_next_up') as start:
+                clock.now.return_value = now_dt
+                win._start_block(b_later)
+                start.assert_called_once_with(b_later['item'])
+                self.assertEqual(win.selected_minutes, 15)
             exps = _find_widgets(plan_box, Gtk.Expander)
             self.assertEqual(len(exps), 1)
             exps[0].set_expanded(True)

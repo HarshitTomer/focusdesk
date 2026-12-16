@@ -297,13 +297,20 @@ class TaskCaptureTests(unittest.TestCase):
         def find_dialog(title):
             return next(d for d in Gtk.Window.list_toplevels() if isinstance(d, Gtk.Dialog) and d.get_title() == title)
 
+        def task_grid(dialog):
+            scroll = dialog.get_content_area().get_children()[0]
+            self.assertIsInstance(scroll, Gtk.ScrolledWindow)
+            grid = scroll.get_child().get_child()
+            self.assertIsInstance(grid, Gtk.Grid)
+            return grid
+
         # 1) New task: collapsed details, default '' Task, Enter on title saves
         errors = []
 
         def submit_title_enter():
             try:
                 dlg = find_dialog('New task')
-                grid = dlg.get_content_area().get_children()[0]
+                grid = task_grid(dlg)
                 title_e = grid.get_child_at(1, 0)
                 details = grid.get_child_at(0, 4)
                 details_grid = details.get_child()
@@ -332,7 +339,7 @@ class TaskCaptureTests(unittest.TestCase):
         def submit_parked():
             try:
                 dlg = find_dialog('New task')
-                grid = dlg.get_content_area().get_children()[0]
+                grid = task_grid(dlg)
                 title_e = grid.get_child_at(1, 0)
                 details = grid.get_child_at(0, 4)
                 kind_c = details.get_child().get_child_at(1, 0)
@@ -357,7 +364,7 @@ class TaskCaptureTests(unittest.TestCase):
         def submit_bad_then_fix():
             try:
                 dlg = find_dialog('New task')
-                grid = dlg.get_content_area().get_children()[0]
+                grid = task_grid(dlg)
                 title_e = grid.get_child_at(1, 0)
                 details = grid.get_child_at(0, 4)
                 details_grid = details.get_child()
@@ -416,7 +423,7 @@ class TaskCaptureTests(unittest.TestCase):
         def edit_linked():
             try:
                 dlg = find_dialog('Edit task')
-                grid = dlg.get_content_area().get_children()[0]
+                grid = task_grid(dlg)
                 title_e = grid.get_child_at(1, 0)
                 details = grid.get_child_at(0, 4)
                 self.assertFalse(details.get_expanded())

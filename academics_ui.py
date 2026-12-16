@@ -151,17 +151,19 @@ class TimetablePage(Gtk.ScrolledWindow):
 
         top = Gtk.Box(spacing=6)
         top.pack_start(label('Timetable', 'fd-title'), True, True, 0)
-        top.pack_start(button('◀', lambda: self._shift_week(-1), 'fd-pill'), False, False, 0)
+        previous = button('‹', lambda: self._shift_week(-1), 'fd-pill')
+        previous.set_tooltip_text('Previous week')
+        top.pack_start(previous, False, False, 0)
         week_caption = 'This week' if self.week_offset == 0 else f"{monday.strftime('%d %b')}–{sunday.strftime('%d %b')}"
         top.pack_start(button(week_caption, lambda: self._shift_week(0, reset=True), 'fd-pill'), False, False, 0)
-        top.pack_start(button('▶', lambda: self._shift_week(1), 'fd-pill'), False, False, 0)
+        following = button('›', lambda: self._shift_week(1), 'fd-pill')
+        following.set_tooltip_text('Next week')
+        top.pack_start(following, False, False, 0)
         if courses:
             top.pack_end(button('+ Add class', lambda: self.edit_slot(), 'suggested-action'), False, False, 0)
             top.pack_end(button('+ Course by slot', lambda: self.win.courses_page.edit_course(), 'fd-plain'), False, False, 0)
             top.pack_end(button('+ Extra class', self._extra_dialog, 'fd-plain'), False, False, 0)
             top.pack_end(button('Mark day holiday', self._holiday_dialog, 'fd-plain'), False, False, 0)
-        else:
-            top.pack_end(button('+ New course', lambda: self.win.courses_page.edit_course(), 'suggested-action'), False, False, 0)
         self.box.pack_start(top, False, False, 0)
 
         if not courses:
@@ -169,8 +171,7 @@ class TimetablePage(Gtk.ScrolledWindow):
             empty.get_style_context().add_class('fd-card')
             empty.add(label('Keep your class timetable and attendance here', 'fd-section'))
             empty.add(label(
-                'Add your courses first, then assign their weekly Lecture, Lab, or Tutorial slots. '
-                'Focusdesk can remind you 30 min before each block of classes and pause automatic study timers while class is in session.'
+                'Choose an IITB slot when you add a course, or enter your own class times.'
             ))
             actions = Gtk.Box(spacing=8)
             actions.pack_start(button('+ Add first course', lambda: self.win.courses_page.edit_course(), 'suggested-action'), False, False, 0)
@@ -187,7 +188,7 @@ class TimetablePage(Gtk.ScrolledWindow):
         unmarked = academics.unmarked_classes(self.db, now=now, days_back=14)
         shown_today = {(o['day'], o['start_time'], o['course_id'], o['kind']) for o in today_list}
         earlier_unmarked = [u for u in unmarked if (u['day'], u['start_time'], u['course_id'], u['kind']) not in shown_today]
-        if earlier_unmarked:
+        if earlier_unmarked and self.week_offset == 0:
             self._render_unmarked_card(earlier_unmarked)
 
         grid_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -204,7 +205,9 @@ class TimetablePage(Gtk.ScrolledWindow):
         lead = self.app.cfg.get('class_reminder_minutes', 30)
         quiet_txt = 'Auto-focus paused in class' if self.app.cfg.get('pause_auto_during_classes', True) else 'Auto-focus unchanged'
         rem_txt = f'Remind {lead}m before class block' if lead else 'Class reminders off'
-        grid_head.pack_end(label(f'{rem_txt} · {quiet_txt}'), False, False, 0)
+        timing = label(f'{rem_txt} · {quiet_txt}')
+        timing.set_tooltip_text('Change this in Settings → Rules & schedule')
+        grid_head.pack_end(timing, False, False, 0)
         grid_card.pack_start(grid_head, False, False, 0)
 
         if self.view_mode == 'list':
@@ -349,7 +352,7 @@ class TimetablePage(Gtk.ScrolledWindow):
 
     def _render_unmarked_card(self, items):
         exp = Gtk.Expander(label=f'Earlier unmarked classes · {len(items)}')
-        exp.set_expanded(len(items) <= 4)
+        exp.set_expanded(False)
         inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         inner.get_style_context().add_class('fd-card')
         for occ in items[:10]:
@@ -753,7 +756,7 @@ class CoursesPage(Gtk.ScrolledWindow):
         past = [c for c in reports if c['archived']]
 
         top = Gtk.Box(spacing=8)
-        top.pack_start(label('Courses & Progress', 'fd-title'), True, True, 0)
+        top.pack_start(label('Courses', 'fd-title'), True, True, 0)
         if past:
             top.pack_start(
                 button('Active courses' if self.show_archived else f'Past courses · {len(past)}', self._toggle_past),
@@ -773,8 +776,8 @@ class CoursesPage(Gtk.ScrolledWindow):
             parts = [f'{len(active)} active course{"s" if len(active) != 1 else ""}']
             if low:
                 parts.append('Below attendance target: ' + ', '.join(c['short'] for c in low))
-            else:
-                parts.append('All recorded courses meeting attendance target')
+            elif any(c['attendance']['held'] for c in active):
+                parts.append('Attendance on target')
             if unmarked:
                 parts.append(f'{unmarked} unmarked class{"es" if unmarked != 1 else ""}')
             if behind:
@@ -847,8 +850,9 @@ class CoursesPage(Gtk.ScrolledWindow):
         bar = Gtk.ProgressBar(fraction=min(1.0, (att['percentage'] or 0.0) / 100.0))
         if att['met']:
             bar.get_style_context().add_class('fd-met')
-        card.add(bar)
-        card.add(label(attendance_margin(att)))
+        if att['held']:
+            card.add(bar)
+            card.add(label(attendance_margin(att)))
 
         if c['slots']:
             slot_txt = ' · '.join(
@@ -876,7 +880,10 @@ class CoursesPage(Gtk.ScrolledWindow):
                 False,
                 0,
             )
-        goal_row.pack_end(label(f"Tasks · {c['open_tasks']} open · {c['done_tasks']} done"), False, False, 0)
+        if not c['archived']:
+            counts = f"Tasks · {c['open_tasks']} open · {c['done_tasks']} done"
+            goal_row.pack_end(button(counts, lambda: self.win.tasks_page.show_course(c['id']), 'fd-mini'),
+                              False, False, 0)
         card.add(goal_row)
 
         ts = c['topic_summary']
@@ -939,7 +946,7 @@ class CoursesPage(Gtk.ScrolledWindow):
             if not txt:
                 return
             academics.add_topic(self.db, cid, txt)
-            self.refresh()
+            self.win.refresh_all()
         entry.connect('activate', add_one)
         add_row.pack_start(entry, True, True, 0)
         add_row.pack_start(button('+ Topic', add_one, 'fd-mini'), False, False, 0)
@@ -963,11 +970,11 @@ class CoursesPage(Gtk.ScrolledWindow):
 
     def _cycle_topic(self, tid):
         academics.cycle_topic_status(self.db, tid)
-        self.refresh()
+        self.win.refresh_all()
 
     def _delete_topic(self, tid):
         academics.delete_topic(self.db, tid)
-        self.refresh()
+        self.win.refresh_all()
 
     def _bulk_topics_dialog(self, cid):
         dlg = Gtk.Dialog(title='Paste syllabus topics', transient_for=self.win, modal=True)
@@ -990,7 +997,7 @@ class CoursesPage(Gtk.ScrolledWindow):
             if text.strip():
                 academics.add_topics_bulk(self.db, cid, text)
         dlg.destroy()
-        self.refresh()
+        self.win.refresh_all()
 
     def _on_assess_expand(self, expander, _spec, course):
         cid = course['id']
@@ -1281,18 +1288,18 @@ class TasksPage(Gtk.ScrolledWindow):
         top.pack_end(button('+ New task', lambda: self._task_dialog(), 'suggested-action'), False, False, 0)
         self.box.pack_start(top, False, False, 0)
 
+        if self.filter_course not in {course['id'] for course in courses}:
+            self.filter_course = None
         if courses:
-            flt = Gtk.Box(spacing=6)
-            all_btn = button('All courses', lambda: self._set_course(None), 'fd-pill')
-            if self.filter_course is None:
-                all_btn.get_style_context().add_class('fd-pill-active')
-            flt.pack_start(all_btn, False, False, 0)
-            for c in courses:
-                btn = button(academics.short_course(c), lambda cid=c['id']: self._set_course(cid), 'fd-pill')
-                if self.filter_course == c['id']:
-                    btn.get_style_context().add_class('fd-pill-active')
-                flt.pack_start(btn, False, False, 0)
-            self.box.pack_start(flt, False, False, 0)
+            course_filter = Gtk.ComboBoxText()
+            course_filter.append('0', 'All courses')
+            for course in courses:
+                caption = academics.course_label(course)
+                course_filter.append(str(course['id']), caption if len(caption) <= 30 else caption[:29] + '…')
+            course_filter.set_active_id(str(self.filter_course or 0))
+            course_filter.get_accessible().set_name('Filter tasks by course')
+            course_filter.connect('changed', lambda combo: self._set_course(selected_course_id(combo)))
+            top.pack_start(course_filter, False, False, 0)
 
         items = academics.list_tasks(self.db, course_id=self.filter_course, include_done=True)
         if self.filter_status == 'open':
@@ -1303,8 +1310,15 @@ class TasksPage(Gtk.ScrolledWindow):
         if not items:
             empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             empty.get_style_context().add_class('fd-card')
-            empty.add(label('No matching tasks', 'fd-section'))
-            empty.add(label('Press Ctrl+N and name one thing to finish. A title is enough.'))
+            if self.filter_course:
+                empty.add(label('No matching tasks for this course', 'fd-section'))
+                empty.add(button('Show all courses', lambda: self._set_course(None), 'fd-pill-active'))
+            elif self.filter_status == 'done':
+                empty.add(label('No completed tasks yet', 'fd-section'))
+                empty.add(label('Mark a result Done in Tasks or during a break.'))
+            else:
+                empty.add(label('No open tasks' if self.filter_status == 'open' else 'No tasks yet', 'fd-section'))
+                empty.add(label('Press Ctrl+N and name one thing to finish. A title is enough.'))
             self.box.pack_start(empty, False, False, 0)
             self.box.show_all()
             return
@@ -1327,6 +1341,13 @@ class TasksPage(Gtk.ScrolledWindow):
                 card.pack_start(self._task_row(item, now), False, False, 0)
             self.box.pack_start(card, False, False, 0)
         self.box.show_all()
+
+    def show_course(self, course_id):
+        self.filter_course = course_id
+        self.filter_status = 'all'
+        self.win.notebook.set_current_page(8)
+        self.refresh()
+        self.get_vadjustment().set_value(0)
 
     def _set_status(self, status):
         self.filter_status = status
@@ -1360,14 +1381,18 @@ class TasksPage(Gtk.ScrolledWindow):
             meta.append(f"{item['manual_minutes']}m logged")
         if item['outcome'] and item['outcome'] != 'Done':
             meta.append(item['outcome'])
-        if item['action'] and item['outcome'] != 'Done':
-            meta.append('Next: ' + item['action'])
+        if item.get('waiting_on') and item['outcome'] != 'Done':
+            meta.append('Waiting on ' + item['waiting_on'])
+        elif item['action'] and item['outcome'] != 'Done':
+            meta.append('Next · ' + item['action'])
         if meta:
             txt.pack_start(label(' · '.join(meta)), False, False, 0)
         row.pack_start(txt, True, True, 0)
 
         if item['outcome'] != 'Done':
-            if not self.app.state:
+            if item.get('waiting_on'):
+                row.pack_end(button('Unblock', lambda: self.win._unblock_work(item['id']), 'fd-pill-active'), False, False, 0)
+            elif not self.app.state:
                 row.pack_end(
                     button(
                         'Start',
@@ -1380,12 +1405,9 @@ class TasksPage(Gtk.ScrolledWindow):
                     False,
                     0,
                 )
-            row.pack_end(
-                button('Set reminder', lambda i=item: self.win._work_dialog(i, plan=True), 'fd-mini'),
-                False,
-                False,
-                0,
-            )
+            if not item.get('waiting_on'):
+                reminder = button('Set reminder', lambda: self.win._work_dialog(item, plan=True), 'fd-mini')
+                row.pack_end(reminder, False, False, 0)
             row.pack_end(
                 button('Done', lambda i=item: self.app.update_work(i['id'], outcome='Done'), 'fd-mini'),
                 False,
@@ -1435,7 +1457,7 @@ class TasksPage(Gtk.ScrolledWindow):
         dlg.show_all()
         dlg.run()
         dlg.destroy()
-        self.refresh()
+        self.win.refresh_all()
 
     def _task_dialog(self, item=None, *, parked=None):
         item = dict(task=parked['text'], course_id=None, kind='') if parked else (item or {})
@@ -1490,7 +1512,8 @@ class TasksPage(Gtk.ScrolledWindow):
         field(2, 'Due (opt.)', due_row)
 
         course_c = Gtk.ComboBoxText()
-        course_choices(course_c, self.db, item.get('course_id', self.filter_course))
+        default_course = self.filter_course if self.get_mapped() else None
+        course_choices(course_c, self.db, item.get('course_id', default_course))
         field(3, 'Course', course_c)
 
         details = Gtk.Expander(label='Type, estimate & workspace')
@@ -1537,7 +1560,8 @@ class TasksPage(Gtk.ScrolledWindow):
         )
         details_grid.attach(open_chk, 1, 4, 1, 1)
 
-        error = label('')
+        error = label('', 'fd-error')
+        error.set_no_show_all(True)
         grid.attach(error, 0, 5, 2, 1)
         dlg.show_all()
         title_e.grab_focus()
@@ -1608,5 +1632,8 @@ class TasksPage(Gtk.ScrolledWindow):
                 if in_details:
                     details.set_expanded(True)
                 error.set_text(str(exc))
+                error.show()
+                error.set_can_focus(True)
+                error.grab_focus()
         dlg.destroy()
         self.win.refresh_all()
