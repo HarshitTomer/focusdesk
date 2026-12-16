@@ -1094,8 +1094,10 @@ class DashboardWindow(Gtk.Window):
         break_btns = Gtk.Box(spacing=8)
         self.break_extend_btn = make_button('+5 min focus', self.app.extend)
         break_btns.pack_start(self.break_extend_btn, False, False, 0)
-        self.continue_btn = make_button('Continue work', self.app.start_after_break, 'suggested-action')
-        self.break_next_btn = make_button('Start next', self.app.start_next)
+        self.continue_btn = make_button('Continue work', lambda: self.app.start_after_break(
+            minutes=self.selected_minutes), 'suggested-action')
+        self.break_next_btn = make_button('Start next', lambda: self.app.start_next(
+            candidate=self._break_candidate, minutes=self.selected_minutes))
         self.break_next_btn.get_child().set_ellipsize(Pango.EllipsizeMode.END)
         self.break_next_btn.get_child().set_max_width_chars(28)
         break_btns.pack_start(self.continue_btn, True, True, 0)
@@ -1607,12 +1609,21 @@ class DashboardWindow(Gtk.Window):
             can_continue = bool(item and not done and not item['waiting_on'])
             self.break_extend_btn.set_visible(can_continue and not self.app.state.get('extended', False))
             self.continue_btn.set_visible(can_continue)
-            candidates = worklog.next_up(self.app.db, limit=1, ready_only=True)
+            now = dt.datetime.now()
+            window = academics.suggestion_window(self.app.db, now)
+            minutes = academics.fit_focus_minutes(window, self.selected_minutes)
+            self.continue_btn.set_sensitive(bool(minutes and self.app._continuable(
+                self.app.state.get('work_id'), now.timestamp())))
+            self.continue_btn.set_label(f'Continue · {minutes} min' if minutes else 'Continue later')
+            candidates = worklog.next_up(self.app.db, now=now, limit=1, ready_only=True)
             next_item = candidates[0] if candidates else None
             show_next = bool(next_item and (not can_continue or next_item['work_id'] != item['id']))
             self.break_next_btn.set_visible(show_next)
+            self._break_candidate = next_item
+            self.break_next_btn.set_sensitive(bool(minutes))
             if show_next:
-                self.break_next_btn.set_label('Start next · ' + next_item['title'])
+                caption = f'Start {minutes} min' if minutes else 'Later'
+                self.break_next_btn.set_label(f"{caption} · {next_item['title']}")
                 self.break_next_btn.set_tooltip_text(next_item['title'] + '  ·  Ctrl+Shift+Enter')
                 style = self.break_next_btn.get_style_context()
                 if can_continue:
@@ -1697,7 +1708,16 @@ class DashboardWindow(Gtk.Window):
         self._refresh_steps()
         self._sync_ready_pills()
 
+    def _sync_suggestion_buttons(self):
+        if not getattr(self, '_suggestion_buttons', None):
+            return
+        minutes = academics.fit_focus_minutes(self._suggestion_window, self.selected_minutes)
+        for button in self._suggestion_buttons:
+            button.set_label(f'Start · {minutes} min' if minutes else 'Later')
+            button.set_sensitive(bool(minutes))
+
     def _sync_ready_pills(self):
+        self._sync_suggestion_buttons()
         verb = 'Continue' if self.selected_work else 'Start focus'
         self.start_btn.set_label(f'{verb} · {self.selected_minutes} min')
         self.quick_btn.set_visible(self.selected_minutes != 10)
@@ -2010,7 +2030,7 @@ class DashboardWindow(Gtk.Window):
             return True
         if (mods == (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
                 and keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)):
-            self.app.start_next()
+            self.app.start_next(minutes=self.selected_minutes)
             return True
         if ctrl and keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
             phase = self.app.state.get('phase', 'ready')
@@ -2223,7 +2243,7 @@ class DashboardWindow(Gtk.Window):
             elif cmd == 'new_course':
                 self.courses_page.edit_course()
             elif cmd == 'start_next':
-                self.app.start_next()
+                self.app.start_next(minutes=self.selected_minutes)
             elif cmd == 'start_focus':
                 if not self.app.state and not self.app.starting:
                     self.notebook.set_current_page(0)
@@ -2632,12 +2652,12 @@ class DashboardWindow(Gtk.Window):
         # Re-check time, deadlines and availability after a sleep or edit.
         plan = self._study_plan(now)
         current = next((b for b in plan['blocks'] if b['start'] <= now < b['end']), None)
-        selected = next((b for b in plan['blocks'] if b['item'] == block['item']
+        key = worklog.candidate_key(block['item'])
+        selected = next((b for b in plan['blocks'] if worklog.candidate_key(b['item']) == key
                          and b['start'].date() == now.date() and now < b['end']), None)
         if current and selected:
             # Pull a later task into the current free slot without moving the next commitment.
-            self._set_duration(min(current['minutes'], selected['minutes']))
-            self._start_next_up(selected['item'])
+            self.app.start_next(candidate=selected['item'], minutes=min(current['minutes'], selected['minutes']))
             return
         planning_ui.render_plan(self.plan_box, plan, self._start_block, now=now)
         self.feedback('Plan refreshed', 'Choose a current block.')
@@ -2683,12 +2703,20 @@ class DashboardWindow(Gtk.Window):
         if self.class_banner.get_visible():
             self.class_banner.show_all()
         clear_children(self.next_up_box)
+        self._suggestion_buttons = []
         if not self.app.state:
-            candidates = worklog.next_up(self.app.db, limit=3, ready_only=True)
+            self._suggestion_window = academics.suggestion_window(self.app.db, now_dt)
+            candidates = worklog.next_up(self.app.db, now=now_dt, limit=3, ready_only=True)
             head = Gtk.Box(spacing=8)
             head.pack_start(styled(Gtk.Label(label='Next Up', xalign=0), 'fd-section'), True, True, 0)
             if candidates:
-                head.pack_start(goal_ui.label('Ctrl+Shift+Enter'), False, False, 0)
+                window = self._suggestion_window
+                hint = 'Ctrl+Shift+Enter'
+                if window and window.get('in_meal'):
+                    hint = f"{window['label']} until {window['ends_at']}"
+                elif window and not window['in_class'] and (not fw or window['next_time'] != fw['next_time']):
+                    hint = f"{window['next_label']} at {window['next_time']}"
+                head.pack_start(goal_ui.label(hint), False, False, 0)
             capture = make_button('+ Task', self.tasks_page._task_dialog, 'fd-mini')
             capture.set_tooltip_text('New task · Ctrl+N')
             head.pack_end(capture, False, False, 0)
@@ -2709,10 +2737,14 @@ class DashboardWindow(Gtk.Window):
                         )
                     row.pack_start(text, True, True, 0)
                     start_cls = 'fd-pill-active' if index == 0 else 'fd-plain'
-                    row.pack_end(make_button('Start', lambda it=item: self._start_next_up(it), start_cls), False, False, 0)
+                    button = make_button('Start', lambda it=item: self.app.start_next(
+                        candidate=it, minutes=self.selected_minutes), start_cls)
+                    self._suggestion_buttons.append(button)
+                    row.pack_end(button, False, False, 0)
                     if item.get('resource'):
                         row.pack_end(make_button('Open', lambda r=item['resource']: self._open_uri(r), 'fd-mini'), False, False, 0)
                     self.next_up_box.pack_start(row, False, False, 0)
+                self._sync_suggestion_buttons()
             else:
                 reports = goals.reports(self.app.db)
                 due = [g for g in reports if g['due']]

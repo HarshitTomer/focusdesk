@@ -467,6 +467,12 @@ def _goal_remaining_text(goal):
     return f'{amount} left {when}'
 
 
+def candidate_key(item):
+    """Stable identity for Next Up and study plan actions across refreshes."""
+    kind = item['kind']
+    return kind, item[kind + '_id']
+
+
 def next_up(db, now=None, limit=6, *, ready_only=False):
     """Build a deduplicated, urgency-ranked queue across work items, assessments, and goals."""
     if limit is not None and limit <= 0:

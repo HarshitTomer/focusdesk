@@ -876,9 +876,11 @@ class UiSmokeTests(unittest.TestCase):
                 def now(cls, tz=None):
                     return cls.combine(today, dt.time(13, 0))
 
+            worklog.create(app.db, 'Read notes', 'research')
             with patch.object(ui.dt, 'datetime', FakeDateTime):
                 win._refresh_today_card()
 
+            self.assertFalse(win._suggestion_buttons[0].get_sensitive())
             self.assertTrue(win.class_banner.get_visible())
             banner_labels = [w.get_text() for w in win.class_banner.get_children() if isinstance(w, Gtk.Label)]
             banner_buttons = {w.get_label(): w for w in win.class_banner.get_children() if isinstance(w, Gtk.Button)}
@@ -973,21 +975,21 @@ class UiSmokeTests(unittest.TestCase):
                 'start': dt.datetime(2026, 12, 15, 10, 0),
                 'end': dt.datetime(2026, 12, 15, 10, 45),
                 'minutes': 45,
-                'item': {'title': 'Active slot', 'kind': 'work'},
+                'item': {'title': 'Active slot', 'kind': 'work', 'work_id': 1},
                 'step': '',
             }
             b_later = {
                 'start': dt.datetime(2026, 12, 15, 16, 0),
                 'end': dt.datetime(2026, 12, 15, 16, 45),
                 'minutes': 45,
-                'item': {'title': 'Later slot', 'kind': 'work'},
+                'item': {'title': 'Later slot', 'kind': 'work', 'work_id': 2},
                 'step': '',
             }
             b_tmrw = {
                 'start': dt.datetime(2026, 12, 16, 9, 0),
                 'end': dt.datetime(2026, 12, 16, 9, 45),
                 'minutes': 45,
-                'item': {'title': 'Tomorrow slot', 'kind': 'work'},
+                'item': {'title': 'Tomorrow slot', 'kind': 'work', 'work_id': 3},
                 'step': '',
             }
             planning_ui.render_plan(plan_box, {'blocks': [b_active, b_later, b_tmrw], 'shortfalls': []},
@@ -1002,13 +1004,14 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(started_blocks, [b_later])
             # Start early must use the current free interval, including after a refresh.
             available = dict(b_active, minutes=15)
+            duration = win.selected_minutes
             with patch.object(ui.dt, 'datetime', wraps=dt.datetime) as clock, \
                     patch.object(win, '_study_plan', return_value={'blocks': [available, b_later]}), \
-                    patch.object(win, '_start_next_up') as start:
+                    patch.object(app, 'start_next') as start:
                 clock.now.return_value = now_dt
                 win._start_block(b_later)
-                start.assert_called_once_with(b_later['item'])
-                self.assertEqual(win.selected_minutes, 15)
+                start.assert_called_once_with(candidate=b_later['item'], minutes=15)
+                self.assertEqual(win.selected_minutes, duration)
             exps = _find_widgets(plan_box, Gtk.Expander)
             self.assertEqual(len(exps), 1)
             exps[0].set_expanded(True)

@@ -8,11 +8,6 @@ import worklog
 
 _DAY_START = dt.time(8, 0)
 _DAY_END = dt.time(22, 0)
-_MEAL_WINDOWS = (
-    (dt.time(12, 30), dt.time(14, 0)),
-    (dt.time(17, 0), dt.time(17, 30)),
-)
-_CLASS_BUFFER_MINUTES = 10
 _PLAN_DAYS = 7
 _PENDING_APPT_DECISIONS = ('planned', 'snoozed', 'missed', 'offered')
 
@@ -113,13 +108,13 @@ def _day_free_intervals(db, day, now_dt, block_minutes, schedule, appts_by_day):
         return []
 
     blocked = list(appts_by_day.get(day, ()))
-    for meal_start, meal_end in _MEAL_WINDOWS:
+    for _, meal_start, meal_end in academics.MEAL_WINDOWS:
         blocked.append((dt.datetime.combine(day, meal_start), dt.datetime.combine(day, meal_end)))
 
     for occ in academics.day_classes(db, day, now=now_dt, include_cancelled=False):
         cls_start = dt.datetime.combine(day, dt.time.fromisoformat(occ['start_time']))
         cls_end = dt.datetime.combine(day, dt.time.fromisoformat(occ['end_time']))
-        blocked.append((cls_start - dt.timedelta(minutes=_CLASS_BUFFER_MINUTES), cls_end))
+        blocked.append((cls_start - dt.timedelta(minutes=academics.CLASS_BUFFER_MINUTES), cls_end))
 
     for slot in schedule or ():
         if not slot.get('enabled', True):

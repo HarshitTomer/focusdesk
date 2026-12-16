@@ -901,7 +901,19 @@ def next_class_today(db, now=None):
 _FOCUS_DURATIONS = (60, 45, 30, 25, 15, 10)
 
 
-def free_focus_window(db, now=None, buffer_minutes=10):
+CLASS_BUFFER_MINUTES = 10
+MEAL_WINDOWS = (
+    ('Lunch', dt.time(12, 30), dt.time(14)),
+    ('Snacks', dt.time(17), dt.time(17, 30)),
+)
+
+
+def suggestion_window(db, now=None):
+    """Respect meal breaks even on days without classes. Manual timers remain available."""
+    return free_focus_window(db, now, reserve_meals=True)
+
+
+def free_focus_window(db, now=None, buffer_minutes=CLASS_BUFFER_MINUTES, *, reserve_meals=False):
     """Return active class info or the next free focus window today before class or lunch."""
     now_dt = _coerce_datetime(now)
     now_ts = now_dt.timestamp()
@@ -919,23 +931,33 @@ def free_focus_window(db, now=None, buffer_minutes=10):
                 'suggested_minutes': 0,
             }
 
-    upcoming = [b for b in blocks if b['start_ts'] > now_ts]
-    if not upcoming:
+    next_block = next((b for b in blocks if b['start_ts'] > now_ts), None)
+    boundary_ts = next_block['start_ts'] if next_block else None
+    if next_block:
+        first = [o for o in next_block['classes'] if o['start_min'] == next_block['start_min']]
+        next_label = ', '.join(dict.fromkeys(o['label'] for o in (first or next_block['classes'])))
+        next_time = next_block['start_time']
+    elif not reserve_meals:
         return None
 
-    next_block = upcoming[0]
-    first_classes = [o for o in next_block['classes'] if o['start_min'] == next_block['start_min']]
-    next_label = ', '.join(dict.fromkeys(o['label'] for o in (first_classes or next_block['classes'])))
-    next_time = next_block['start_time']
-    boundary_ts = next_block['start_ts']
     is_lunch = False
-
-    lunch_ts = dt.datetime.combine(now_dt.date(), dt.time(12, 30)).timestamp()
-    if now_ts < lunch_ts < next_block['start_ts']:
-        boundary_ts = lunch_ts
-        next_label = 'Lunch'
-        next_time = '12:30'
-        is_lunch = True
+    for label, start, end in MEAL_WINDOWS if reserve_meals else MEAL_WINDOWS[:1]:
+        if reserve_meals and start <= now_dt.time() < end:
+            return {'in_class': False, 'in_meal': True, 'label': label, 'ends_at': end.strftime('%H:%M'),
+                    'available_minutes': 0, 'suggested_minutes': 0}
+        meal_ts = dt.datetime.combine(now_dt.date(), start).timestamp()
+        if now_ts < meal_ts and (boundary_ts is None or meal_ts < boundary_ts):
+            # A class immediately after a meal boundary still needs its travel buffer.
+            if reserve_meals and boundary_ts and boundary_ts - buffer_minutes * 60 < meal_ts:
+                break
+            boundary_ts = meal_ts
+            next_label, next_time = label, start.strftime('%H:%M')
+            is_lunch = label == 'Lunch'
+            if reserve_meals:
+                buffer_minutes = 0
+            break
+    if boundary_ts is None:
+        return None
 
     gap_minutes = int((boundary_ts - now_ts) // 60)
     available_minutes = max(0, gap_minutes - max(0, int(buffer_minutes)))

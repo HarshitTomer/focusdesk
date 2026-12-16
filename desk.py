@@ -673,23 +673,28 @@ class App:
         return (self._available() and now >= self._reminder_until
                 and not academics.in_class_at(self.db, dt.datetime.fromtimestamp(now)))
 
-    def start_next(self, now=None):
+    def start_next(self, now=None, *, minutes=None, candidate=None):
         """Explicit shortcut. Leave the regular start/resume path unchanged."""
         if self.state.get('phase') == 'focus' or self.starting:
             self._confirmation('Timer already running', self.cue())
             return
         now = now or dt.datetime.now()
-        window = academics.free_focus_window(self.db, now)
-        minutes = academics.fit_focus_minutes(window, self.cfg['minutes'])
+        window = academics.suggestion_window(self.db, now)
+        minutes = academics.fit_focus_minutes(window, minutes or self.cfg['minutes'])
         if not minutes:
-            if window['in_class']:
+            if window.get('in_meal'):
+                self._confirmation(window['label'], f"Free until {window['ends_at']}")
+            elif window['in_class']:
                 overlay('In class', f"{window['label']} until {window['ends_at']}", [('Classes', self._show_classes)])
             else:
                 overlay('Keep this gap free', f"{window['next_label']} at {window['next_time']}",
                         [('Classes', self._show_classes)])
             return
 
-        for item in worklog.next_up(self.db, now=now, limit=1, ready_only=True):
+        items = worklog.next_up(self.db, now=now, limit=None if candidate else 1, ready_only=True)
+        for item in items:
+            if candidate and worklog.candidate_key(candidate) != worklog.candidate_key(item):
+                continue
             wid = item['work_id']
             if item['kind'] == 'goal':
                 pending = goals.pending_today(self.db, item['goal_id'])
@@ -703,6 +708,10 @@ class App:
                 self.start(overrides=dict(task=item['title'], minutes=minutes, action=item['action'],
                                           resource=item['resource'], profile=item['profile'],
                                           goal_id=item['goal_id'], course_id=item['course_id']))
+            return
+        if candidate:
+            self.refresh_dashboard()
+            self._confirmation('Next Up refreshed', 'That item is no longer ready.')
             return
         overlay('Nothing ready in Next Up', 'Capture the result you want to work on.',
                 [('Open Focusdesk', self._show_focus)])
@@ -991,25 +1000,35 @@ class App:
         if self._viewing_focus() or now < self._reminder_until:
             return
         when = dt.datetime.fromtimestamp(now)
-        if not academics.fit_focus_minutes(academics.free_focus_window(self.db, when), self.cfg['minutes']):
+        minutes = academics.fit_focus_minutes(academics.suggestion_window(self.db, when), self.cfg['minutes'])
+        if not minutes:
             return
-        item = self._eligible_work(self.resume_id)
+        item = self._continuable(self.resume_id, now)
         candidates = worklog.next_up(self.db, now=when, limit=1, ready_only=True)
         actions = []
         if item:
-            actions.append(('Continue', self.start_after_break))
+            actions.append((f'Continue · {minutes} min',
+                            lambda: self.start_after_break(work_id=item['id'], minutes=minutes)))
         if candidates and (not item or candidates[0]['work_id'] != item['id']):
-            actions.append(('Start next', self.start_next))
+            actions.append((f'Start next · {minutes} min',
+                            lambda: self.start_next(candidate=candidates[0], minutes=minutes)))
         if actions:
             message = (item['action'] or item['task']) if item else candidates[0]['title']
             self._reminder_until = now + 15
             overlay('Break complete', message, actions, 15)
 
-    def start_after_break(self):
-        work_id = self.state.get('work_id') or self.resume_id
-        if self._eligible_work(work_id):
-            window = academics.free_focus_window(self.db)
-            minutes = academics.fit_focus_minutes(window, self.cfg['minutes'])
+    def _continuable(self, work_id, now):
+        item = self._eligible_work(work_id)
+        pending = worklog.pending_for(self.db, work_id) if item else None
+        if pending and pending['due'] > now:
+            return None
+        return item
+
+    def start_after_break(self, *, work_id=None, minutes=None):
+        work_id = work_id or self.state.get('work_id') or self.resume_id
+        if self._continuable(work_id, time.time()):
+            window = academics.suggestion_window(self.db)
+            minutes = academics.fit_focus_minutes(window, minutes or self.cfg['minutes'])
             if minutes:
                 self.start(overrides={'work_id': work_id, 'minutes': minutes})
             else:
@@ -1206,15 +1225,15 @@ class App:
         elif phase == 'ready' and self._break_ended_at and not self.quiet:
             elapsed = now - self._break_ended_at
             if (120 <= elapsed <= 300 and not self._viewing_focus() and self._can_prompt(now)
-                    and self._eligible_work(self.resume_id)
-                    and academics.fit_focus_minutes(academics.free_focus_window(self.db), 10)):
+                    and self._continuable(self.resume_id, now)
+                    and academics.fit_focus_minutes(academics.suggestion_window(self.db, now), 10)):
                 self._reminder_until = now + 20
                 self._break_ended_at = 0
                 overlay(
                     'Continue for ten minutes?',
                     (worklog.get(self.db, self.resume_id) or {}).get('action') or 'Pick up where you left off.',
                     [
-                        ('Start 10 min', lambda: self.start(overrides={'minutes': 10})),
+                        ('Start 10 min', lambda wid=self.resume_id: self.start_after_break(work_id=wid, minutes=10)),
                         ('Open dashboard', self.dashboard),
                     ],
                     20,

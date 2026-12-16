@@ -200,7 +200,8 @@ class AppIntegrationTests(unittest.TestCase):
         self.app.update_session(self.app.state['start'], outcome='Progress', note='Check units', result='Plot saved')
         self.app.cfg['task'] = 'Another task'
         self.app.cfg['profile'] = 'closed'
-        with patch.object(desk.GLib, 'idle_add', side_effect=lambda f: f()):
+        with patch.object(desk.GLib, 'idle_add', side_effect=lambda f: f()), \
+                patch.object(academics, 'suggestion_window', return_value=None):
             self.app.start_after_break()
         self.assertEqual(self.app.state['work_id'], wid)
         self.assertEqual(self.app.state['profile'], 'research')
@@ -271,11 +272,12 @@ class AppIntegrationTests(unittest.TestCase):
             popup.assert_called_once()
             popup.reset_mock()
             app.skip_break()
-            app._break_ended_at = time.time() - 150
-            app._check_nudges(time.time())
+            now = dt.datetime.combine(dt.date.today(), dt.time(10)).timestamp()
+            app._break_ended_at = now - 150
+            app._check_nudges(now)
             popup.assert_not_called()
             app.cfg['quiet_popups'] = False
-            app._check_nudges(time.time())
+            app._check_nudges(now)
             popup.assert_called_once()
 
     def test_quiet_mode_still_warns_about_partial_protection(self):
@@ -366,6 +368,42 @@ class AppIntegrationTests(unittest.TestCase):
             app.skip_break()
             shortcuts['Done']()
             self.assertEqual(core.recent_sessions(app.db)[0]['outcome'], 'Progress')
+
+    def test_named_next_rechecks_identity_and_readiness(self):
+        app = self.app
+        now = dt.datetime.combine(dt.date.today(), dt.time(9))
+        wid = worklog.create(app.db, 'Lab', 'research')
+        named = worklog.next_up(app.db, now=now, ready_only=True)[0]
+        other = worklog.create(app.db, 'Lab', 'research', due_at=int(now.timestamp()))
+        with patch.object(app, 'start') as start, patch.object(app, '_confirmation') as feedback:
+            app.start_next(now, candidate=named, minutes=45)
+            start.assert_called_once_with(overrides={'work_id': wid, 'minutes': 45})
+            key = worklog.book(app.db, wid, int(now.timestamp()), False)
+            worklog.decide(app.db, key, 'snoozed', int(now.timestamp()) + 600)
+            app.start_next(now, candidate=named)
+            worklog.update(app.db, wid, waiting_on='Dataset')
+            app.start_next(now, candidate=named)
+            worklog.update(app.db, wid, waiting_on='', outcome='Done')
+            app.start_next(now, candidate=named)
+            self.assertEqual(start.call_count, 1)
+            self.assertEqual(feedback.call_count, 3)
+            app.start_next(now)
+            start.assert_called_with(overrides={'work_id': other, 'minutes': app.cfg['minutes']})
+
+    @patch('desk.locked', return_value=False)
+    def test_meals_protect_suggestions_even_without_classes(self, lock):
+        app = self.app
+        worklog.create(app.db, 'Lab', 'research')
+        with patch.object(app, 'start') as start, patch.object(desk, 'overlay') as popup:
+            for clock in ('12:25', '12:30', '13:59', '17:05'):
+                now = dt.datetime.combine(dt.date.today(), dt.time.fromisoformat(clock))
+                app._break_handoff(now.timestamp(), now.timestamp())
+                popup.assert_not_called()
+                app.start_next(now)
+                popup.reset_mock()
+            start.assert_not_called()
+            app.start_next(now.replace(hour=17, minute=30))
+            start.assert_called_once()
 
     def test_next_skips_snooze_and_fits_before_class(self):
         app = self.app
