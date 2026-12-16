@@ -229,7 +229,8 @@ def guard(op='status', minutes=None, socket_path='/run/focusdesk/control'):
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(2)
         conn.connect(str(socket_path))
-        conn.sendall(json.dumps({'op': op, 'minutes': minutes}).encode() + b'\n')
+        unit = 'seconds' if op == 'resume' else 'minutes'
+        conn.sendall(json.dumps({'op': op, unit: minutes}).encode() + b'\n')
         answer = json.load(conn.makefile('r'))
     if 'error' in answer:
         raise ValueError(answer['error'])
@@ -334,7 +335,7 @@ def _timer_totals(db, lower, upper, only_completed=False):
             completed += int(done)
             stopped += int(status == 'stopped')
         if not only_completed or done:
-            elapsed += sum(b - a for a, b in worklog.timer_intervals(start, finish, paused, resumed, lower, upper))
+            elapsed += sum(b - a for a, b in worklog.timer_intervals(db, start, finish, paused, resumed, lower, upper))
     return elapsed, completed, stopped, count
 
 
@@ -546,7 +547,7 @@ def recent_sessions(db, limit=15):
     items = []
     now = int(time.time())
     for start, finish, task, profile, outcome, note, fatigue, planned_minutes, status, work_id, result, paused, resumed in rows:
-        dur = sum(b - a for a, b in worklog.timer_intervals(start, finish, paused, resumed, start, now))
+        dur = sum(b - a for a, b in worklog.timer_intervals(db, start, finish, paused, resumed, start, now))
         inferred_status = status or ('completed' if dur >= 60 else 'stopped')
         items.append(
             {
@@ -687,6 +688,7 @@ def export_history(db, dest_path):
         'exported_at': dt.datetime.now().isoformat(timespec='seconds'),
         'sessions': sessions,
         'goals': goals.all_goals(db),
+        'focus_pauses': worklog.rows(db, 'SELECT * FROM focus_pauses ORDER BY session, paused'),
         'timer_breaks': worklog.rows(db, 'SELECT * FROM timer_breaks ORDER BY session'),
         'work_items': worklog.list_work(db),
         'study_days': worklog.rows(db, 'SELECT * FROM study_days ORDER BY planned'),

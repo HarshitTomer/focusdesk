@@ -14,35 +14,39 @@ function send(type, data, callback) {
   }
 }
 function render() {
-  const seconds = Math.max(0, Math.ceil((state.end || 0) - Date.now() / 1000));
-  const live = seconds > 0;
+  const paused = Boolean(state.focus_paused);
+  const seconds = paused ? state.remaining_seconds : Math.max(0, Math.ceil((state.end || 0) - Date.now() / 1000));
+  const live = !paused && seconds > 0;
   const mode = state.profile === 'closed' ? 'Closed work' : 'Research';
   const step = state.next_step || state.carry_note || state.task || 'Return to work';
   const sub = state.next_step || state.carry_note;
-  byId('label').textContent = live ? 'Focusdesk  ·  ' + mode : 'Focusdesk';
-  byId('timer').textContent = live ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
+  byId('label').textContent = paused ? 'Focusdesk  ·  Paused' : live ? 'Focusdesk  ·  ' + mode : 'Focusdesk';
+  byId('timer').textContent = live || paused ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
   let goalText;
   if (!state.connected) {
     goalText = 'Browser connection unavailable.';
   } else if (state.daemon_alive === false) {
     goalText = "Focusdesk app isn't running — thoughts can't be saved right now.";
+  } else if (paused) {
+    goalText = 'Blocking is off. Resume your timer in Focusdesk.';
   } else if (live) {
     goalText = sub && state.task && sub !== state.task ? state.task : 'This site is paused.';
   } else {
     goalText = 'Protection has ended.';
   }
   byId('goal').textContent = goalText;
-  byId('step').textContent = live ? step : 'Ready when you are';
-  const canSave = live && state.connected && state.daemon_alive !== false;
+  byId('step').textContent = live || paused ? step : 'Ready when you are';
+  byId('back').hidden = !live;
+  const canSave = (live || paused) && state.connected && state.daemon_alive !== false;
   const thought = byId('thought');
-  byId('park').hidden = !live && !thought.value;
+  byId('park').hidden = !live && !paused && !thought.value;
   byId('save').disabled = !canSave || thought.readOnly;
   byId('save').textContent = thought.readOnly ? 'Saving…' : 'Save for later';
   if (thought.value && !canSave) {
     byId('status').textContent = 'Your thought is still here. Copy it before closing this tab.';
   }
   byId('peek').hidden = !live || !state.peek;
-  byId('smaller').hidden = !canSave || !state.repeated;
+  byId('smaller').hidden = !live || !canSave || !state.repeated;
   byId('exception').hidden = !live || !state.review;
   byId('review').textContent = 'Only ' + state.review + ' in this browser until the session ends. Permanent rules stay unchanged.';
 }

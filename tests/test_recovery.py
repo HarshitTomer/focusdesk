@@ -91,6 +91,24 @@ class RecoveryTests(unittest.TestCase):
             self._apps.remove(old_app)
         return self._new_app(guard_fn)
 
+    def test_recover_pause_without_snapshot_or_lease(self):
+        clock = FakeClock()
+        guard = FakeGuard()
+        guard.now_fn = clock
+        with patch('desk.time.time', side_effect=clock):
+            app = self._new_app(guard)
+            app.start(overrides={'minutes': 10}, sync=True)
+            clock.advance(31)
+            app.pause_focus()
+            (self.data / 'session.json').unlink()
+            clock.advance(800)
+            guard.calls.clear()
+            app = self._restart_app(app, guard)
+            self.assertEqual(guard.calls, [('status', None)])
+            self.assertEqual(app.state['phase'], 'paused')
+            self.assertEqual(app.remaining_seconds(), 569)
+            self.assertEqual(core.recent_sessions(app.db)[0]['duration_sec'], 31)
+
     def test_preserve_valid_matching_live_guard_session_on_restart(self):
         clock = FakeClock(1700000000)
         guard = FakeGuard(domains=['youtube.com'])

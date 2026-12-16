@@ -27,15 +27,18 @@ def daemon_alive(run_dir=RUN, now=None, max_age=20):
 
 def build_policy(state, now=None, alive=True):
     now = time.time() if now is None else now
-    active = state.get('end', 0) > now and state.get('profile') in ('research', 'closed')
+    paused = bool(state.get('focus_paused'))
+    active = not paused and state.get('end', 0) > now and state.get('profile') in ('research', 'closed')
     return {
         'profile': state['profile'] if active else 'off',
-        'session': state.get('session', '') if active else '',
+        'session': state.get('session', '') if active or paused else '',
+        'focus_paused': paused,
+        'remaining_seconds': state.get('remaining_seconds', 0) if paused else 0,
         'domains': state.get('domains', []) if active else [],
         'blocked_sites': state.get('blocked_sites', []) if active else [],
         'allowed_sites': state.get('allowed_sites', []),
         'end': state.get('end', 0) if active else 0,
-        'task': state.get('task', '') if active else '',
+        'task': state.get('task', '') if active or paused else '',
         'next_step': state.get('next_step', '') if active else '',
         'carry_note': state.get('carry_note', '') if active else '',
         'daemon_alive': bool(alive),

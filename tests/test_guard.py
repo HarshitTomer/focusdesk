@@ -45,6 +45,19 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.hosts.read_text(), '127.0.0.1 localhost\n::1 localhost\n')
         self.assertFalse(self.lease.exists())
 
+    def test_resume_exact_seconds_is_bounded_and_does_not_replace_a_lease(self):
+        g = guard.Guard(self.domains, self.hosts, self.lease, self.journal)
+        for seconds in (False, 0, -1, 1.5, 10801):
+            with self.assertRaises(ValueError):
+                g.act({'op': 'resume', 'seconds': seconds})
+        before = int(time.time())
+        reply = g.act({'op': 'resume', 'seconds': 121})
+        self.assertTrue(before + 121 <= reply['end'] <= int(time.time()) + 121)
+        self.assertIn('youtube.com', reply['domains'])
+        with self.assertRaises(ValueError):
+            g.act({'op': 'resume', 'seconds': 1})
+        self.assertEqual(g.act({'op': 'status'}), reply)
+
     def test_empty_domains_allows_session(self):
         self.domains.write_text('# no host blocks\n\n')
         g = guard.Guard(self.domains, self.hosts, self.lease, self.journal)

@@ -70,6 +70,23 @@ class ExtensionTests(unittest.TestCase):
         self.js("receive({...current, end: 1})")
         self.assertEqual(self.js("blocked('new.example')"), 'false')
 
+    def test_focus_pause_releases_rules_and_resume_sweeps_again(self):
+        self.js("""
+            redirects.set(1, 'docs.example');
+            ask('allow', {host:'docs.example'});
+            receive({...current, profile:'off', end:0, focus_paused:true, remaining_seconds:61});
+            checkTab({id:3, url:'https://youtube.com/'});
+            let swept = [];
+            browser.tabs.query = async () => [{id:3, url:'https://youtube.com/'}];
+            browser.tabs.update = async id => swept.push(id);
+        """)
+        self.assertEqual(self.js("blocked('youtube.com')"), 'false')
+        self.js("ask('parkThought', {text:'Remember'}); receive({receipt:'abc'})")
+        self.assertEqual(self.js('answer.ok'), 'true')
+        self.js('receive(current)')
+        self.assertEqual(self.js('swept.join()'), '3')
+        self.assertEqual(self.js("blocked('docs.example')"), 'false')
+
     def test_system_and_stale_exceptions(self):
         self.js("redirects.set(1, 'www.youtube.com'); ask('allow', {host:'www.youtube.com'})")
         self.assertEqual(self.js('answer.ok'), 'false')

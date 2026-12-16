@@ -153,7 +153,7 @@ def reports(db, now=None):
             LEFT JOIN timer_breaks b ON b.session=s.start
             WHERE w.goal_id IS NOT NULL AND coalesce(s.outcome,'') != ?
               AND s.start < ?""", ("Didn't start", stamp)):
-        for begin, end in worklog.timer_intervals(start, finish, paused, resumed, start, stamp):
+        for begin, end in worklog.timer_intervals(db, start, finish, paused, resumed, start, stamp):
             _split_days(begin, end, times[gid])
     for gid, minutes, day, done, outcome in db.execute("""
             SELECT goal_id,manual_minutes,manual_day,done_on,outcome

@@ -1441,7 +1441,7 @@ def workload_radar(db, now=None, days_ahead=14, study_window_days=7):
              AND (s.finish > ? OR s.start >= ?)""",
         ("Didn't start", now_ts, window_start, window_start),
     ):
-        for begin, end in worklog.timer_intervals(start, finish, paused, resumed, window_start, now_ts):
+        for begin, end in worklog.timer_intervals(db, start, finish, paused, resumed, window_start, now_ts):
             focus_seconds[course_id] += end - begin
 
     upcoming = []

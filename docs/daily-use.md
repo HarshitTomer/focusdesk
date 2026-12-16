@@ -25,11 +25,15 @@ A **deadline** is when something is due. **Set reminder** is when you want to st
 - **Tasks** holds your list. **Next Up** shows up to three ready choices. You can also type a task name in **Ctrl+K** and press **Enter**.
 - In **Focus → Timer**, choose the length, break, protection and goal. During a timer, **Stuck?** offers a smaller step or a way to record what you’re waiting on.
 - **Ctrl+Enter** starts the selection on Focus. **Ctrl+Shift+Enter** starts the first ready suggestion that fits around class, with ten minutes to get there. Suggestions also leave lunch (12:30–14:00) and snacks (17:00–17:30) free. The dashboard uses your selected duration. The panel and terminal use your saved duration. A shorter suggestion applies once. In a terminal these actions are available as `focusdesk start` (saved work or default) and `focusdesk next`.
-- **Focus → Study plan** suggests the next seven days. It uses your daily minutes target and subtracts time logged today. It leaves space for classes, reminders, breaks, lunch and snacks within 08:00–22:00. It makes no bookings.
+- **Focus → Study plan** suggests the next seven days. It uses your daily minutes target and subtracts time logged today. It leaves space for classes, reminders, breaks, lunch and snacks within 08:00–22:00. It makes no bookings. **Start early** can pull a block forward, including before 08:00, when at least ten minutes are free.
 - An estimate means **total minutes**. If you estimate 90 minutes and have logged 30, the plan tries to fit 60 more. Without an estimate, expect one block for a task or up to three based on unfinished topics for assessment prep. A shortfall means some work due in the coming week didn’t fit. Use **Edit task** or **Edit assessment** on that row to check the estimate or deadline.
 - **Review → Insights** shows results and course coverage since Monday alongside deadlines and attendance risks. Research minutes include work using the Research profile, including coursework. **Compare study days** is an optional personal experiment. You can ignore it for everyday planning.
 
+Press **Ctrl+Space** in Focusdesk or use the floating timer to pause or resume focus and blocking. **Pause tracking** only affects activity recording. In Closed work, switching to an unapproved app pauses the timer. Type a thought and press **Enter** to save, **Ctrl+Enter** to save and return, or **Esc** to stay paused.
+
 ## Catch up on attendance
+
+Right-click a timetable tile or press **Shift+F10** for attendance options. Click for details or **Shift+click** to mark Present.
 
 Click the unmarked class count on **Focus** or choose **Open Timetable** in **Attendance Watch**. The first outstanding **Present** button gets keyboard focus. Press **Space** to mark it and advance. **Ctrl+Z** in the timetable undoes the last quick mark.
 
@@ -41,6 +45,6 @@ Select **Open workspace on manual start** to launch them in your default apps af
 
 ## After a restart or a long sleep
 
-A matching live system timer continues. If the timer was interrupted, Focusdesk uses the last recorded activity or heartbeat to close the attempt and offers the same task and next step. **Resume** starts a new timer. **Dismiss** leaves the history and task intact. No result is filled in for you.
+A paused session stays paused with the same time remaining. A matching live system timer continues. If the timer was interrupted, Focusdesk uses the last recorded activity or heartbeat to close the attempt and offers the same task and next step. **Resume** starts a new timer. **Dismiss** leaves the history and task intact. No result is filled in for you.
 
 [Installation, browser setup, protection and privacy](../README.md)

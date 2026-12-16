@@ -15,20 +15,26 @@ OUTCOMES = ('Done', 'Progress', 'Blocked', "Didn't start")
 TASK_KINDS = ('', 'study', 'assignment', 'lab', 'reading', 'exam_prep', 'admin')
 
 
-def timer_intervals(start, finish, paused, resumed, lower, upper):
-    """Clip a timer to a reporting window and exclude a break before the five-minute extension."""
-    start = max(start, lower)
-    end = min(finish or upper, upper)
+def timer_intervals(db, start, finish, paused, resumed, lower, upper):
+    """Clip work to a reporting window, excluding every pause and pre-extension break."""
+    gaps = db.execute('SELECT paused, resumed FROM focus_pauses WHERE session=?', (start,)).fetchall()
     if paused is not None:
-        if start < min(paused, end):
-            yield start, min(paused, end)
-        start = max(start, resumed)
-    if start < end:
-        yield start, end
+        gaps.append((paused, resumed))
+    cursor, end = max(start, lower), min(finish or upper, upper)
+    for begin, resume in sorted(gaps):
+        if cursor < min(begin, end):
+            yield cursor, min(begin, end)
+        cursor = max(cursor, resume if resume is not None else end)
+    if cursor < end:
+        yield cursor, end
 
 
 def migrate(db):
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS focus_pauses (
+            session INTEGER NOT NULL, paused INTEGER NOT NULL, resumed INTEGER,
+            PRIMARY KEY (session, paused)
+        );
         CREATE TABLE IF NOT EXISTS work_items (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             task TEXT NOT NULL,
@@ -305,7 +311,7 @@ def list_work(db, since=0, today=None, goal_id=None, course_id=None):
                                 WHERE work_id IN ({places}) AND coalesce(outcome,'')!=?""",
                             (*group, "Didn't start"))
         for wid, start, finish, paused, resumed in timers:
-            totals[wid] += sum(b - a for a, b in timer_intervals(start, finish, paused, resumed, start, now))
+            totals[wid] += sum(b - a for a, b in timer_intervals(db, start, finish, paused, resumed, start, now))
     for item in items:
         item['timer_seconds'] = totals.get(item['id'], 0)
     return items
@@ -402,7 +408,7 @@ def smaller_step(task):
 
 def erase(db):
     with db:
-        for table in ('study_days', 'timer_breaks', 'sessions', 'activity', 'events', 'appointments',
+        for table in ('study_days', 'timer_breaks', 'focus_pauses', 'sessions', 'activity', 'events', 'appointments',
                       'work_items', 'goals', 'subtasks', 'parking_lot'):
             db.execute(f'DELETE FROM {table}')
         for table in ('attendance_log', 'class_overrides', 'assessments'):

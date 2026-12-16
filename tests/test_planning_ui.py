@@ -145,6 +145,12 @@ class PlanningUiRenderTests(unittest.TestCase):
         }
         plan = {'blocks': [block], 'shortfalls': []}
 
+        early = start - dt.timedelta(hours=1)
+        planning_ui.render_plan(box, dict(plan, free_minutes=15), lambda _b: None, now=early)
+        self.assertEqual([b.get_label() for b in _collect(box, Gtk.Button)], ['Start early'])
+        planning_ui.render_plan(box, dict(plan, free_minutes=9), lambda _b: None, now=early)
+        self.assertEqual(_collect(box, Gtk.Button), [])
+
         planning_ui.render_plan(box, plan, lambda _b: None, now=start)
         self.assertEqual([b.get_label() for b in _collect(box, Gtk.Button)], ['Start'])
 

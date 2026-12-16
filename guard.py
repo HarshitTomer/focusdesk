@@ -156,11 +156,19 @@ class Guard:
     def act(self, msg):
         self.tick()
         op = msg.get('op')
-        if op == 'start' and not self.end:
-            minutes = msg.get('minutes')
-            if type(minutes) is not int or not 1 <= minutes <= 120:
-                raise ValueError('Choose 1 to 120 minutes')
-            end = int(time.time()) + minutes * 60
+        if op == 'resume' and self.end:
+            raise ValueError('Another focus lease is active')
+        if op in ('start', 'resume') and not self.end:
+            if op == 'resume':
+                seconds = msg.get('seconds')
+                if type(seconds) is not int or not 1 <= seconds <= MAX_LEASE_MINUTES * 60:
+                    raise ValueError('Invalid remaining focus time')
+            else:
+                minutes = msg.get('minutes')
+                if type(minutes) is not int or not 1 <= minutes <= 120:
+                    raise ValueError('Choose 1 to 120 minutes')
+                seconds = minutes * 60
+            end = int(time.time()) + seconds
             atomic(self.lease_path, str(end).encode(), 0o600)
             try:
                 self.domains = self._apply_rules(True)

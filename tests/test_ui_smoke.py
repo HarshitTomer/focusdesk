@@ -189,6 +189,30 @@ class UiSmokeTests(unittest.TestCase):
             ui._place_overlay(w, center=True, transition=True)
         fake_layer.set_keyboard_mode.assert_called_with(w, fake_layer.KeyboardMode.ON_DEMAND)
 
+    def test_timer_bar_and_dialog_viewport(self):
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        toggle = MagicMock()
+        mini = ui.MiniTimer(lambda: None, lambda: None, toggle)
+        self.addCleanup(mini.destroy)
+        mini.update_time('Paused  09:07', 'x' * 300, 'paused')
+        self.assertEqual(mini.clock.get_text(), '09:07')
+        self.assertLess(mini.get_preferred_width()[1], 540)
+        self.assertEqual(mini.toggle.get_label(), 'Resume')
+        mini.toggle.clicked()
+        toggle.assert_called_once()
+        mini.update_time('Break  05:00', 'Proof', 'break')
+        self.assertFalse(mini.toggle.get_visible())
+        dialog = Gtk.Dialog()
+        self.addCleanup(dialog.destroy)
+        dialog.add_button('Close', Gtk.ResponseType.CLOSE)
+        scroll = ui.goal_ui.wrap_dialog_content(dialog, Gtk.Label(label='word ' * 500, wrap=True))
+        dialog.show_all()
+        self.assertGreaterEqual(scroll.get_min_content_width(), 400)
+        self.assertTrue(scroll.get_propagate_natural_width())
+        self.assertLessEqual(scroll.get_max_content_height(), 600)
+        self.assertFalse(dialog.get_widget_for_response(Gtk.ResponseType.CLOSE).is_ancestor(scroll))
+
     def test_grid_shift_click_preserves_note_and_plain_click_opens_details(self):
         from types import SimpleNamespace
         page = SimpleNamespace(app=MagicMock(), _occurrence_dialog=MagicMock())
@@ -408,9 +432,13 @@ class UiSmokeTests(unittest.TestCase):
 
             # Ready tab interactions: duration, profile, subtasks, parking lot
             win.plan_details.set_active(True)
+            # Calling clicked() also works on controls hidden by a parent.
+            for control in (win.minutes_spin, win.break_spin, win.preset_btns[10], win.prof_btns['closed']):
+                self.assertTrue(control.get_mapped(), control.get_accessible().get_name())
             win.preset_btns[10].clicked()
             win.prof_btns['closed'].clicked()
             self.assertTrue(win.min_browsers_toggle.get_visible())
+            self.assertTrue(win.min_browsers_toggle.get_mapped())
             win.plan_details.set_active(False)
             win.refresh_all()
             self.assertEqual(win.selected_minutes, 10)
@@ -656,7 +684,8 @@ class UiSmokeTests(unittest.TestCase):
             app.lock.close()
             app.db.close()
 
-    def test_next_up_start_and_course_work_duration(self):
+    @patch('academics.suggestion_window', return_value=None)
+    def test_next_up_start_and_course_work_duration(self, window):
         from types import SimpleNamespace
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -708,6 +737,11 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(calls[-1]['minutes'], 10)
             self.assertEqual(calls[-1]['goal_id'], gid)
 
+            window.return_value = dict(in_class=False, in_meal=True, suggested_minutes=0)
+            before = len(calls)
+            ui.DashboardWindow._start_next_up(win, {'kind': 'work', 'work_id': wid})
+            self.assertEqual(len(calls), before)
+            window.return_value = None
             # _start_next_up handles work, assessment (creating prep task), and goal with selected_minutes
             win.selected_minutes = 50
             win.selected_profile = 'research'
@@ -791,6 +825,11 @@ class UiSmokeTests(unittest.TestCase):
 
             focus_titles = {i['title'] for i in ui.palette_items(db, phase='focus')}
             self.assertNotIn('Start focus', focus_titles)
+            self.assertIn('Pause focus', focus_titles)
+            paused_titles = {i['title'] for i in ui.palette_items(db, phase='paused')}
+            self.assertIn('Resume focus', paused_titles)
+            self.assertNotIn('Start focus', paused_titles)
+            self.assertNotIn('Extend +5 min', paused_titles)
             self.assertIn('Extend +5 min', focus_titles)
             self.assertIn('End session early', focus_titles)
             self.assertIn('Make it smaller', focus_titles)
@@ -1055,6 +1094,8 @@ class UiSmokeTests(unittest.TestCase):
             now_tiles = [b for b in tiles if '● Now' in b.get_child().get_text()]
             next_tiles = [b for b in tiles if 'Next · 2h 30m' in b.get_child().get_text()]
             self.assertEqual(len(now_tiles), 1)
+            self.assertFalse(now_tiles[0].get_child().get_line_wrap())
+            self.assertIn('Right-click', now_tiles[0].get_tooltip_text())
             self.assertIn('fd-tt-now', now_tiles[0].get_style_context().list_classes())
             self.assertEqual(len(next_tiles), 1)
             self.assertNotIn('fd-tt-now', next_tiles[0].get_style_context().list_classes())
@@ -1134,13 +1175,21 @@ class UiSmokeTests(unittest.TestCase):
             # Start early must use the current free interval, including after a refresh.
             available = dict(b_active, minutes=15)
             duration = win.selected_minutes
-            with patch.object(ui.dt, 'datetime', wraps=dt.datetime) as clock, \
+            with patch.object(ui, 'dt', wraps=dt) as clock, \
                     patch.object(win, '_study_plan', return_value={'blocks': [available, b_later]}), \
                     patch.object(app, 'start_next') as start:
-                clock.now.return_value = now_dt
+                clock.datetime.now.return_value = now_dt
                 win._start_block(b_later)
                 start.assert_called_once_with(candidate=b_later['item'], minutes=15)
                 self.assertEqual(win.selected_minutes, duration)
+                start.reset_mock()
+                win._study_plan.return_value = {'blocks': [b_later], 'free_minutes': 18}
+                win._start_block(b_later)
+                start.assert_called_once_with(candidate=b_later['item'], minutes=18)
+                start.reset_mock()
+                win._study_plan.return_value['free_minutes'] = 0
+                win._start_block(b_later)
+                start.assert_not_called()
             exps = _find_widgets(plan_box, Gtk.Expander)
             self.assertEqual(len(exps), 1)
             exps[0].set_expanded(True)

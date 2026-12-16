@@ -67,6 +67,8 @@ class AppIntegrationTests(unittest.TestCase):
         def fake_guard(op='status', minutes=None):
             if op == 'start':
                 self.guard_end = int(time.time()) + minutes * 60
+            elif op == 'resume':
+                self.guard_end = int(time.time()) + minutes
             elif op == 'extend':
                 self.guard_end += minutes * 60
             elif op == 'stop':
@@ -577,6 +579,82 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertFalse(app.state)
         self.assertEqual(goals.reports(app.db, now + 800)[0]['total'], 120)
         self.assertEqual(core.recent_sessions(app.db)[0]['status'], 'stopped')
+
+    def test_pause_freezes_clock_across_expiry_and_excludes_every_gap(self):
+        app = self.app
+        app.cfg['schedule'] = []
+        base = int(dt.datetime.combine(dt.date.today(), dt.time(9)).timestamp())
+        with patch('desk.time.time', return_value=base) as clock, patch.object(desk, 'overlay'):
+            gid = goals.save(app.db, 'Writing', 'daily', 'minutes', 30)
+            app.start(overrides={'task': 'Proof', 'minutes': 10, 'goal_id': gid}, sync=True)
+            clock.return_value += 71
+            self.assertTrue(app.pause_focus())
+            self.assertFalse(self.guard_end)
+            self.assertFalse(app.settings.get('paused'))
+            clock.return_value += 1000
+            app.step()
+            app.start(sync=True)
+            self.assertEqual(app.state['phase'], 'paused')
+            self.assertEqual(core.recent_sessions(app.db)[0]['duration_sec'], 71)
+            self.assertEqual(core.read(self.run / 'status.json', {})['remaining_seconds'], 529)
+            self.assertTrue(core.read(self.run / 'web.json', {})['focus_paused'])
+            self.assertEqual(self.app.tray.labels[-1][0], 'Ⅱ 08:49')
+            with patch.object(app, '_guard', side_effect=OSError('offline')):
+                self.assertFalse(app.resume_focus())
+            self.assertEqual(app.state['phase'], 'paused')
+            self.assertTrue(app.resume_focus())
+            self.assertEqual(self.guard_end, clock.return_value + 529)
+            self.assertEqual(core.read(self.run / 'web.json', {})['session'], str(base))
+            clock.return_value += 29
+            app.pause_focus()
+            clock.return_value += 41
+            app.finish_early()
+            self.assertEqual(app.state['phase'], 'break')
+            clock.return_value += 90
+            app.extend()
+            clock.return_value += 11
+            app.pause_focus()
+            clock.return_value += 35
+            app.stop()
+            self.assertEqual(goals.reports(app.db)[0]['total'], 111)
+            self.assertEqual(core.metrics(app.db)['focus_seconds'], 111)
+            self.assertEqual(core.recent_sessions(app.db)[0]['duration_sec'], 111)
+            self.assertEqual(app.db.execute('SELECT count(*) FROM sessions').fetchone()[0], 1)
+
+    def test_closed_drift_holds_once_and_accepts_keyboard_capture(self):
+        import ui
+        from gi.repository import Gtk
+        app = self.app
+        app.cfg.update(quiet_popups=True, focus_overlays=False, schedule=[])
+        with patch.object(app, 'clients', return_value=[{}]), patch('desk.locked', return_value=False):
+            app.start(overrides={'task': 'Read chapter', 'profile': 'closed'}, sync=True)
+            app.dashboard()
+            win = app.window
+            self.addCleanup(win.destroy)
+            app.desktop.app = 'unlisted.app'
+            app.step()
+            self.assertEqual(app.state['phase'], 'paused')
+            self.assertEqual(win.phase_badge.get_text(), 'Paused')
+            self.assertEqual(win.focus_pause_btn.get_label(), 'Resume focus')
+            self.assertFalse(win.add_time_btn.get_visible())
+            prompt = app.intervention
+            self.addCleanup(prompt.destroy)
+            self.assertTrue(prompt.get_visible())
+            app.step()
+            self.assertIs(app.intervention, prompt)
+            self.assertEqual(app.desktop.minimized_count, 1)
+            entry = prompt.get_focus()
+            self.assertIsInstance(entry, Gtk.Entry)
+            entry.set_text('Check library hours')
+            entry.emit('activate')
+            self.assertEqual(core.list_park_items(app.db)[0]['text'], 'Check library hours')
+            self.assertEqual(app.state['phase'], 'paused')
+            app.desktop.app = 'code'
+            entry.emit('activate')
+            self.assertFalse(prompt.get_visible())
+            self.assertEqual(win.phase_badge.get_text(), 'Focusing')
+            self.assertEqual(app.state['phase'], 'focus')
+            self.assertTrue(self.guard_end)
 
     def test_icon_rotation_does_not_leak_pngs(self):
         for sec in range(1500, 1485, -1):

@@ -114,6 +114,8 @@ class App:
         self.last_icon = None
         self.timer_menu_item = None
         self.mini_timer = None
+        self.intervention = None
+        self._swept_app = None
         self.tray = None
         self.pause_menu_item = None
         self.degraded = False
@@ -233,9 +235,11 @@ class App:
             carry = raw_state.get('carry_note', '')
         else:
             carry = row.get('note', '') or ''
-        extended = bool(
-            self.db.execute('SELECT 1 FROM timer_breaks WHERE session=?', (row['start'],)).fetchone()
-        )
+        extension = self.db.execute('SELECT resumed FROM timer_breaks WHERE session=?', (row['start'],)).fetchone()
+        origin = extension[0] if extension else row['start']
+        held = self.db.execute(
+            'SELECT coalesce(sum(resumed-paused),0) FROM focus_pauses WHERE session=? AND paused>=?',
+            (row['start'], origin)).fetchone()[0]
         redirects = (
             raw_state.get('redirects', 0)
             if same_start
@@ -251,7 +255,8 @@ class App:
             'domains': list(domains or []),
             'task': task,
             'work_id': row.get('work_id'),
-            'extended': extended,
+            'extended': bool(extension),
+            'clock_start': origin + held,
             'carry_note': carry,
             'redirects': redirects,
             'heartbeat': heartbeat,
@@ -272,6 +277,21 @@ class App:
             guard_state = None
 
         self.resume_id = worklog.resume_candidate(self.db)
+        # A held attempt deliberately has no lease. Its open interval is
+        # durable even if session.json was lost or its original end passed.
+        if active:
+            row = active[0]
+            pause = self.db.execute(
+                'SELECT paused FROM focus_pauses WHERE session=? AND resumed IS NULL', (row['start'],)
+            ).fetchone()
+            if pause:
+                for older in active[1:]:
+                    self._finalize_active_row(older, self._last_heartbeat(older, raw, snapshot, now), now)
+                self.state = self._build_focus_state(row, [], raw, pause[0])
+                self.state.update(phase='paused', paused_at=pause[0])
+                self.guard_ok = bool(guard_state and not guard_state.get('end'))
+                write(path, self.state)
+                return
         if active and not isinstance(guard_state, dict):
             # The service may still be starting. Preserve the last evidence of
             # work until its reply, even if the daemon rewrites status.json.
@@ -360,11 +380,13 @@ class App:
             ('Start focus', self.start, 'ready'),
             ('Start Next Up · Fit before class', self.start_next, 'ready'),
             ('Start 10 min', lambda: self.start(overrides={'minutes': 10}), 'ready'),
+            ('Pause focus', self.pause_focus, 'focus'),
+            ('Resume focus', self.resume_focus, 'paused'),
             ('Extend focus · 5 min', self.extend_focus, 'focus'),
-            ('End focus · Take a break', self.finish_early, 'focus'),
+            ('End focus · Take a break', self.finish_early, 'session'),
             ('End break', self.skip_break, 'break'),
             ('Park a thought…', self._park_from_panel, None),
-            ('Emergency stop', self.stop, 'focus'),
+            ('Emergency stop', self.stop, 'session'),
         ]
         self.panel_actions = []
         for caption, fn, phase in items:
@@ -397,28 +419,35 @@ class App:
         self._update_timer()
 
     def _update_timer(self):
-        seconds = max(0, int(self.state.get('end', 0) - time.time() + 0.99))
-        self.icon(self.state.get('phase', 'ready'), seconds)
+        self.icon(self.state.get('phase', 'ready'), self.remaining_seconds())
+
+    def remaining_seconds(self):
+        now = self.state.get('paused_at', int(time.time()))
+        return max(0, int(self.state.get('end', 0) - now))
 
     def icon(self, phase, sec):
-        if not self.tray or self.last_icon == (phase, sec):
+        task = self.state.get('task', '')
+        key = (phase, sec, task)
+        if not self.tray or self.last_icon == key:
             return
         changed = not self.last_icon or self.last_icon[0] != phase
-        self.last_icon = (phase, sec)
+        self.last_icon = key
         label = f'{sec // 60:02d}:{sec % 60:02d}' if phase != 'ready' else ''
         text = f'{phase.title()}  {label}'.strip()
-        self.tray.set_label(label, '000:00' if label else '')
+        self.tray.set_label('Ⅱ ' + label if phase == 'paused' else label, '000:00' if label else '')
         if self.timer_menu_item:
             self.timer_menu_item.set_label(text)
             if changed:
                 for item, active_phase in self.panel_actions:
-                    item.set_visible(phase == active_phase)
+                    item.set_visible(phase == active_phase or
+                                     (active_phase == 'session' and phase in ('focus', 'paused')))
                 self.cue_menu_item.set_visible(phase != 'ready')
         if label and self.settings.get('mini_timer'):
             if not self.mini_timer:
                 from ui import MiniTimer
-                self.mini_timer = MiniTimer(self._show_focus, lambda: self.pill_item.set_active(False))
-            self.mini_timer.update_time(text)
+                self.mini_timer = MiniTimer(self._show_focus, lambda: self.pill_item.set_active(False),
+                                            self.toggle_focus_pause)
+            self.mini_timer.update_time(text, task, phase)
         elif self.mini_timer:
             self.mini_timer.destroy()
             self.mini_timer = None
@@ -434,7 +463,8 @@ class App:
             img = cairo.ImageSurface(cairo.FORMAT_ARGB32, 64, 64)
             c = cairo.Context(img)
             c.arc(32, 32, 21, 0, 2 * math.pi)
-            c.set_source_rgb(*((0.12, 0.72, 0.49) if phase == 'focus' else (0.24, 0.51, 0.84)))
+            colors = {'focus': (0.12, 0.72, 0.49), 'paused': (0.95, 0.64, 0.19), 'break': (0.24, 0.51, 0.84)}
+            c.set_source_rgb(*colors[phase])
             c.fill_preserve()
             c.set_source_rgb(1, 1, 1)
             c.set_line_width(4)
@@ -505,7 +535,8 @@ class App:
 
     def publish(self):
         active = self.state.get('phase') == 'focus'
-        active_task = self.state.get('task', '') if active else ''
+        held = self.state.get('phase') == 'paused'
+        active_task = self.state.get('task', '') if active or held else ''
         cue = self.cue()
         if self.cue_menu_item:
             self.cue_menu_item.set_label(cue[:65] or 'Ready')
@@ -521,7 +552,9 @@ class App:
             'task': active_task,
             'next_step': next_step,
             'carry_note': self.state.get('carry_note', '') if active else '',
-            'session': str(self.state.get('start', '')) if active else '',
+            'session': str(self.state.get('start', '')) if active or held else '',
+            'focus_paused': held,
+            'remaining_seconds': self.remaining_seconds() if held else 0,
         }
         write(self.run_dir / 'web.json', snap)
         self._write_status()
@@ -530,12 +563,11 @@ class App:
         now = time.time()
         self._last_status_write = now
         phase = self.state.get('phase', 'ready')
-        end = self.state.get('end', 0)
         status = {
             'version': version.VERSION,
             'build': version.BUILD,
             'phase': phase,
-            'remaining_seconds': max(0, int(end - now)) if phase in ('focus', 'break') else 0,
+            'remaining_seconds': self.remaining_seconds(),
             'task': self.state.get('task', self.cfg['task']),
             'profile': self.state.get('profile', self.cfg['profile']),
             'paused': self.settings.get('paused', False),
@@ -584,13 +616,16 @@ class App:
         # web.json is already published. A dropped compositor socket must
         # never turn a live guard lease into a reported start failure.
         warnings = []
+        self._swept_app = None
         if not self.clients():
             warnings.append('Browser offline. Only exact system host rules apply.')
         if not self.desktop or not self.desktop.ready or not self.desktop.can_minimize:
             warnings.append('App minimization unavailable.')
         elif hasattr(self.desktop, 'sweep'):
             try:
-                self.desktop.sweep(self._restricted)
+                swept = self.desktop.sweep(self._restricted)
+                if self.desktop.app in (swept or ()):
+                    self._swept_app = (self.desktop.app, time.monotonic() + 1.0)
             except OSError:
                 warnings.append('Could not minimize open apps.')
         if self.cfg.get('hide_on_focus_start', True) and self.window and self.window.get_visible():
@@ -676,8 +711,9 @@ class App:
 
     def start_next(self, now=None, *, minutes=None, candidate=None):
         """Explicit shortcut. Leave the regular start/resume path unchanged."""
-        if self.state.get('phase') == 'focus' or self.starting:
-            self._confirmation('Timer already running', self.cue())
+        if self.state.get('phase') in ('focus', 'paused') or self.starting:
+            self._confirmation('Focus paused' if self.state.get('phase') == 'paused' else 'Timer already running',
+                               self.cue())
             return
         now = now or dt.datetime.now()
         window = academics.suggestion_window(self.db, now)
@@ -720,8 +756,8 @@ class App:
     def start(self, slot=None, overrides=None, sync=False):
         if self.starting:
             return
-        if self.state.get('phase') == 'focus':
-            self._confirmation('Focus is active', self.cue())
+        if self.state.get('phase') in ('focus', 'paused'):
+            self._confirmation('Focus paused' if self.state['phase'] == 'paused' else 'Focus is active', self.cue())
             return
         if self.state.get('phase') == 'break' and self.window:
             self.window.save_pending_break_notes()
@@ -744,9 +780,7 @@ class App:
         minutes = overrides.get('minutes', slot.get('minutes', self.cfg['minutes']))
         task = overrides.get('task', slot.get('task', self.cfg['task']))
         task = task.strip() or 'Focus session'
-        if profile == 'closed' and not (
-            self.desktop and self.desktop.ready and self.desktop.can_minimize and self.clients()
-        ):
+        if profile == 'closed' and not self._closed_ready():
             if slot.get('appointment'):
                 worklog.decide(self.db, slot['appointment'], 'offered')
                 self.refresh_dashboard()
@@ -871,6 +905,73 @@ class App:
         if self.window:
             self.window.focus_smaller(work_id)
 
+    def toggle_focus_pause(self):
+        return self.resume_focus() if self.state.get('phase') == 'paused' else self.pause_focus()
+
+    def pause_focus(self):
+        if self.state.get('phase') != 'focus':
+            return False
+        if self._needs_guard_reconcile:
+            overlay('Checking focus timer', 'Wait for the blocking service to reconnect.')
+            return False
+        now = int(time.time())
+        if now >= self.state['end']:
+            return False
+        try:
+            self._guard('stop')
+        except (OSError, ValueError) as e:
+            overlay('Could not pause focus', str(e))
+            return False
+        with self.db:
+            self.db.execute('INSERT OR REPLACE INTO focus_pauses(session, paused) VALUES(?, ?)',
+                            (self.state['start'], now))
+        self.guard_ok = True
+        self.state.update(phase='paused', paused_at=now, domains=[])
+        self._switch_log.clear()
+        dismiss_popup()
+        self.save()
+        return True
+
+    def _close_pause(self, now):
+        paused = self.state.pop('paused_at', None)
+        if paused is None:
+            return
+        self.db.execute('UPDATE focus_pauses SET resumed=? WHERE session=? AND paused=?',
+                        (now, self.state['start'], paused))
+        self.state['clock_start'] = self.state.get('clock_start', self.state['start']) + now - paused
+        if self.intervention:
+            self.intervention.destroy()
+            self.intervention = None
+
+    def resume_focus(self):
+        if self.state.get('phase') != 'paused':
+            return False
+        if self.state['profile'] == 'closed' and not self._closed_ready():
+            overlay('Reconnect Closed work', 'Check browser and COSMIC access before resuming.',
+                    [('Open Setup', self._open_setup)])
+            return False
+        seconds = self.remaining_seconds()
+        try:
+            reply = self._guard('resume', seconds)
+            if reply.get('end', 0) <= time.time():
+                raise ValueError('The guard did not start a new lease.')
+        except (OSError, ValueError) as e:
+            overlay('Still paused', str(e))
+            return False
+        now = reply['end'] - seconds
+        with self.db:
+            self._close_pause(now)
+            self.db.execute('UPDATE sessions SET finish=? WHERE start=?', (reply['end'], self.state['start']))
+        self.state.update(phase='focus', end=reply['end'], domains=reply['domains'], heartbeat=now)
+        self.guard_ok = True
+        dismiss_popup()
+        self.save()
+        self._enter_focus(0, notify=False)
+        return True
+
+    def _closed_ready(self):
+        return bool(self.desktop and self.desktop.ready and self.desktop.can_minimize and self.clients())
+
     def extend_focus(self, minutes=5):
         if self.state.get('phase') != 'focus':
             return
@@ -887,34 +988,28 @@ class App:
         self.save()
         self._confirmation('Focus extended', f'Added {minutes} minutes.')
 
+    def _end_attempt(self, status):
+        if self.state.get('phase') != 'paused' or not self.guard_ok:
+            try:
+                self._guard('stop')
+            except (OSError, ValueError) as e:
+                overlay('Check the blocking service', str(e))
+                return False
+        if self.state.get('phase') in ('focus', 'paused'):
+            now = int(time.time())
+            with self.db:
+                self._close_pause(now)
+                self.db.execute('UPDATE sessions SET finish=?, status=? WHERE start=?',
+                                (now, status, self.state['start']))
+        return True
+
     def finish_early(self):
-        if self.state.get('phase') != 'focus':
-            return
-        try:
-            self._guard('stop')
-        except (OSError, ValueError) as e:
-            overlay('Check the blocking service', str(e))
-            return
-        now = time.time()
-        self.db.execute(
-            "UPDATE sessions SET finish=?, status='completed' WHERE start=?",
-            (int(now), self.state['start']),
-        )
-        self.db.commit()
-        self.rest(now)
+        if self.state.get('phase') in ('focus', 'paused') and self._end_attempt('completed'):
+            self.rest(time.time())
 
     def stop(self):
-        try:
-            self._guard('stop')
-        except (OSError, ValueError) as e:
-            overlay('Check the blocking service', str(e))
+        if not self._end_attempt('stopped'):
             return
-        if self.state.get('phase') == 'focus':
-            self.db.execute(
-                "UPDATE sessions SET finish=?, status='stopped' WHERE start=?",
-                (int(time.time()), self.state['start']),
-            )
-            self.db.commit()
         self.resume_id = None
         self.recovered_id = None
         self._needs_guard_reconcile = False
@@ -967,6 +1062,10 @@ class App:
         item = worklog.get(self.db, self.state.get('work_id'))
         if item and (item['outcome'] == 'Done' or item['waiting_on']):
             return
+        if self.state.get('profile') == 'closed' and not self._closed_ready():
+            overlay('Reconnect Closed work', 'Check browser and COSMIC access before extending.',
+                    [('Open Setup', self._open_setup)])
+            return
         try:
             reply = self._guard('start', 5)
         except (OSError, ValueError) as e:
@@ -975,11 +1074,12 @@ class App:
         if self.window:
             self.window.save_pending_break_notes()
         dismiss_popup()
+        now = int(time.time())
         self.state.update(phase='focus', end=reply['end'], extended=True, domains=reply['domains'],
-                          heartbeat=int(time.time()))
+                          heartbeat=now, clock_start=now)
         self.db.execute("""INSERT OR REPLACE INTO timer_breaks(session,paused,resumed)
                            SELECT start,finish,? FROM sessions WHERE start=? AND finish IS NOT NULL""",
-                        (int(time.time()), self.state['start']))
+                        (now, self.state['start']))
         self.db.execute(
             "UPDATE sessions SET finish=?, status='active' WHERE start=?",
             (reply['end'], self.state['start']),
@@ -1198,8 +1298,8 @@ class App:
                 return
             start = self.state.get('start', 0)
             end = self.state.get('end', 0)
-            total = end - start
-            if start and total >= 1200 and 0 <= now - (start + total / 2) < 60:
+            total = end - self.state.get('clock_start', start)
+            if start and total >= 1200 and 0 <= now - (end - total / 2) < 60:
                 if self.cfg.get('halfway_nudge', BASE['halfway_nudge']) and self._halfway_sent_for != start:
                     if not self._can_prompt(now):
                         return
@@ -1529,6 +1629,10 @@ class App:
                 self.start(overrides={'minutes': 10})
             elif cmd.startswith('park:'):
                 self.park_thought(cmd[5:], source='cli')
+            elif cmd == 'pause-focus':
+                self.pause_focus()
+            elif cmd == 'resume-focus':
+                self.resume_focus()
             elif cmd == 'pause':
                 self.toggle_pause(True)
             elif cmd == 'resume':
@@ -1650,9 +1754,21 @@ class App:
 
         if self.state.get('phase') == 'focus' and self.desktop and now < self.state['end']:
             app = self.desktop.app
-            if self._restricted(app):
-                if self.desktop.minimize():
+            closed = self.state['profile'] == 'closed'
+            if self._swept_app and (app != self._swept_app[0] or time.monotonic() >= self._swept_app[1]):
+                self._swept_app = None
+            if self._restricted(app) and (not closed or (not self._swept_app and self._available())):
+                try:
+                    minimized = self.desktop.minimize()
+                except OSError:
+                    minimized = False
+                if minimized:
                     record_event(self.db, 'minimize', app, now_ts=now)
+                if closed:
+                    if self.pause_focus():
+                        from ui import distraction_overlay
+                        self.intervention = distraction_overlay(self, friendly_app(app))
+                elif minimized:
                     last_toast = self._last_minimize_toast.get(app, 0)
                     if not self.quiet and now - last_toast >= 20 and self._can_prompt(now):
                         self._last_minimize_toast[app] = now
@@ -1846,7 +1962,9 @@ def main():
         return
     if cmd in ('-h', '--help', 'help'):
         print(
-            'Usage: focusdesk [--version|dashboard|start|next|starter|stop|pause|resume|toggle-pause|park <thought>|status|release|daemon]'
+            'Usage: focusdesk [--version|dashboard|start|next|starter|stop|pause-focus|resume-focus|'
+            'pause|resume|toggle-pause|park <thought>|status|release|daemon]\n'
+            'pause and resume control activity tracking only.'
         )
         return
     if cmd == 'release':
@@ -1856,7 +1974,7 @@ def main():
         raise SystemExit(_print_status())
     if cmd == 'park':
         raise SystemExit(_park_cli(' '.join(sys.argv[2:])))
-    if cmd in ('dashboard', 'start', 'next', 'starter', 'stop', 'pause', 'resume', 'toggle-pause'):
+    if cmd in ('dashboard', 'start', 'next', 'starter', 'stop', 'pause-focus', 'resume-focus', 'pause', 'resume', 'toggle-pause'):
         raise SystemExit(_send_daemon_cmd(cmd))
     if cmd != 'daemon':
         print(f'Unknown command: {cmd}. Run focusdesk --help for usage.', file=sys.stderr)

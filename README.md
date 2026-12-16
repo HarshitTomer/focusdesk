@@ -19,7 +19,7 @@ From the project folder, run `python3 desk.py status` to compare the running ser
 1. Clone or extract the repository, open a terminal in the folder, and run `bash install.sh` as your regular user inside COSMIC. Review the scripts first if desired. The installer asks for sudo for Ubuntu packages, root-owned program files, and one system service. Suitable for a single-user laptop with systemd, COSMIC Wayland, and a normal writable `/etc/hosts`. The dashboard starts on login. The initial schedule is weekdays at **09:30 in your laptop's timezone**, in Research mode. Edit or remove it in **Settings → Rules & schedule** or in `~/.config/focusdesk/settings.json`.
 2. Press **Super+Shift+F**. If you already had custom shortcuts, the installer preserves them. Open **COSMIC Settings → Input Devices → Keyboard → Keyboard Shortcuts → Custom**, choose an unused combination, and set the command to `/usr/local/bin/focusdesk start`. In a terminal, `focusdesk status`, `focusdesk start`, `focusdesk starter` (10m quick start), `focusdesk park "thought"`, `focusdesk stop`, `focusdesk pause`, `focusdesk resume`, and `focusdesk dashboard` are also available (`focusdesk --help` for full usage).
 3. Connect the browser you use. For Flatpak Google Chrome or a native `.deb` installation of Chromium, Chrome, or Brave, open its Extensions page, enable Developer mode, choose **Load unpacked**, and select `/usr/local/lib/focusdesk/extension`. Install it in every profile you plan to use. For native Firefox, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `/usr/local/lib/focusdesk/firefox/manifest.json`. Firefox requires reloading this unsigned development extension after each browser restart. The installer detects Flatpak Google Chrome. Other sandboxed browsers are untested.
-4. Open **Focusdesk** from the app launcher. Check **Settings → Setup & version** with your browser open to verify COSMIC Wayland protocols, the guard socket, and browser connections. Add **Status Area** to the COSMIC top panel if you normally hide it. The panel shows a green focus dot or a blue break dot. Countdown text depends on the panel applet.
+4. Open **Focusdesk** from the app launcher. Check **Settings → Setup & version** with your browser open to verify COSMIC Wayland protocols, the guard socket, and browser connections. Add **Status Area** to the COSMIC top panel if you normally hide it. The panel dot is green during focus, amber while paused and blue during breaks. Countdown text depends on the panel applet.
 5. Try a one-minute session before starting your normal schedule. Set **Focus → Timer → Focus minutes** to `1` and start a session with a YouTube tab open. Confirm the tab switches to the focus block page showing your current goal and live timer, ordinary research tabs stay usable, and the hostname resolves normally after expiry.
 
 ### When Chrome says offline
@@ -28,7 +28,7 @@ With Flatpak Google Chrome installed after Focusdesk, run `bash setup-flatpak-ch
 
 ## Classes, timetable, attendance and tasks
 
-Use **Ctrl+N** or **+ Task** in Next Up to capture a task. **Ctrl+K** also offers **New assessment** and **New course by slot**. In the grid, **Shift+click** marks a class Present and preserves its note. A regular click opens details. New assessment prep tasks pick up the first unfinished topic and the course resource.
+Use **Ctrl+N** or **+ Task** in Next Up to capture a task. **Ctrl+K** also offers **New assessment** and **New course by slot**. In the grid, **Shift+click** marks a class Present and preserves its note. A regular click opens details. Right-click or press Shift+F10 on a tile for attendance options. New assessment prep tasks pick up the first unfinished topic and the course resource.
 
 Open **Classes** for your timetable and courses.
 
@@ -53,7 +53,7 @@ Open **Goals**. Choose a template for CP practice, a semester course or a daily 
 
 **Start Next Up** runs from the panel, **Ctrl+K**, **Ctrl+Shift+Enter**, or `focusdesk next`. It takes the first available item in the queue and shortens your usual duration to fit the timetable’s free window, keeping a ten-minute buffer. During a class, lunch (12:30–14:00), snacks (17:00–17:30) or a gap too short for ten minutes, it leaves the timer off. **Super+Shift+F** still starts or resumes your own selection.
 
-The panel shows a green focus dot or a blue break dot. If your panel hides the countdown label, open the menu to see the time or enable **Floating timer during focus and breaks**. The floating timer opens Focusdesk when clicked. Its × button switches it off.
+The panel dot is green during focus, amber while paused and blue during breaks. If your panel hides the countdown label, open the menu to see the time or enable **Floating timer during focus and breaks**. The floating bar shows the task and remaining time. Click the time to open Focusdesk, use Pause or Resume to control focus, or click × to hide the bar.
 
 The centered start card shows your task, next step, duration and mode. **Enter** or **Esc** dismisses it, and **Open work** opens a pinned resource. Scheduled prompts and breaks leave your keyboard with the current app until you focus the prompt. Use the numbered buttons or keys, including **1** for Done, **2** for Progress and **3** for Blocked on a break. Disable **Centered focus transitions** in Rules to use compact notices.
 
@@ -65,7 +65,11 @@ The centered start card shows your task, next step, duration and mode. **Enter**
 
 Use **Make task** beside a saved thought to add a course, deadline or first step. Cancelling keeps the thought open. Saving the task marks the thought handled.
 
-**Pause tracking** stops foreground activity sampling. Timers and restrictions continue, and explicit saves, sessions and restriction events are still recorded. **End early** has a configurable delay. **Emergency Stop** releases protection immediately without a reflection form.
+**Pause focus** (Ctrl+Space in Focusdesk) freezes the countdown and releases app, browser and system blocking. **Resume focus** restores protection for the remaining seconds. Both actions are also available from the panel and as `focusdesk pause-focus` and `focusdesk resume-focus`. Pauses survive a restart and are excluded from time totals.
+
+In **Closed work**, switching to a restricted app pauses focus and brings up a prompt even with quiet popups enabled. Type a thought and press Enter to save it. Press Enter with an empty field to return, or Esc to stay paused. **Adjust** opens Focusdesk.
+
+**Pause tracking** (`focusdesk pause` and `focusdesk resume`) stops foreground activity sampling. Timers and restrictions continue, and explicit saves, sessions and restriction events are still recorded. **End early** has a configurable delay. **Emergency Stop** releases protection immediately without a reflection form.
 
 ## Protection and schedules
 

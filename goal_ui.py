@@ -9,8 +9,10 @@ import worklog
 from core import format_duration
 
 
-def wrap_dialog_content(dialog, widget, max_height=520):
-    limit = max_height
+def wrap_dialog_content(dialog, widget, max_height=580):
+    # A wrapped label can have a minimum width of one character. Give the
+    # viewport a readable width before GTK measures its height for that width.
+    width_limit, limit = 760, max_height
     display = Gdk.Display.get_default()
     if display is not None:
         win = dialog.get_transient_for()
@@ -22,11 +24,20 @@ def wrap_dialog_content(dialog, widget, max_height=520):
         )
         if monitor is not None:
             geom = monitor.get_workarea()
+            if geom.width > 0:
+                width_limit = min(width_limit, max(200, geom.width - 64))
             if geom.height > 0:
-                limit = min(limit, max(320, geom.height - 180))
-    limit = max(320, limit)
+                limit = min(limit, max(100, geom.height - 180))
+    width, _ = dialog.get_default_size()
+    width = min(width_limit, width if width > 0 else 540)
+    dialog.set_default_size(-1, -1)
     scroll = Gtk.ScrolledWindow()
-    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+    scroll.set_min_content_width(width)
+    scroll.set_max_content_width(width_limit)
+    scroll.set_propagate_natural_width(True)
+    scroll.set_overlay_scrolling(False)
+    widget.set_hexpand(True)
     scroll.set_shadow_type(Gtk.ShadowType.NONE)
     scroll.set_propagate_natural_height(True)
     scroll.set_max_content_height(limit)
@@ -96,7 +107,7 @@ class GoalsPage(Gtk.ScrolledWindow):
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.box.set_border_width(18)
         self.add(self.box)
-        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
     def refresh(self):
         self.last_update = time.time()

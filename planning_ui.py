@@ -127,7 +127,9 @@ def render_plan(box, plan, on_start, now=None, *, on_edit=None):
     if today_blocks or future_days:
         content.pack_start(label('Today', 'fd-eyebrow'), False, False, 0)
         if today_blocks:
-            free_now = any(active for _, active in today_blocks)
+            free_now = plan_data.get('free_minutes', 0) >= 10 or any(active for _, active in today_blocks)
+            if not free_now and any(_aware_dt(b['start']) > _aware_dt(now_dt) for b, _ in today_blocks):
+                content.add(label('Start early becomes available in a free gap of at least 10 minutes.'))
             for block, eligible in today_blocks:
                 later = _aware_dt(block['start']) > _aware_dt(now_dt)
                 row = _block_row(block, eligible, on_start, can_start_early=free_now and later)

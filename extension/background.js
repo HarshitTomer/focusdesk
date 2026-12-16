@@ -74,7 +74,7 @@ function listed(host, sites) {
 }
 
 function active() {
-  return policy.end > Date.now() / 1000;
+  return !policy.focus_paused && policy.end > Date.now() / 1000;
 }
 
 function blocked(host) {
@@ -164,14 +164,16 @@ async function receive(next) {
     return;
   }
   let cleared = false;
-  const nextActive = (next.end || 0) > Date.now() / 1000;
+  const nextActive = !next.focus_paused && (next.end || 0) > Date.now() / 1000;
   const starting = nextActive && (!active() || next.session !== policy.session);
   const rulesChanged = starting
     || next.profile !== policy.profile
     || JSON.stringify(next.domains || []) !== JSON.stringify(policy.domains || [])
     || JSON.stringify(next.blocked_sites || []) !== JSON.stringify(policy.blocked_sites || [])
     || JSON.stringify(next.allowed_sites || []) !== JSON.stringify(policy.allowed_sites || []);
-  if (!nextActive || (policy.session && next.session !== policy.session)) {
+  // A pause releases enforcement but keeps this attempt's reviewed hosts and work tab.
+  const held = next.focus_paused && next.session && next.session === policy.session;
+  if ((!nextActive && !held) || (policy.session && next.session !== policy.session)) {
     if (temporary.size || redirects.size || detours || lastWorkTab.size) cleared = true;
     temporary.clear();
     redirects.clear();
@@ -224,7 +226,8 @@ function handleMessage(msg, sender, sendResponse) {
   } else if (msg.type === 'return') {
     returnToWork(tab).then(ok => sendResponse({ok}), () => sendResponse({ok: false}));
     return true;
-  } else if (msg.session && msg.session === policy.session && active() && port) {
+  } else if (msg.session && msg.session === policy.session && port &&
+             (active() || (policy.focus_paused && msg.type === 'parkThought'))) {
     if (msg.type === 'allow' && canAllow(host) && host === msg.host) {
       temporary.set(host, Infinity);
       saveState();

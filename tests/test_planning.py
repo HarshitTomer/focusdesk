@@ -19,6 +19,17 @@ class PlanningTests(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.monday = dt.date(2024, 4, 1)
 
+    def test_start_early_window_respects_commitments_before_first_block(self):
+        now = dt.datetime.combine(self.monday, dt.time(7, 20))
+        worklog.create(self.db, 'Proof', 'research')
+        schedule = [dict(days=[0], time='07:35', minutes=25)]
+        plan = planning.build_plan(self.db, now=now, schedule=schedule)
+        self.assertEqual(plan['blocks'][0]['start'].time(), dt.time(8))
+        self.assertEqual(plan['free_minutes'], 15)
+        for clock in (dt.time(7, 40), dt.time(13), dt.time(17, 10)):
+            plan = planning.build_plan(self.db, now=dt.datetime.combine(self.monday, clock), schedule=schedule)
+            self.assertEqual(plan['free_minutes'], 0)
+
     def test_start_now_with_seconds_and_small_daily_limit(self):
         now = dt.datetime.combine(self.monday, dt.time(10, 11, 42))
         worklog.create(self.db, 'Proof', 'research', estimate_minutes=30)

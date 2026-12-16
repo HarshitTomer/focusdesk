@@ -161,7 +161,7 @@ class TimetablePage(Gtk.ScrolledWindow):
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.box.set_border_width(18)
         self.add(self.box)
-        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
     def _ref_day(self):
         return dt.date.today() + dt.timedelta(weeks=self.week_offset)
@@ -193,9 +193,11 @@ class TimetablePage(Gtk.ScrolledWindow):
         top.pack_start(following, False, False, 0)
         if courses:
             top.pack_end(button('+ Add class', lambda: self.edit_slot(), 'suggested-action'), False, False, 0)
-            top.pack_end(button('+ Course by slot', lambda: self.win.courses_page.edit_course(), 'fd-plain'), False, False, 0)
-            top.pack_end(button('+ Extra class', self._extra_dialog, 'fd-plain'), False, False, 0)
-            top.pack_end(button('Mark day holiday', self._holiday_dialog, 'fd-plain'), False, False, 0)
+            top.pack_end(button('+ Course by slot', lambda: self.win.courses_page.edit_course()), False, False, 0)
+            top.pack_end(action_menu('More…', [
+                ('Add extra class', self._extra_dialog),
+                ('Mark day holiday', self._holiday_dialog),
+            ], description='Course and calendar options'), False, False, 0)
         self.box.pack_start(top, False, False, 0)
 
         if not courses:
@@ -214,13 +216,10 @@ class TimetablePage(Gtk.ScrolledWindow):
 
         now = dt.datetime.now()
         if self.week_offset == 0:
-            today_list = academics.day_classes(self.db, today, now=now, include_cancelled=True)
             unmarked = academics.unmarked_classes(self.db, now=now)
             self._outstanding = {self._occ_key(o): i for i, o in enumerate(unmarked)}
-            self._render_today_card(today_list)
-            earlier = [o for o in unmarked if o['day'] != today.isoformat()]
-            if earlier:
-                self._render_unmarked_card(earlier)
+            if unmarked:
+                self._render_unmarked_card(unmarked)
 
         undo = None
         if self._undo_mark:
@@ -262,8 +261,8 @@ class TimetablePage(Gtk.ScrolledWindow):
 
             def restore():
                 if target and target.get_mapped() and self.get_mapped():
-                    self.get_vadjustment().set_value(scroll)
                     target.grab_focus()
+                    self.get_vadjustment().set_value(scroll)
                 return False
 
             GLib.idle_add(restore)
@@ -398,36 +397,21 @@ class TimetablePage(Gtk.ScrolledWindow):
 
         grid_card.pack_start(grid, False, False, 0)
 
-    def _render_today_card(self, today_list):
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        card.get_style_context().add_class('fd-card')
-        head = Gtk.Box(spacing=8)
-        head.pack_start(label("Today's classes", 'fd-section'), True, True, 0)
-        if today_list:
-            present = sum(o['attendance_status'] == 'Present' for o in today_list)
-            head.pack_end(label(f'{present}/{len([o for o in today_list if not o["cancelled"]])} present'), False, False, 0)
-        card.pack_start(head, False, False, 0)
-        if not today_list:
-            card.add(label('No classes scheduled today.'))
-        for occ in today_list:
-            card.pack_start(self._attendance_row(occ), False, False, 0)
-        self.box.pack_start(card, False, False, 0)
-
     def _render_unmarked_card(self, items):
-        exp = Gtk.Expander(label=f'Earlier unmarked classes · {len(items)}')
+        exp = Gtk.Expander(label=f'Review unmarked classes · {len(items)}')
         exp.set_expanded(self.unmarked_expanded)
         exp.connect('notify::expanded', lambda widget, *_: setattr(self, 'unmarked_expanded', widget.get_expanded()))
         inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         inner.get_style_context().add_class('fd-card')
         for occ in items:
-            inner.pack_start(self._attendance_row(occ, show_day=True), False, False, 0)
+            inner.pack_start(self._attendance_row(occ), False, False, 0)
         exp.add(inner)
         self.box.pack_start(exp, False, False, 0)
 
-    def _attendance_row(self, occ, show_day=False):
+    def _attendance_row(self, occ):
         row = Gtk.Box(spacing=6)
         row.get_style_context().add_class('fd-row')
-        when = f"{occ['day']} · " if show_day else ''
+        when = f"{occ['day']} · "
         meta = [f"{when}{occ['start_time']}–{occ['end_time']}", occ['label'], occ['kind']]
         if occ['room']:
             meta.append(occ['room'])
@@ -435,22 +419,20 @@ class TimetablePage(Gtk.ScrolledWindow):
             meta.append('Extra')
         if occ['conflict']:
             meta.append('Overlap')
-        if not show_day:
-            state_lbl = {'ongoing': 'In class', 'upcoming': 'Upcoming', 'ended': 'Ended', 'cancelled': 'Cancelled'}[occ['state']]
-            meta.append(state_lbl)
         txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         txt.pack_start(label(' · '.join(meta), 'fd-goal-line'), False, False, 0)
         if occ['attendance_note'] or occ['cancel_note']:
             txt.pack_start(label(occ['attendance_note'] or occ['cancel_note']), False, False, 0)
         row.pack_start(txt, True, True, 0)
-        for status, caption in (('Present', 'Present'), ('Absent', 'Absent'), ('Excused', 'Excused'), ('Cancelled', 'No class')):
-            btn = button(caption, lambda o=occ, s=status: self._toggle_status(o, s), 'fd-mini')
-            if status == 'Present' and self._occ_key(occ) in self._outstanding:
-                self._review_buttons.append(btn)
-            if occ['attendance_status'] == status or (status == 'Cancelled' and occ['cancelled']):
-                btn.get_style_context().add_class('fd-pill-active')
-            row.pack_start(btn, False, False, 0)
-        row.pack_end(button('Details', lambda o=occ: self._occurrence_dialog(o), 'fd-mini'), False, False, 0)
+        present = button('Present', lambda: self._toggle_status(occ, 'Present'), 'fd-mini')
+        self._review_buttons.append(present)
+        row.add(present)
+        row.add(action_menu('More…', [
+            ('Absent', lambda: self._toggle_status(occ, 'Absent')),
+            ('Excused', lambda: self._toggle_status(occ, 'Excused')),
+            ('No class', lambda: self._toggle_status(occ, 'Cancelled')),
+            ('Details', lambda: self._occurrence_dialog(occ)),
+        ], description='Other attendance options'))
         return row
 
     def _tile(self, occ):
@@ -517,13 +499,12 @@ class TimetablePage(Gtk.ScrolledWindow):
             lines.append(' · '.join(status_parts))
 
         btn = Gtk.Button()
-        lbl = Gtk.Label(
-            label='\n'.join(lines),
-            xalign=0,
-            valign=Gtk.Align.START,
-            wrap=True,
-            wrap_mode=Pango.WrapMode.WORD_CHAR,
-        )
+        # Keep each explicit line in its own paragraph. A wrapping button
+        # in a spanning Gtk.Grid row can be allocated only its unwrapped height.
+        lbl = Gtk.Label(label='\n'.join(lines), xalign=0, yalign=0.5,
+                        ellipsize=Pango.EllipsizeMode.END, width_chars=12, max_width_chars=18)
+        lbl.set_margin_top(3)
+        lbl.set_margin_bottom(3)
         btn.add(lbl)
         ctx = btn.get_style_context()
         ctx.add_class('fd-tt-cell')
@@ -532,10 +513,34 @@ class TimetablePage(Gtk.ScrolledWindow):
             ctx.add_class('fd-tt-cancelled')
         if is_now:
             ctx.add_class('fd-tt-now')
+        hint = 'Click for details · Right-click for attendance'
         if not occ.get('cancelled'):
-            btn.set_tooltip_text('Click for details · Shift+click to mark Present')
+            hint += ' · Shift+click for Present'
+        btn.set_tooltip_text('\n'.join([*lines, hint]))
         btn.connect('clicked', lambda _: self._grid_clicked(occ))
+        btn.connect('button-press-event', self._attendance_menu, occ)
+        btn.connect('popup-menu', lambda widget: self._attendance_menu(widget, None, occ))
         return btn
+
+    def _attendance_menu(self, widget, event, occ):
+        if event and event.button != 3:
+            return False
+        menu = Gtk.Menu()
+        for status in academics.ATTENDANCE_STATUSES:
+            caption = 'No class' if status == 'Cancelled' else status
+            if occ['attendance_status'] == status or (status == 'Cancelled' and occ['cancelled']):
+                caption = 'Clear ' + caption.lower()
+            item = Gtk.MenuItem(label=caption)
+            item.connect('activate', lambda _, value=status: self._toggle_status(occ, value))
+            menu.append(item)
+        menu.attach_to_widget(widget, None)
+        menu.connect('selection-done', lambda popup: popup.destroy())
+        menu.show_all()
+        if event:
+            menu.popup_at_pointer(event)
+        else:
+            menu.popup_at_widget(widget, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+        return True
 
     def _grid_clicked(self, occ):
         event = Gtk.get_current_event()
@@ -554,7 +559,7 @@ class TimetablePage(Gtk.ScrolledWindow):
     def _toggle_status(self, occ, status):
         if occ['attendance_status'] == status or (status == 'Cancelled' and occ['cancelled']):
             status = ''
-        if self.week_offset == 0:
+        if self.week_offset == 0 and self.unmarked_expanded:
             self._review_index = self._outstanding.get(self._occ_key(occ))
         self._undo_mark = (occ, status)
         self._apply_mark(occ, status)
@@ -795,9 +800,8 @@ class TimetablePage(Gtk.ScrolledWindow):
         dlg = Gtk.Dialog(title='Mark day as holiday / no classes', transient_for=self.win, modal=True)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Mark holiday', Gtk.ResponseType.OK)
         dlg.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
-        area = dlg.get_content_area()
-        area.set_border_width(16)
-        area.set_spacing(8)
+        area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=16)
+        wrap_dialog_content(dlg, area)
         day_e = Gtk.Entry(text=dt.date.today().isoformat())
         note_e = Gtk.Entry(text='Holiday', placeholder_text='Reason (optional)')
         error = label('')
@@ -829,7 +833,7 @@ class CoursesPage(Gtk.ScrolledWindow):
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.box.set_border_width(18)
         self.add(self.box)
-        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
     def refresh(self):
         for child in self.box.get_children():
@@ -1070,7 +1074,7 @@ class CoursesPage(Gtk.ScrolledWindow):
         area.add(label('Paste one topic or module per line.'))
         scroll = Gtk.ScrolledWindow()
         scroll.set_min_content_height(180)
-        tv = Gtk.TextView()
+        tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
         scroll.add(tv)
         area.pack_start(scroll, True, True, 0)
         dlg.show_all()
@@ -1228,6 +1232,7 @@ class CoursesPage(Gtk.ScrolledWindow):
         room_e = Gtk.Entry(text=item.get('room', ''), placeholder_text='Default room')
         term_e = Gtk.Entry(text=item.get('term', ''), placeholder_text='Term')
         for w in (inst_e, room_e, term_e):
+            w.set_width_chars(10)
             meta_row.pack_start(w, True, True, 0)
         field(2, 'Details (opt.)', meta_row)
 
@@ -1355,7 +1360,7 @@ class TasksPage(Gtk.ScrolledWindow):
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.box.set_border_width(18)
         self.add(self.box)
-        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
     def refresh(self):
         for child in self.box.get_children():
@@ -1508,7 +1513,10 @@ class TasksPage(Gtk.ScrolledWindow):
         area.set_border_width(16)
         area.set_spacing(8)
         list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        area.pack_start(list_box, True, True, 0)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.add(list_box)
+        area.pack_start(scroll, True, True, 0)
         entry = Gtk.Entry(placeholder_text='Add a tiny step…')
         add_row = Gtk.Box(spacing=6)
         add_row.pack_start(entry, True, True, 0)
@@ -1518,7 +1526,8 @@ class TasksPage(Gtk.ScrolledWindow):
                 c.destroy()
             for s in core.list_subtasks(self.db, item['task'], only_open=False, work_id=item['id']):
                 r = Gtk.Box(spacing=6)
-                chk = Gtk.CheckButton(label=s['title'], active=s['done'])
+                chk = Gtk.CheckButton(active=s['done'])
+                chk.add(label(s['title'], 'fd-body', max_chars=42))
                 chk.connect('toggled', lambda _, sid=s['id']: (self.app.toggle_step(sid), render()))
                 r.pack_start(chk, True, True, 0)
                 r.pack_end(button('×', lambda sid=s['id']: (self.app.delete_step(sid), render()), 'fd-mini'), False, False, 0)

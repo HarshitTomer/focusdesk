@@ -37,7 +37,7 @@ def _elapsed_sessions(db, lower_ts, upper_ts):
     )
     for wid, cid, profile, start, finish, paused, resumed in rows:
         floor_ts = start if lower_ts is None else lower_ts
-        sec = sum(b - a for a, b in worklog.timer_intervals(start, finish, paused, resumed, floor_ts, upper_ts))
+        sec = sum(b - a for a, b in worklog.timer_intervals(db, start, finish, paused, resumed, floor_ts, upper_ts))
         if sec > 0:
             yield wid, cid, profile, sec
 
@@ -97,10 +97,9 @@ def _pending_appointments_by_day(db, first_day, last_day, default_minutes):
 
 
 def _day_free_intervals(db, day, now_dt, block_minutes, schedule, appts_by_day):
-    """Compute realistic free intervals for one day within 08:00-22:00."""
-    window_start = dt.datetime.combine(day, _DAY_START)
-    if day == now_dt.date():
-        window_start = max(window_start, now_dt)
+    """Find free intervals until 22:00, starting now for today or 08:00 for later days."""
+    # Explicit early starts may precede the usual planning day.
+    window_start = now_dt if day == now_dt.date() else dt.datetime.combine(day, _DAY_START)
     window_end = dt.datetime.combine(day, _DAY_END)
     if window_start >= window_end:
         return []
@@ -248,6 +247,13 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
         for day in days
     ]
 
+    # Capture availability before the planner consumes slots. Suggestions
+    # still start at 08:00, even when the user can pull one forward manually.
+    free_now = next((int((end - now_dt).total_seconds() // 60)
+                     for start, end in day_free[0] if start == now_dt), 0)
+    morning = dt.datetime.combine(today, _DAY_START)
+    day_free[0] = [(max(start, morning), end) for start, end in day_free[0] if end > morning]
+
     queue = worklog.next_up(db, now=now_dt, ready_only=True, limit=None)
     topics_cache = {}
     blocks = []
@@ -293,7 +299,7 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
             })
 
     blocks.sort(key=lambda b: (b['start'], b['end']))
-    return {'blocks': blocks, 'shortfalls': shortfalls}
+    return {'blocks': blocks, 'shortfalls': shortfalls, 'free_minutes': free_now}
 
 
 def weekly_review(db, now=None):

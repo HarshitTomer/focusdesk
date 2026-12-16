@@ -82,6 +82,14 @@ class NativeTests(unittest.TestCase):
             entries = [json.loads(path.read_text()) for path in Path(tmp).glob('inbox-*')]
             self.assertCountEqual([e['text'] for e in entries], ['current', 'Later'])
 
+    def test_paused_policy_retains_context_without_rules(self):
+        state = dict(focus_paused=True, remaining_seconds=61, session='7', task='Proof',
+                     end=500, profile='closed', domains=['example.org'])
+        policy = native.build_policy(state, now=100)
+        self.assertEqual((policy['profile'], policy['end'], policy['domains']), ('off', 0, []))
+        self.assertTrue(policy['focus_paused'])
+        self.assertEqual((policy['remaining_seconds'], policy['task'], policy['session']), (61, 'Proof', '7'))
+
     def test_sanitize_host(self):
         self.assertEqual(native.sanitize_host('GitHub.COM', ['reddit.com'], False), 'github.com')
         self.assertEqual(native.sanitize_host('old.reddit.com', ['reddit.com'], False), '')
