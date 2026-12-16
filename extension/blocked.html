@@ -20,6 +20,7 @@
     input, button { font:inherit; padding:10px 15px; border:1px solid #dedfea; border-radius:10px; color:inherit; background:white }
     input { min-width:0; flex:1 1 14rem; background:#fafafd }
     button, summary { cursor:pointer }
+    button:disabled { opacity:.6; cursor:default }
     button:hover { border-color:#594aca }
     :focus-visible { outline:3px solid #a29be1; outline-offset:2px }
     #back { background:#594aca; color:white; border-color:#594aca; font-weight:600; padding-inline:24px }
@@ -49,7 +50,7 @@
     </nav>
     <form id="park">
       <input id="thought" aria-label="Thought for later" placeholder="Something to remember?" maxlength="240" required>
-      <button>Save for later</button>
+      <button id="save">Save for later</button>
     </form>
     <output id="status" role="status"></output>
     <details id="exception" hidden>

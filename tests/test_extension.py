@@ -118,6 +118,13 @@ class ExtensionTests(unittest.TestCase):
         self.js("document.getElementById('thought').value = 'remember'; elements.park.onsubmit({preventDefault(){}})")
         self.assertEqual(self.js('elements.thought.value'), 'remember')
         self.assertEqual(self.js('elements.thought.readOnly'), 'false')
+        self.js("""
+          let focused = false;
+          elements.thought.focus = () => { focused = true; };
+          elements.peek.onclick();
+        """)
+        self.assertEqual(self.js('focused'), 'true')
+        self.assertIn('Save or clear', self.js('elements.status.textContent'))
 
     def test_same_session_extension_after_brief_expiry_preserves_temporary(self):
         self.js("redirects.set(1, 'new.example'); ask('allow', {host:'new.example'})")

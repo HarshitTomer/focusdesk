@@ -1,6 +1,7 @@
 const api = globalThis.browser || chrome;
 const byId = id => document.getElementById(id);
 let state = {};
+let refreshId = 0;
 function send(type, data, callback) {
   const payload = {type, session: state.session, ...data};
   if (globalThis.browser) {
@@ -32,14 +33,23 @@ function render() {
   }
   byId('goal').textContent = goalText;
   byId('step').textContent = live ? step : 'Ready when you are';
-  byId('park').hidden = !live && !byId('thought').value;
+  const canSave = live && state.connected && state.daemon_alive !== false;
+  const thought = byId('thought');
+  byId('park').hidden = !live && !thought.value;
+  byId('save').disabled = !canSave || thought.readOnly;
+  byId('save').textContent = thought.readOnly ? 'Saving…' : 'Save for later';
+  if (thought.value && !canSave) {
+    byId('status').textContent = 'Your thought is still here. Copy it before closing this tab.';
+  }
   byId('peek').hidden = !live || !state.peek;
-  byId('smaller').hidden = !live || !state.connected || !state.repeated;
+  byId('smaller').hidden = !canSave || !state.repeated;
   byId('exception').hidden = !live || !state.review;
   byId('review').textContent = 'Only ' + state.review + ' in this browser until the session ends. Permanent rules stay unchanged.';
 }
 function refresh() {
+  const requestId = ++refreshId;
   send('getPolicy', {}, next => {
+    if (requestId !== refreshId) return;
     if (state.session !== next?.session || state.review !== next?.review) byId('exception').open = false;
     state = next || {};
     render();
@@ -49,11 +59,13 @@ byId('park').onsubmit = event => {
   event.preventDefault();
   const input = byId('thought');
   const text = input.value;
-  if (!text.trim() || input.readOnly) return;
+  if (!text.trim() || byId('save').disabled) return;
   input.readOnly = true;
+  render();
   send('parkThought', {text}, result => {
     input.readOnly = false;
     if (result?.ok) input.value = '';
+    render();
     byId('status').textContent = result?.ok ? 'Saved for later.' : 'Could not confirm saving. Copy your thought or try again.';
   });
 };
@@ -63,10 +75,21 @@ byId('back').onclick = () => send('return', {}, result => {
 byId('smaller').onclick = () => send('smaller', {}, result => {
   byId('status').textContent = result?.ok ? 'Edit your next action in Focusdesk.' : 'Open Focusdesk to edit the next action.';
 });
-byId('peek').onclick = () => send('peek', {host: state.peek}, result => {
+function openHost(type, host, callback) {
+  // Both actions replace this tab, which would discard an unsaved thought.
+  const input = byId('thought');
+  if (input.value.trim() || input.readOnly) {
+    byId('status').textContent = input.readOnly ? 'Waiting for Focusdesk to save…'
+        : 'Save or clear your thought before opening this site.';
+    input.focus();
+    return;
+  }
+  send(type, {host}, callback);
+}
+byId('peek').onclick = () => openHost('peek', state.peek, result => {
   if (!result?.ok) byId('status').textContent = 'This 5-min peek is unavailable. Check the current rules in Focusdesk.';
 });
-byId('allow').onclick = () => send('allow', {host: state.review}, result => {
+byId('allow').onclick = () => openHost('allow', state.review, result => {
   if (!result?.ok) byId('status').textContent = 'This exception is unavailable. Check the current rules in Focusdesk.';
 });
 api.runtime.onMessage.addListener(msg => {
