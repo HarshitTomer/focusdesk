@@ -334,6 +334,7 @@ class App:
     def style(self):
         if Gdk.Screen.get_default() is None:
             return
+        Gtk.Window.set_default_icon_from_file(str(version.ICON))
         css = Gtk.CssProvider()
         css.load_from_data(APP_CSS)
         Gtk.StyleContext.add_provider_for_screen(
@@ -345,7 +346,7 @@ class App:
         from gi.repository import AyatanaAppIndicator3 as AI
 
         self.tray = AI.Indicator.new(
-            'focusdesk', 'appointment-soon', AI.IndicatorCategory.APPLICATION_STATUS
+            'focusdesk', str(version.ICON), AI.IndicatorCategory.APPLICATION_STATUS
         )
         menu = Gtk.Menu()
         self.timer_menu_item = Gtk.MenuItem(label='Ready')
@@ -424,7 +425,7 @@ class App:
         if not changed:
             return
         if phase == 'ready':
-            self.tray.set_icon_full('appointment-soon', 'Focusdesk ready')
+            self.tray.set_icon_full(str(version.ICON), 'Focusdesk ready')
             return
         # Small panel slots scale a whole bitmap down. Keep type in the panel
         # label and menu, and render just one high-contrast dot per phase.

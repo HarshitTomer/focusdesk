@@ -22,7 +22,7 @@ sudo install -d -m 755 "$target" "$target/extension" "$target/firefox" /etc/focu
 sudo install -m 644 academics.py academics_ui.py core.py cosmic.py guard.py goal_ui.py goals.py planning.py planning_ui.py ui.py worklog.py study.py version.py "$target/"
 sudo install -m 755 native.py desk.py "$target/"
 sudo install -m 644 extension/* "$target/extension/"
-sudo install -m 644 extension/background.js extension/blocked.html extension/blocked.js "$target/firefox/"
+sudo install -m 644 extension/background.js extension/blocked.html extension/blocked.js extension/icon-*.png "$target/firefox/"
 sudo install -m 644 firefox-manifest.json "$target/firefox/manifest.json"
 if ! sudo test -e /etc/focusdesk/domains; then sudo install -m 644 domains /etc/focusdesk/domains; fi
 # Preserve existing launchers belonging to other applications.
@@ -53,7 +53,7 @@ cat > "$datadir/applications/org.focusdesk.desktop" <<'EOF'
 Type=Application
 Name=Focusdesk
 Exec=/usr/local/bin/focusdesk dashboard
-Icon=appointment-soon
+Icon=/usr/local/lib/focusdesk/extension/icon-256.png
 Categories=Utility;
 EOF
 shortcut_dir="$configdir/cosmic/com.system76.CosmicSettings.Shortcuts/v1"

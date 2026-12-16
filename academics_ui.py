@@ -39,6 +39,29 @@ def button(text, callback, style='fd-plain'):
     return widget
 
 
+def action_menu(caption, actions, *, description):
+    """A keyboard-accessible list of secondary actions that closes before opening dialogs."""
+    menu = Gtk.MenuButton(label=caption)
+    menu.get_accessible().set_name(description)
+    menu.set_tooltip_text(description)
+    menu.get_style_context().add_class('fd-plain')
+    popover = Gtk.Popover()
+    menu.set_popover(popover)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=6)
+    popover.add(box)
+
+    def activate(callback):
+        menu.set_active(False)
+        callback()
+
+    for name, callback in actions:
+        item = button(name, lambda fn=callback: activate(fn))
+        item.get_child().set_xalign(0)
+        box.add(item)
+    box.show_all()
+    return menu
+
+
 def course_choices(combo, db, selected=None, include_none=True):
     items = [c for c in academics.all_courses(db, include_archived=True)
              if not c['archived'] or c['id'] == selected]
@@ -1449,6 +1472,10 @@ class TasksPage(Gtk.ScrolledWindow):
             txt.pack_start(label(' · '.join(meta)), False, False, 0)
         row.pack_start(txt, True, True, 0)
 
+        more = [('Edit task', lambda: self._task_dialog(item)), ('Steps', lambda: self._steps_dialog(item))]
+        if item['outcome'] != 'Done' and not item.get('waiting_on'):
+            more.append(('Set reminder', lambda: self.win._work_dialog(item, plan=True)))
+        row.pack_end(action_menu('•••', more, description=f"More actions for {item['task']}"), False, False, 0)
         if item['outcome'] != 'Done':
             if item.get('waiting_on'):
                 row.pack_end(button('Unblock', lambda: self.win._unblock_work(item['id']), 'fd-pill-active'), False, False, 0)
@@ -1465,17 +1492,12 @@ class TasksPage(Gtk.ScrolledWindow):
                     False,
                     0,
                 )
-            if not item.get('waiting_on'):
-                reminder = button('Set reminder', lambda: self.win._work_dialog(item, plan=True), 'fd-mini')
-                row.pack_end(reminder, False, False, 0)
             row.pack_end(
                 button('Done', lambda i=item: self.app.update_work(i['id'], outcome='Done'), 'fd-mini'),
                 False,
                 False,
                 0,
             )
-        row.pack_end(button('Steps', lambda i=item: self._steps_dialog(i), 'fd-mini'), False, False, 0)
-        row.pack_end(button('Edit', lambda i=item: self._task_dialog(i), 'fd-mini'), False, False, 0)
         return row
 
     def _steps_dialog(self, item):

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Focusdesk</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2=".7" y2="1">
+      <stop stop-color="#8b7bff"/>
+      <stop offset="1" stop-color="#483bb0"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2=".2" y2="1">
+      <stop stop-color="#ffe6a1"/>
+      <stop offset="1" stop-color="#ffae66"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="4" y="4" width="120" height="120" rx="32"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <path fill="url(#sky)" d="M4 4h120v120H4z"/>
+    <circle fill="url(#sun)" cx="47" cy="45" r="20"/>
+    <path fill="#aaa0ff" d="M0 53Q28 45 67 69T128 61V128H0Z"/>
+    <path fill="#4637ae" d="M0 87Q25 84 51 68Q82 46 128 53V128H0Z"/>
+    <path fill="#2d286f" d="M0 68Q20 66 59 87Q88 62 128 60V128H0Z"/>
+    <path fill="none" stroke="white" stroke-linecap="round" stroke-linejoin="round"
+          stroke-width="12" d="M29 72 54 92 100 41"/>
+  </g>
+</svg>

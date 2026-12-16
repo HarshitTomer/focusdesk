@@ -85,6 +85,17 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(js_src.count('('), js_src.count(')'))
             self.assertEqual(js_src.count('['), js_src.count(']'))
 
+    def test_launcher_and_browser_icon_assets(self):
+        installer = Path('install.sh').read_text()
+        self.assertIn('Icon=/usr/local/lib/focusdesk/extension/icon-256.png', installer)
+        self.assertIn('extension/icon-*.png "$target/firefox/"', installer)
+        for manifest in ('extension/manifest.json', 'firefox-manifest.json'):
+            icons = json.loads(Path(manifest).read_text())['icons']
+            for size, filename in icons.items():
+                pixbuf = ui.GdkPixbuf.Pixbuf.new_from_file(str(Path('extension') / filename))
+                self.assertEqual((pixbuf.get_width(), pixbuf.get_height()), (int(size), int(size)))
+        self.assertEqual(ui.GdkPixbuf.Pixbuf.new_from_file(str(version.ICON)).get_width(), 256)
+
     def test_version_and_installed_files(self):
         command = [sys.executable, 'desk.py', '--version']
         self.assertEqual(subprocess.check_output(command, text=True).strip(), version.LABEL)
@@ -396,8 +407,11 @@ class UiSmokeTests(unittest.TestCase):
             win.plan_expand.set_expanded(False)
 
             # Ready tab interactions: duration, profile, subtasks, parking lot
-            win._set_duration(10)
-            win._set_profile('closed')
+            win.plan_details.set_active(True)
+            win.preset_btns[10].clicked()
+            win.prof_btns['closed'].clicked()
+            self.assertTrue(win.min_browsers_toggle.get_visible())
+            win.plan_details.set_active(False)
             win.refresh_all()
             self.assertEqual(win.selected_minutes, 10)
             self.assertEqual(win.selected_profile, 'closed')
@@ -461,7 +475,11 @@ class UiSmokeTests(unittest.TestCase):
             self.assertIsNot(win.capture_row.get_parent(), win.saved_box)
             win.started_btn.clicked()
             self.assertFalse(win.started_btn.get_visible())
-            win.make_smaller()
+            win.stuck_btn.set_active(True)
+            choices = {b.get_label(): b for b in _find_widgets(win.stuck_btn.get_popover(), Gtk.Button)}
+            self.assertIn('Waiting on…', choices)
+            choices['Make it smaller'].clicked()
+            self.assertFalse(win.stuck_btn.get_active())
             self.assertTrue(win.active_note_entry.get_text())
             win.active_note_entry.set_text('Finished problem 1')
             win._save_active_note()

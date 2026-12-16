@@ -9,7 +9,7 @@ If you need another session, write the next step (“Finish the proof for Q3”)
 | What you need | Where to put it |
 | --- | --- |
 | Something to finish, including research or TA work | **Ctrl+N** creates a task. A course, deadline, estimate and type are optional. |
-| A small part of that task | Use **First step** for the immediate action or **Tasks → Steps** for a checklist. |
+| A small part of that task | Use **First step** for the immediate action or **Tasks → ••• → Steps** for a checklist. |
 | A quiz, exam or graded assignment | **Ctrl+K → New assessment**. Start prep from the course or Next Up. Focusdesk creates one linked task and reuses it. |
 | Weekly lectures, labs or attendance | **Ctrl+K → New course by slot**. In **Classes**, Shift+click a past or current class to mark Present. |
 | A repeatable target like 3 hours of research per week | Set up a **Goal** once. Link tasks to it in Focus or when editing a work log. |
@@ -23,6 +23,7 @@ A **deadline** is when something is due. **Set reminder** is when you want to st
 ## Choosing what to do now
 
 - **Tasks** holds your list. **Next Up** shows up to three ready choices. You can also type a task name in **Ctrl+K** and press **Enter**.
+- In **Focus → Timer**, choose the length, break, protection and goal. During a timer, **Stuck?** offers a smaller step or a way to record what you’re waiting on.
 - **Ctrl+Enter** starts the selection on Focus. **Ctrl+Shift+Enter** starts the first ready suggestion that fits around class, with ten minutes to get there. Suggestions also leave lunch (12:30–14:00) and snacks (17:00–17:30) free. The dashboard uses your selected duration. The panel and terminal use your saved duration. A shorter suggestion applies once. In a terminal these actions are available as `focusdesk start` (saved work or default) and `focusdesk next`.
 - **Focus → Study plan** suggests the next seven days. It uses your daily minutes target and subtracts time logged today. It leaves space for classes, reminders, breaks, lunch and snacks within 08:00–22:00. It makes no bookings.
 - An estimate means **total minutes**. If you estimate 90 minutes and have logged 30, the plan tries to fit 60 more. Without an estimate, expect one block for a task or up to three based on unfinished topics for assessment prep. A shortfall means some work due in the coming week didn’t fit. Use **Edit task** or **Edit assessment** on that row to check the estimate or deadline.
@@ -34,7 +35,7 @@ Click the unmarked class count on **Focus** or choose **Open Timetable** in **At
 
 ## Open your materials together
 
-In **Tasks → Edit → Type, estimate & workspace**, add a primary file, folder or web link. Add up to two more, one per line. For example, use your project folder, a source file that opens in your editor and a paper URL. Use existing absolute paths and HTTP(S) links. Commands and executable files aren’t supported.
+In **Tasks → ••• → Edit task → Type, estimate & workspace**, add a primary file, folder or web link. Add up to two more, one per line. For example, use your project folder, a source file that opens in your editor and a paper URL. Use existing absolute paths and HTTP(S) links. Commands and executable files aren’t supported.
 
 Select **Open workspace on manual start** to launch them in your default apps after protection starts. Automatic reminders, extensions and recovery leave them closed. If a file moves, the timer continues. Edit the workspace to fix the path.
 
