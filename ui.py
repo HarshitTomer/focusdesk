@@ -2988,7 +2988,7 @@ class DashboardWindow(Gtk.Window):
     def _toggle_next_up_pin(self, item, pinned):
         worklog.set_pinned_candidate(self.app.db, None if pinned else item)
         self._refresh_today_card()
-        pin_button = self._next_up_pins.get(worklog.candidate_key(item))
+        pin_button = self._next_up_controls.get(('pin', worklog.candidate_key(item)))
         if pin_button:
             pin_button.grab_focus()
 
@@ -2999,10 +2999,13 @@ class DashboardWindow(Gtk.Window):
             if not selected or not goals.current(selected, dt.date.today()):
                 gid = None
         goal_ui.choices(self.goal_choice, self.app.db, gid)
+        focused = self.get_focus()
+        previous_controls = getattr(self, '_next_up_controls', {})
+        focus_key = next((key for key, button in previous_controls.items() if button == focused), None)
         clear_children(self.next_up_box)
         self._suggestion_buttons = []
         self._suggestion_candidates = []
-        self._next_up_pins = {}
+        self._next_up_controls = {}
         self.class_banner = styled(Gtk.Box(spacing=8), 'fd-dayline')
         if not self.app.state:
             now_dt = dt.datetime.now()
@@ -3057,11 +3060,13 @@ class DashboardWindow(Gtk.Window):
                     head.pack_start(goal_ui.label(hint), False, False, 0)
             capture = make_button('+ Task', self._capture_task, 'fd-mini')
             capture.set_tooltip_text('New task · Ctrl+N')
+            self._next_up_controls[('capture', None)] = capture
             head.pack_end(capture, False, False, 0)
             self.next_up_box.pack_start(head, False, False, 0)
             if candidates:
                 pin = worklog.pinned_candidate(self.app.db)
                 for index, item in enumerate(candidates):
+                    key = worklog.candidate_key(item)
                     row = styled(Gtk.Box(spacing=8), 'fd-row')
                     text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
                     text.pack_start(
@@ -3081,17 +3086,20 @@ class DashboardWindow(Gtk.Window):
                     button.set_no_show_all(True)
                     self._suggestion_buttons.append(button)
                     self._suggestion_candidates.append(item)
+                    self._next_up_controls[('start', key)] = button
                     row.pack_end(button, False, False, 0)
                     if item.get('resource'):
-                        row.pack_end(make_button('Open', lambda r=item['resource']: self._open_uri(r), 'fd-mini'), False, False, 0)
-                    pinned = bool(pin and (worklog.candidate_key(item) == pin or (
+                        open_button = make_button('Open', lambda r=item['resource']: self._open_uri(r), 'fd-mini')
+                        self._next_up_controls[('open', key)] = open_button
+                        row.pack_end(open_button, False, False, 0)
+                    pinned = bool(pin and (key == pin or (
                         index == 0 and pin[0] != 'work' and item.get(f'{pin[0]}_id') == pin[1])))
                     pin_label = 'Unpin' if pinned else 'Pin to top'
                     pin_button = make_button(pin_label, lambda it=item, active=pinned:
                                              self._toggle_next_up_pin(it, active), 'fd-mini')
                     pin_button.set_tooltip_text(f'{pin_label} · {item["title"]}')
                     pin_button.get_accessible().set_name(f'{pin_label} · {item["title"]}')
-                    self._next_up_pins[worklog.candidate_key(item)] = pin_button
+                    self._next_up_controls[('pin', key)] = pin_button
                     row.pack_end(pin_button, False, False, 0)
                     self.next_up_box.pack_start(row, False, False, 0)
                 self._sync_suggestion_buttons()
@@ -3104,6 +3112,11 @@ class DashboardWindow(Gtk.Window):
         self.next_up_box.set_visible(bool(self.next_up_box.get_children()))
         if self.next_up_box.get_visible():
             self.next_up_box.show_all()
+            if focus_key is not None:
+                button = self._next_up_controls.get(focus_key)
+                if button is None or not button.get_visible() or not button.get_sensitive():
+                    button = self._next_up_controls[('capture', None)]
+                button.grab_focus()
         self._refresh_plan()
         clear_children(self.waiting_list_box)
         waiting_items = worklog.list_waiting(self.app.db) if not self.app.state else []
