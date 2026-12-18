@@ -2,21 +2,46 @@
 
 **Goal** — Open Focusdesk, identify the next useful action in two seconds and start it in one deliberate action. After an interruption, come back to the same work without reconstructing context.
 
-This is a plan for the release after `904b242`. The [daily guide](docs/daily-use.md) describes the shipped app. Start with the first unchecked item. Record observed problems and skip changes where the existing behavior already passes.
+## Current implementation
 
-| Order | Work | Ready to move on when |
-| --- | --- | --- |
-| P0 | Reliability on COSMIC | Sleep, lock, restart and browser reconnect preserve work and release protection correctly. |
-| P1 | Morning, interruption and evening flows | One task survives the entire day, including a restart, with no duplicate reminders. |
-| P1 | Compact layouts and dark appearance | Core actions work at laptop and split-screen sizes with keyboard or mouse. |
-| P2 | Semester planning | Next Up, Study Plan and Radar agree about deadlines, workload and attendance. |
-| P2 | Maintainability | Measured refresh costs fall without changing user-visible behavior. |
+Implementation commit `d026e40` on top of main at `6608b92`. The [daily guide](docs/daily-use.md) covers the changed controls. The ten changes below are implemented in the checkout. Native COSMIC verification is still open. Use the scenarios in `tests/test_daily_workflows.py` when changing any of them.
+
+| Area | Behavior to preserve |
+| --- | --- |
+| 1. Short sessions | Finish after five active minutes returns to Focus. Logging and rest are optional. Paused time does not count toward ten minutes. A timer that reaches zero still starts a break. |
+| 2. Ending a break | End break is available from Focus, the panel, the popup, the floating timer and Ctrl+K. Keep notes and release immediately. |
+| 3. Timer lengths | Explicit minute buttons start the promised timer. Manual task starts use the selection. Reminders retain their own duration. Suggested starts can be shorter. |
+| 4. Identity and drafts | Renaming the selected task retains its ID and links. New task clears the selection. Automatic focus preserves the in-memory draft. |
+| 5. Skipping | Skip clears the prompt. Real work remains eligible. Skipped generated occurrences do not become new tasks. |
+| 6. Switching | Switch task saves the first attempt. Carry the exact remaining seconds or choose a new timer. A failed replacement leaves the original task available. |
+| 7. Corrections | Undo completion, a removed reminder, attendance or supported removals. Keep newer edits and hold elapsed reminders. Reopen tasks later. History deletion stays permanent. |
+| 8. Opt-in protection | Fresh installs get a weekday reminder. Keep existing automatic schedules. Emergency release cancels queued starts. |
+| 9. Planning | Use the earliest linked deadline. Check meals, class travel time and upcoming appointments before suggesting work. Show shortfalls even if a reminder defers a task. |
+| 10. Dashboard | Keep the current task and its next action prominent. Preserve keyboard focus on refreshed task rows and keep outcome shortcuts on Focus. |
+
+### Verification for desktop build `f7a847af`
+
+- On a virtual X display, `/usr/bin/python3 -m unittest discover -s tests -v` ran 180 tests. 166 passed, including all 25 new workflow tests. One panel test errored because AyatanaAppIndicator3 was unavailable. JavaScriptCore 6.0 was missing, so 13 browser tests skipped.
+- The 13 extension tests passed separately with a temporary Node VM harness. The panel initialization check passed with a test double. Recheck both with native dependencies on COSMIC before release.
+- At 680×720, Ready, Active, Break, Tasks and Timetable fit the requested window. GTK reported missing Cairo context conversion, so these measurements cover layout and behavior only. Inspect actual drawing on the target laptop.
+- An automatic session preserved an unsaved title, step and 45-minute selection. A queued start stayed stopped after emergency release. A due reminder took priority over a simultaneous break handoff.
+
+## Next work in priority order
+
+1. **Verify the real desktop first.** Run the device matrix below. In particular, switch from Research to Closed work with a missing browser, lock during a pending reminder and try End break with the dashboard hidden. Record actual panel behavior. Verify the native drawing and browser dependencies separately from the virtual GTK tests.
+2. **Keep drafts safe beyond a running dashboard.** The current form survives automatic sessions in memory. Try restarting while editing a linked title or a first step. Decide whether to offer local draft recovery with explicit discard and a retention limit. Keep private text out of diagnostics. Test an external settings reload while editing a rule.
+3. **Clarify early starts and schedule conflicts.** Starting a task manually before its reminder currently consumes that reminder. Make this visible and offer to keep a later follow-up. Test simultaneous bookings, a recurring slot disabled after the heads-up, cross-midnight snoozes and a weekly goal met midweek. One prompt should win and every displaced booking should stay findable. Show why a suggested timer was shortened.
+4. **Measure and reduce task-list lag.** Before this phase, a synthetic 300-task list with one timer each produced 604 SQL statements and about 393 ms for a Tasks rebuild. One search keystroke took about 104 ms including GTK. Reproduce on target hardware and batch step and timer summaries. Aim for under 100 ms to refresh Tasks and under 50 ms per keystroke on that fixture. Keep keyboard position across filters and minute changes.
+5. **Separate deferred work from abandoned work.** Try a reversible Archive action with a searchable restore path. Avoid bringing back discarded automatic occurrences or counting them as Done. Review whether short timers that expire naturally should also offer optional rest, and make meal windows adjustable for irregular days.
+6. **Check browser disruption and privacy.** Test a blocked tab with a partially filled form. Explain what will happen before the first sweep. Evaluate a way to return to the original tab without persisting sensitive URLs or weakening Closed work.
+
+Use the sections below as acceptance checks, including regression checks for work that is already implemented.
 
 ## 1 · P0 — Trust the timer through interruptions
 
 - [ ] **Establish a device baseline.** Record the build ID, COSMIC version, display scale, browser family and installation type. Use a disposable task, a short timer and a separate test profile. Run the matrix below before changing lifecycle code. Record pass, fail or untested and the exact transition that failed. Keep task text, URLs and personal activity out of diagnostics.
 - [ ] **Reconcile once on wake.** Trace `desk.py` through `_recover`, `step`, `_recover_expired_focus`, `schedule` and `_break_handoff`. Reconcile the guard and session before selecting a prompt. Use work ID and session start to reject callbacks from a previous attempt. Never infer Done from elapsed time.
-- [ ] **Resolve competing prompts.** Keep protection failures visible. For routine prompts, prioritize an imminent class over a fresh work reminder, then a break handoff, then an optional nudge. Keep displaced work in Today’s log. Respect explicit automatic schedules and their class-pause setting. Never replay an overdue automatic start.
+- [ ] **Resolve competing prompts.** Keep protection failures visible. For routine prompts, verify that an imminent class takes precedence over a fresh work reminder, followed by a break handoff and an optional nudge. Keep displaced work in Today’s log. Respect explicit automatic schedules and their class-pause setting. Never replay an overdue automatic start.
 
 | Device exercise | Expected result |
 | --- | --- |
@@ -35,7 +60,7 @@ This is a plan for the release after `904b242`. The [daily guide](docs/daily-use
 - [ ] **Morning.** Reuse the Ready form and Next Up. Preserve typed text and an explicit selection first. Otherwise show an interrupted task with its saved next step, then a due commitment, then the highest-ranked ready item. Show a future reminder as upcoming until it is due. Reuse `worklog.next_up(ready_only=True)` for suggestions. Keep the generic shortcut free to choose the current priority.
 - [ ] **Starting.** Make the task, first step, protection profile and actual duration legible before activation. Keep **Just 10 min**, timetable fits and shortened Study Plan starts temporary. Check the next ordinary start and the saved CLI default after each. Preserve opt-in workspace opening for manual starts only.
 - [ ] **Finding work.** In `ui.py`, review `palette_items` and `_palette_match_score`. Put exact names and course codes ahead of partial matches. Use recent explicit selections to break ties. Distinguish identical titles with course, due date or next step. Keep query and highlighted ID stable across refreshes. Escape returns to the original field.
-- [ ] **Getting unstuck.** Keep **Stuck? → Make it smaller** editable. Cancel leaves the previous step intact. **Waiting on…** removes work from suggestions until unblocked. Preserve text, cursor and selection through tab switches, minute ticks and cancelled dialogs. If a timer changes while a dialog is open, never apply it to another attempt.
+- [ ] **Getting unstuck.** Check **Stuck? → Make it smaller** with an unsaved draft. Cancel leaves the previous step intact. **Waiting on…** removes work from suggestions until unblocked. Preserve text, cursor and selection through tab switches, minute ticks and cancelled dialogs. If a timer changes while a dialog is open, never apply it to another attempt.
 - [ ] **Evening.** Use **Today’s log → Tomorrow** to set one next action and an editable time. Keep automatic start off by default. Show an existing reminder before replacement. No mandatory wrap-up dialog.
 
 **Walkthrough** — Create two tasks named “Submit lab” in different courses. Start one, add a checklist step, record Progress, block it, switch tabs and restart. Unblock and continue, then schedule tomorrow. Reopen before and after the scheduled time. Expect one work ID, separate attempts, the original goal and workspace, intact saved notes, one pending reminder before it fires and no edits to the other task.
@@ -65,7 +90,7 @@ This is a plan for the release after `904b242`. The [daily guide](docs/daily-use
 
 ## Delivery checklist
 
-- [ ] Ship in the order above, in focused commits. Review diffs and update the daily guide wherever a control moves. Preserve the existing data and workflows. Use `PRAGMA table_info` for any required idempotent SQLite column migration.
+- [ ] Use focused commits in the priority order above. Review diffs and update the daily guide wherever a control moves. Preserve the existing data and workflows. Use `PRAGMA table_info` for any required idempotent SQLite column migration.
 - [ ] Keep GTK3 CSS valid, Wayland overlays `ON_DEMAND`, and Chrome MV3 and Firefox MV2 compatible. Guard session storage with `api.storage && api.storage.session`. Preserve guard rollback, panel countdown, auto-hide and optional Closed Work browser minimization.
 - [ ] Run `python3 -m unittest discover -s tests -v` once after integration. Fix regressions and rerun affected checks. Record the tested commit, results, skipped checks and remaining device checks separately.
 - [ ] Keep calendar management with Muse. No post-class review popups, new dashboards, gamification or background telemetry. Keep the existing experiment below optional and outside the release criteria.
