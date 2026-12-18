@@ -16,6 +16,7 @@ import planning
 import goals
 import academics
 import agenda
+import routines
 import version
 
 from core import (
@@ -382,8 +383,9 @@ class App:
         menu.append(self.cue_menu_item)
         items = [
             (f'Open Focusdesk  ·  v{version.VERSION}', self.dashboard, None),
+            ('Plan my day', self._show_day, None),
             ('Start focus', self.start, 'ready'),
-            ('Start Next Up · Fit before class', self.start_next, 'ready'),
+            ('Start Next Up · Fit available time', self.start_next, 'ready'),
             ('Start 10 min', lambda: self.start(overrides={'minutes': 10}), 'ready'),
             ('Pause focus', self.pause_focus, 'focus'),
             ('Resume focus', self.resume_focus, 'paused'),
@@ -672,6 +674,11 @@ class App:
         self.dashboard()
         self.window.notebook.set_current_page(0)
 
+    def _show_day(self):
+        self.dashboard()
+        self.window.notebook.set_current_page(9)
+        self.window.day_page.navigate(0)
+
     def _show_classes(self):
         self.dashboard()
         self.window.notebook.set_current_page(6)
@@ -717,7 +724,7 @@ class App:
     def _can_prompt(self, now):
         return (self._available() and now >= self._reminder_until
                 and not academics.in_class_at(self.db, dt.datetime.fromtimestamp(now))
-                and not agenda.quiet_at(self.db, dt.datetime.fromtimestamp(now)))
+                and not agenda.quiet_at(self.db, dt.datetime.fromtimestamp(now), self.cfg.get('routine')))
 
     def start_next(self, now=None, *, minutes=None, candidate=None):
         """Explicit shortcut. Leave the regular start/resume path unchanged."""
@@ -726,11 +733,11 @@ class App:
                                self.cue())
             return
         now = now or dt.datetime.now()
-        window = planning.suggestion_window(self.db, now, self.cfg['schedule'], self.cfg.get('meals'))
+        window = planning.suggestion_window(self.db, now, self.cfg['schedule'], self.cfg.get('meals'), self.cfg.get('routine'))
         requested = minutes or self.cfg['minutes']
         if not academics.fit_focus_minutes(window, requested):
             if window.get('in_meal'):
-                self._confirmation(window['label'], f"Free until {window['ends_at']}")
+                self._confirmation(window['label'], f"Reserved until {window['ends_at']}")
             elif window['in_class']:
                 overlay('In class', f"{window['label']} until {window['ends_at']}", [('Classes', self._show_classes)])
             else:
@@ -1206,7 +1213,7 @@ class App:
         if self._viewing_focus() or now < self._reminder_until:
             return
         when = dt.datetime.fromtimestamp(now)
-        window = planning.suggestion_window(self.db, when, self.cfg['schedule'], self.cfg.get('meals'))
+        window = planning.suggestion_window(self.db, when, self.cfg['schedule'], self.cfg.get('meals'), self.cfg.get('routine'))
         requested = self.cfg['minutes']
         minutes = academics.fit_focus_minutes(window, requested)
         if not minutes:
@@ -1237,7 +1244,7 @@ class App:
     def start_after_break(self, *, work_id=None, minutes=None):
         work_id = work_id or self.state.get('work_id') or self.resume_id
         if self._continuable(work_id, time.time()):
-            window = planning.suggestion_window(self.db, None, self.cfg['schedule'], self.cfg.get('meals'))
+            window = planning.suggestion_window(self.db, None, self.cfg['schedule'], self.cfg.get('meals'), self.cfg.get('routine'))
             minutes = academics.fit_focus_minutes(window, minutes or self.cfg['minutes'])
             if minutes:
                 self.start(overrides={'work_id': work_id, 'minutes': minutes})
@@ -1440,7 +1447,7 @@ class App:
             elapsed = now - self._break_ended_at
             if (120 <= elapsed <= 300 and not self._viewing_focus() and self._can_prompt(now)
                     and self._continuable(self.resume_id, now)
-                    and academics.fit_focus_minutes(planning.suggestion_window(self.db, now, self.cfg['schedule'], self.cfg.get('meals')), 10)):
+                    and academics.fit_focus_minutes(planning.suggestion_window(self.db, now, self.cfg['schedule'], self.cfg.get('meals'), self.cfg.get('routine')), 10)):
                 self._reminder_until = now + 20
                 self._break_ended_at = 0
                 overlay(
@@ -1529,7 +1536,7 @@ class App:
                              'goal reminder' if slot.get('goal_id') else 'schedule',
                              slot.get('action', ''), slot.get('resource', ''), goal_id=slot.get('goal_id'))
         worklog.book(self.db, wid, int(planned.timestamp()), slot.get('automatic', True), key,
-                     minutes=10 if slot.get('goal_id') else slot.get('minutes'))
+                     minutes=slot.get('minutes') or (10 if slot.get('goal_id') else None))
         return worklog.appointment(self.db, key)
 
     def schedule_action(self, key, action, slot=None):
@@ -1655,7 +1662,7 @@ class App:
         self.previous_minute = minute
         slots = self.cfg['schedule']
         if changed_minute:
-            slots = slots + goals.reminder_slots(self.db, now) + agenda.focus_slots(self.db, now.date())
+            slots = slots + goals.reminder_slots(self.db, now) + agenda.focus_slots(self.db, now.date(), now)
             ahead = (now + dt.timedelta(minutes=2)).date()
             if ahead != now.date():
                 slots += agenda.focus_slots(self.db, ahead)
@@ -1682,11 +1689,13 @@ class App:
         busy = bool(self.state.get('phase') or self.starting)
         pause_classes = self.cfg.get('pause_auto_during_classes', True)
         in_class_now = academics.in_class_at(self.db, now)
-        meal = any(start <= now.time() < end for _, start, end in academics.meal_windows(self.cfg.get('meals')))
-        if (not available or in_class_now) and stamp < self._reminder_until:
+        routine = self.cfg.get('routine')
+        quiet = routines.quiet_at(routine, now)
+        meal = not routine and any(start <= now.time() < end for _, start, end in academics.meal_windows(self.cfg.get('meals')))
+        if (not available or in_class_now or quiet) and stamp < self._reminder_until:
             dismiss_popup()
             self._reminder_until = 0
-        if available and not busy and not in_class_now and stamp >= self._reminder_until:
+        if available and not busy and not in_class_now and not quiet and stamp >= self._reminder_until:
             self._class_reminder(now)
 
         pending = worklog.rows(self.db, """SELECT * FROM appointments WHERE
@@ -1703,7 +1712,7 @@ class App:
         changed = False
         heads_up = []
         offers = []
-        reserved = agenda.quiet_at(self.db, now)
+        reserved = agenda.quiet_at(self.db, now, routine)
         for appt in pending:
             key = appt['key']
             item = worklog.get(self.db, appt['work_id'])
@@ -1718,7 +1727,7 @@ class App:
             if '/' in key:
                 date, ident = key.split('/', 1)
                 if ident.startswith('day-') and date not in day_slots:
-                    day_slots[date] = agenda.focus_slots(self.db, dt.date.fromisoformat(date))
+                    day_slots[date] = agenda.focus_slots(self.db, dt.date.fromisoformat(date), now)
                 slot = next((s for s in (day_slots[date] if ident.startswith('day-') else slots)
                              if slot_identifier(s) == ident and s.get('enabled', True)), None)
                 if not slot or ('/goal-' in key and key.split('/')[0] < now.date().isoformat()):
@@ -1730,21 +1739,24 @@ class App:
                     with self.db:
                         self.db.execute('UPDATE appointments SET automatic=? WHERE key=?', (appt['automatic'], key))
             delta = appt['due'] - stamp
+            due_at = dt.datetime.fromtimestamp(appt['due'])
+            crosses_break = appt['automatic'] and routines.overlaps(
+                routine, max(now, due_at), appt['minutes'] or self.cfg['minutes'])
             if delta > 0:
                 # Combine adjacent reminder-only prompts. Never advance an automatic start.
                 if (offers and delta <= 45 and not appt['automatic']
                         and dt.date.fromtimestamp(appt['due']) == now.date()
-                        and not agenda.quiet_at(self.db, dt.datetime.fromtimestamp(appt['due']))
+                        and not agenda.quiet_at(self.db, due_at, routine)
                         and not academics.in_class_at(self.db, dt.datetime.fromtimestamp(appt['due']))):
                     offers.append(appt)
                     changed = True
                     continue
                 if (
                     changed_minute
-                    and not reserved
+                    and not reserved and not crosses_break
                     and '/day-' not in key
                     and 61 <= delta <= 120
-                    and not agenda.quiet_at(self.db, dt.datetime.fromtimestamp(appt['due']))
+                    and not agenda.quiet_at(self.db, due_at, routine)
                     and available
                     and stamp >= self._reminder_until
                     and not busy
@@ -1761,9 +1773,8 @@ class App:
                 continue
             # Keep older reminders actionable in the log without replaying a queue
             # after a class, a long sleep or several overlapping start times.
-            due_at = dt.datetime.fromtimestamp(appt['due'])
             avoid_class = pause_classes or not appt['automatic']
-            if (reserved or agenda.quiet_at(self.db, due_at) or delta < -3600 or due_at.date() != now.date()
+            if (reserved or crosses_break or agenda.quiet_at(self.db, due_at, routine) or delta < -3600 or due_at.date() != now.date()
                     or (meal and (delta < -15 or appt['decision'] in ('snoozed', 'missed')))
                     or (avoid_class and (in_class_now or academics.in_class_at(self.db, due_at)))):
                 worklog.decide(self.db, key, 'held')

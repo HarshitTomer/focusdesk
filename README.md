@@ -4,6 +4,8 @@ Plan one result, protect time for it, and record what changed. Focusdesk connect
 
 **[Daily guide — what to create and when](docs/daily-use.md)** · On **Focus**, press **Ctrl+N**, type a result and press **Enter**. Start it with **Ctrl+Enter** or choose **Set reminder**. The dashboard footer also has a **Quick guide**.
 
+**Set up your day** in **Day → Daily routine**. Set wake-up, bedtime and optional breaks once. Use **Sat & Sun** or **Only [date]** for a different schedule. The routine leaves room for sleep, meals and personal time in Day, Next Up and Study plan. It creates no tasks or completion prompts. Saving your first routine replaces the default planning hours and imports your existing lunch and snack times.
+
 Open **Day** with **Alt+0** to see classes, meals, commitments, reminders and recorded focus in time order. Choose **+ Plan** in a gap to schedule a task, or **+ Plan time** for a custom time. Daily CP practice can remind you to start. Fixed commitments and breaks quietly reserve time. Use **•••** on a routine to change one day, skip it or adjust future days.
 
 Earlier layout previews include the [start screen](docs/previews/ready.png), [active timer](docs/previews/focus.png), [long-term goals](docs/previews/goals.png), [app controls](docs/previews/rules.png), [reminder](docs/previews/popup.png) and [blocked tab](docs/previews/blocked.png) with sample data.
@@ -42,7 +44,7 @@ Open **Tasks** directly from the top bar to find plain tasks and coursework. Use
 
 ## Habits, courses and long-term goals
 
-Open **Goals**. Choose a template for CP practice, a semester course or a daily habit. You can also use **New goal**. Give it a practical first step, choose a daily or weekly target in minutes or results, and select your practice days. An optional end date includes that day. For example, plan 30 minutes of CP practice each day and 180 minutes per week for one course.
+Open **Goals**. Choose a template for CP practice, a semester course or a daily habit. In **Day → + Plan time**, use **Link to goal** to credit practice to an existing goal. This replaces the goal reminder on planned days. You can also use **New goal**. Give it a practical first step, choose a daily or weekly target in minutes or results, and select your practice days. An optional end date includes that day. For example, plan 30 minutes of CP practice each day and 180 minutes per week for one course.
 
 - **Start 10 min** launches a short session linked to that goal. For a more specific result, write it in Focus and select the goal under **Timer**. When you choose an unfinished item, its linked goal comes with it. **Edit** on an earlier work item can link all its timers to a goal.
 - **Log work** adds time outside timers, including on a past date. Enter only additional minutes. A result counts when you explicitly mark an item **Done**. Use **Mark done** for a quick result without starting a timer. Each work item counts once, even if you resume it several times.
@@ -53,7 +55,7 @@ Open **Goals**. Choose a template for CP practice, a semester course or a daily 
 
 ## One work session
 
-**Next Up** shows up to three ready items. Drag a row by its handle to reorder the queue. With a handle focused, **Alt+Up** and **Alt+Down** move the item one place. **Ctrl+Shift+Enter**, **Start Next Up** in the panel, **Ctrl+K → Start Next Up**, and `focusdesk next` start the first ready item. Suggested timers can shorten to fit the remaining minutes on a linked daily goal, an approaching deadline or a free window before a reminder or class. Focusdesk reserves ten minutes for travel to class. Suggestions pause during class, configured meals and gaps shorter than ten minutes. Adjust or disable lunch and snacks separately in **Settings → Rules & schedule**. Next Up explains when it shortens a suggestion. **Super+Shift+F** starts or resumes your own selection.
+**Next Up** shows up to three ready items. Drag a row by its handle to reorder the queue. With a handle focused, **Alt+Up** and **Alt+Down** move the item one place. **Ctrl+Shift+Enter**, **Start Next Up** in the panel, **Ctrl+K → Start Next Up**, and `focusdesk next` start the first ready item. Suggested timers can shorten to fit the remaining minutes on a linked daily goal, an approaching deadline or a free window before a reminder or class. Focusdesk reserves ten minutes for travel to class. Suggestions pause during class, configured meals and gaps shorter than ten minutes. Adjust sleep, meals and custom breaks in **Day → Daily routine**. Automatic timers that would overlap those windows stay in the log. Next Up explains when it shortens a suggestion. **Super+Shift+F** starts or resumes your own selection.
 
 The panel dot is green during focus, amber while paused and blue during breaks. If your panel hides the countdown label, open the menu to see the time or enable **Floating timer during focus and breaks**. The floating bar shows the task and remaining time. Click the time to open Focusdesk, use Pause or Resume to control focus, end a break with **End break**, or click × to hide the bar.
 

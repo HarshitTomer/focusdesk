@@ -52,13 +52,21 @@ Implementation commit `d026e40` on top of main at `6608b92`. The [daily guide](d
 - **Temporary draft** in the browser toolbar holds a manual copy of text in a separate tab. There are no extra permissions or automatic form reads.
 - Lightweight verification covered the planner, draft switching, reminder timing, task edits, installer file list and browser logic. Native COSMIC, panel behavior and browser navigation on real forms still need verification.
 
+## Phase 4 · version 1.9.0
+
+- **Daily routine** is available from Day and Settings. It shares wake-up, bedtime and optional breaks across Day, Next Up, automatic starts and Study plan. Weekends and individual dates can override the usual template. Existing meal times carry into setup.
+- **Changing plans.** Overnight commitments span both calendar dates. Jump by date, preserve keyboard focus on refresh and review a proposed move before saving. The move applies to a single occurrence.
+- **Goals.** Planned practice can replace a goal reminder and count toward its target. Skip keeps the separate reminder quiet. Linking retires an already prepared preview.
+- **Large lists.** In the synthetic 300-task GTK check, initial widget construction took about 44 ms for 40 rows compared with 313 ms for all 300. Search still scans the full list. The measurement excludes painting.
+- **Verification.** Fifteen focused checks passed, including simulated lock, long sleep, unavailable guard and panel icon updates. Sixteen browser logic checks passed using simulated APIs. The cloud Chromium profile blocked loading the unpacked extension. Native COSMIC panel and real-browser reload and discard behavior need device verification.
+
 ## Next work in priority order
 
-1. **Make unexpected changes easier to recover from.** A class moved after planning can leave a clash. Later weeks show overlap flags only when viewed. Offer a nearby open time and keep the original booking until the user accepts a move.
-2. **Make the day fit late schedules.** Gaps currently use 08:00–22:00 and entries must finish by midnight. Let students set their preferred planning hours and define how an overnight session appears across dates.
-3. **Connect practice to goals.** An independent CP routine and a CP goal with its own reminder can duplicate prompts. Offer to use an existing goal, count the timer toward it and suppress its redundant reminder once met.
-4. **Keep large lists and long days easy to navigate.** Initial task rendering still creates every visible row. Measure cold starts. Preserve keyboard position when Day refreshes and add a jump to a specific date.
-5. **Check the real desktop and browser.** Validate lock, sleep, unavailable guard, panel starts and browser reloads on a disposable COSMIC profile. Check temporary drafts during tab discard and blocked pages with disabled history. Avoid collecting form contents or browsing history.
+1. **Changing sleep patterns.** Setting a later weekend wake time can make an earlier breakfast invalid. Offer to move affected breaks together, with a preview and an option to leave fixed times alone.
+2. **Repeated exceptions.** One-date overrides can be hard to find after several weeks. Add an exception list with a reset action and review retention of past dates. Routine preferences currently survive history deletion.
+3. **Day changes.** Moving a reminder suggests a gap on the current date only. When the day is full, offer the next available day. Allow more than one proposed time before confirmation.
+4. **Late work.** Study plan allocates its daily budget by calendar date. A session after midnight can use the following date’s minutes even before bedtime. Show the split clearly and evaluate a wake-to-sleep budget.
+5. **Desktop verification.** Check real COSMIC panel actions, a lock during reminder delivery, sleep across a timer boundary and the guard going offline. In Chromium and Firefox, test draft memory pressure, cancelling reload, history-disabled forms and restoring a previous tab without recording form data.
 
 Use the sections below as acceptance checks, including regression checks for work that is already implemented.
 

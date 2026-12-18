@@ -55,6 +55,24 @@ class ExtensionTests(unittest.TestCase):
             receive(current)
         """)
 
+    def test_draft_requests_discard_protection_until_cleared(self):
+        self.js("""
+            const policies = [], inputs = [], elements = {};
+            const window = {addEventListener() {}};
+            const document = {getElementById(id) {
+              return elements[id] ||= {value:'',focus(){}, addEventListener(name, fn){inputs.push(fn)}};
+            }};
+            browser.tabs.getCurrent = async () => ({id:1, autoDiscardable:true});
+            browser.tabs.update = async (id, data) => policies.push(data.autoDiscardable);
+        """)
+        self.js('(() => {\n' + Path('extension/draft.js').read_text() + '\n})();')
+        self.js("elements.draft.value = 'unfinished'; inputs.forEach(fn=>fn());")
+        self.assertEqual(self.js('JSON.stringify(policies)'), '[false]')
+        self.js('elements.clear.onclick()')
+        self.assertEqual(self.js('elements.draft.value'), 'unfinished')
+        self.js('elements.clear.onclick()')
+        self.assertEqual(self.js('JSON.stringify(policies)'), '[false,true]')
+
     def test_draft_reuses_separate_tab_without_navigating_blocked_page(self):
         self.js('''
             let opened, selected;

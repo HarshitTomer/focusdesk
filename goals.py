@@ -206,6 +206,14 @@ def pending_today(db, gid):
     return worklog.appointment(db, row[0]) if row else None
 
 
+def planned_on(db, gid, day):
+    # Skipping a planned practice must not reactivate an automatic goal reminder.
+    return bool(db.execute('''SELECT 1 FROM day_blocks WHERE goal_id=? AND first_day<=?
+        AND (until_day IS NULL OR until_day>?) AND kind='focus'
+        AND ((weekdays='' AND first_day=?) OR instr(weekdays,?)>0) LIMIT 1''',
+        (gid, day.isoformat(), day.isoformat(), day.isoformat(), str(day.weekday()))).fetchone())
+
+
 def reminder_slots(db, now):
     # Use the same skip, snooze, idle and conflict handling as other schedules.
     if not db.execute("SELECT 1 FROM goals WHERE archived=0 AND reminder!='' LIMIT 1").fetchone():
@@ -220,6 +228,9 @@ def reminder_slots(db, now):
             day = check.date()
         same_period = day == now.date() or (g['period'] == 'weekly' and day.weekday() != 0)
         if not on_day(g, day) or (same_period and g['met']):
+            continue
+        # A deliberate linked plan takes priority over the goal's generic reminder.
+        if planned_on(db, g['id'], day):
             continue
         slots.append(dict(goal_id=g['id'], days=[int(d) for d in g['weekdays']], time=g['reminder'],
                           automatic=bool(g['automatic']), task=g['name'], action=g['action'],

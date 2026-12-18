@@ -9,6 +9,7 @@ import core
 import desk
 import goals
 import planning
+import routines
 import test_app
 import worklog
 
@@ -720,3 +721,126 @@ class DailyWorkflows(unittest.TestCase):
         event, = [e for e in events if e['kind'] == 'focus']
         self.assertEqual(event['start'].hour, 11)
         self.assertEqual(agenda.focus_slots(self.db, day + dt.timedelta(days=1))[0]['time'], '10:00')
+
+    def test_phase4_sleep_meals_and_overrides(self):
+        day = self.now.date()
+        cfg = self.app.cfg
+        default = dict(wake='07:00', bed='00:30', breaks={'Breakfast': ['08:00', '08:30']})
+        custom = dict(wake='09:30', bed='23:30', breaks={'Dinner': ['20:00', '21:00']})
+        cfg['routine'] = settings = {'usual': default, 'weekend': dict(custom, wake='10:00'), str(day): custom}
+        routines.validate(settings)
+        self.assertEqual(routines.profile(settings, day), custom)
+        self.assertEqual(routines.profile(settings, day+dt.timedelta(days=7))['wake'],
+                         '10:00' if day.weekday() >= 5 else '07:00')
+        self.assertEqual(routines.quiet_at(settings, self.now), 'Sleep')
+        self.assertEqual(planning.suggestion_window(self.db, self.now, routine=settings)['ends_at'], '09:30')
+        self.task()
+        plan = planning.build_plan(self.db, self.now, routine=settings)
+        self.assertEqual(plan['free_minutes'], 0)
+        self.assertEqual(plan['blocks'][0]['start'].time(), dt.time(9, 30))
+        events = agenda.day_events(self.db, day, cfg, self.now)
+        gaps = agenda.open_times(day, events, self.now, settings)
+        self.assertEqual(gaps[0], (self.now.replace(minute=30), self.now.replace(hour=20)))
+        self.assertFalse(any(e['title'] == 'Lunch' for e in events))
+        key = worklog.book(self.db, self.task(), self.stamp, True)
+        self.app.schedule(self.now, 1)
+        self.assertEqual(worklog.appointment(self.db, key)['decision'], 'held')
+        self.assertFalse(self.app.state)
+        self.popup.assert_not_called()
+        with self.assertRaises(ValueError):
+            routines.validate({'usual': dict(default, breaks={'Dinner': ['23:45', '01:00']})})
+
+    def test_phase4_overnight_and_alternate_time(self):
+        day = self.now.date()
+        cfg = self.app.cfg
+        cfg['routine'] = settings = {'usual': dict(wake='07:30', bed='00:30', breaks={})}
+        when = self.now.replace(hour=23, minute=45)
+        tomorrow = day + dt.timedelta(days=1)
+        self.assertEqual(planning.suggestion_window(self.db, when, routine=settings)['available_minutes'], 45)
+        self.assertEqual(agenda.first_conflict(self.db, cfg, {}, when, 60, [])['title'], 'Sleep')
+        agenda.save_block(self.db, day, 'Proof', '23:45', 60, 'focus')
+        events = agenda.day_events(self.db, tomorrow, cfg, when)
+        proof, = [e for e in events if e['title'] == 'Proof']
+        self.assertTrue(proof['continued'] and proof['conflict'])
+        self.assertEqual(proof['end'].time(), dt.time(0, 45))
+        events = agenda.day_events(self.db, day, cfg, self.now)
+        task, = [e for e in events if e['title'] == 'Proof']
+        other = [e for e in events if e != task]
+        alt = agenda.nearby_gap(task, agenda.open_times(day, other, self.now, settings))
+        self.assertTrue(task['conflict'])
+        self.assertEqual(alt.time(), dt.time(23))
+        self.assertEqual(agenda.blocks_on(self.db, day)[0]['clock'], '23:45')
+
+    def test_phase4_goal_link_replaces_prompt_and_counts_minutes(self):
+        day = self.now.date()
+        gid = goals.save(self.db, 'CP', 'daily', 'minutes', 10, reminder='09:00')
+        agenda.save_block(self.db, day, 'Solve B', '09:00', 45, 'focus', range(7), goal_id=gid)
+        self.assertFalse(goals.reminder_slots(self.db, self.now))
+        self.app.schedule(self.now, 1)
+        self.popup.assert_called_once()
+        event, = [e for e in agenda.day_events(self.db, day, self.app.cfg, self.now) if e['kind'] == 'focus']
+        appt = event['appointment']
+        self.assertEqual(appt['minutes'], 45)
+        self.assertEqual(worklog.get(self.db, appt['work_id'])['goal_id'], gid)
+        self.app.schedule_action(appt['key'], 'requested')
+        self.flush()
+        self.clock.return_value += 600
+        later = self.now + dt.timedelta(minutes=10)
+        self.assertTrue(goals.reports(self.db, later.timestamp())[0]['met'])
+        self.assertEqual(agenda.focus_slots(self.db, day, later), [])
+        self.assertTrue(agenda.focus_slots(self.db, day+dt.timedelta(days=1), later))
+
+    def test_phase4_routine_editor_and_task_batches(self):
+        import routine_ui
+        from test_ui_smoke import _find_widgets
+        w = self.window()
+        day = self.now.date()
+
+        def change(dialog):
+            usual, weekend, once = _find_widgets(dialog, routine_ui.Hours)
+            usual.bed.set_text('00:45')
+            usual.rows[1][0].set_active(True)
+            weekend.enabled.set_active(True)
+            weekend.bed.set_text('01:30')
+            once.enabled.set_active(True)
+            once.wake.set_text('06:30')
+            return desk.Gtk.ResponseType.OK
+
+        with patch.object(desk.Gtk.Dialog, 'run', change):
+            routine_ui.edit(w, day)
+        saved = core.config(self.case.conf)['routine']
+        self.assertEqual(saved['usual']['bed'], '00:45')
+        self.assertEqual(saved['weekend']['bed'], '01:30')
+        self.assertEqual(saved[str(day)]['wake'], '06:30')
+        self.assertIn('Breakfast', saved[str(day)]['breaks'])
+        for i in range(48):
+            self.task(f'Lab {i:02d}')
+        page = w.tasks_page
+        page.refresh()
+        self.assertEqual(len(page._task_rows), 40)
+        page.load_more.clicked()
+        self.assertEqual(len(page._task_rows), 48)
+        page.search.set_text('Lab 00')
+        page.refresh()
+        self.assertEqual(len(page._task_rows), 1)
+
+    def test_phase4_link_retires_existing_goal_preview_and_skip_stays_quiet(self):
+        day = self.now.date()
+        gid = goals.save(self.db, 'Practice', 'daily', 'minutes', 30, reminder='09:00', automatic=True)
+        slot, = goals.reminder_slots(self.db, self.now)
+        appt = self.app.prepare_slot(self.app.slot_key(day, slot), slot)
+        block = agenda.save_block(self.db, day, 'CP', '11:00', 40, 'focus', range(7), goal_id=gid)
+        self.assertEqual(worklog.appointment(self.db, appt['key'])['decision'], 'cancelled')
+        with self.db:
+            agenda.remove_block(self.db, block, day)
+        self.assertFalse(goals.reminder_slots(self.db, self.now))
+        self.assertFalse(agenda.focus_slots(self.db, day))
+
+    def test_phase4_automatic_start_cannot_run_into_break(self):
+        self.app.cfg['routine'] = {'usual': dict(wake='07:00', bed='23:30',
+                                                 breaks={'Gym': ['09:15', '09:45']})}
+        key = worklog.book(self.db, self.task(), self.stamp, True, minutes=30)
+        self.app.schedule(self.now, 1)
+        self.assertEqual(worklog.appointment(self.db, key)['decision'], 'held')
+        self.assertFalse(self.app.state)
+        self.popup.assert_not_called()

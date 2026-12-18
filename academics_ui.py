@@ -1387,13 +1387,26 @@ class TasksPage(Gtk.ScrolledWindow):
         self.filter_status = 'open'
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         content.set_border_width(18)
+        self._page_limit = 40
         self.search = Gtk.SearchEntry(placeholder_text='Search tasks, courses or next steps')
         self.search.connect('search-changed', lambda *_: self.refresh())
         content.add(self.search)
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         content.add(self.box)
+        self.load_more = button('', self._more_tasks, 'fd-pill')
+        self.load_more.set_no_show_all(True)
+        content.add(self.load_more)
         self.add(content)
         self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+
+    def _more_tasks(self):
+        old = set(self._task_rows)
+        self._page_limit += 40
+        self.refresh()
+        for wid, (_, row) in self._task_rows.items():
+            if wid not in old:
+                row.child_focus(Gtk.DirectionType.TAB_FORWARD)
+                break
 
     def refresh(self):
         courses = academics.all_courses(self.db, include_archived=False)
@@ -1410,6 +1423,16 @@ class TasksPage(Gtk.ScrolledWindow):
         elif self.filter_status == 'done':
             items = [i for i in items if i['outcome'] == 'Done']
 
+        filters = query, self.filter_status, self.filter_course
+        if filters != getattr(self, '_filters', None):
+            self._page_limit = 40
+            self._filters = filters
+            self.get_vadjustment().set_value(0)
+        remaining = len(items) - self._page_limit
+        self.load_more.set_visible(remaining > 0)
+        if remaining > 0:
+            self.load_more.set_label(f'Show {min(40, remaining)} more · {remaining} remaining')
+            items = items[:self._page_limit]
         now = int(time.time())
         soon = now + 48 * 3600
         counts = {wid: (done, total) for wid, done, total in self.db.execute(

@@ -5,6 +5,9 @@ from gi.repository import Gtk, Pango
 
 import academics
 import agenda
+import goals
+import routine_ui
+import routines
 import worklog
 from academics_ui import action_menu, short_minutes
 from date_time_ui import DatePicker, TimePicker
@@ -38,11 +41,39 @@ class DayPage(Gtk.Box):
         self.set_border_width(16)
         nav = Gtk.Box(spacing=6)
         self.caption = compact('', 'fd-title')
-        nav.pack_start(self.caption, True, True, 0)
+        jump = Gtk.MenuButton()
+        jump.set_relief(Gtk.ReliefStyle.NONE)
+        jump.add(self.caption)
+        jump.set_tooltip_text('Jump to date')
+        calendar = Gtk.Calendar()
+        pop = Gtk.Popover()
+        picker = stack()
+        picker.set_border_width(8)
+        picker.add(calendar)
+
+        def select_day(*_):
+            year, month, number = calendar.get_date()
+            target = dt.date(year, month+1, number)
+            pop.popdown()
+            if target != self.day:
+                self.navigate((target-self.day).days)
+
+        def sync_date(*_):
+            calendar.select_month(self.day.month-1, self.day.year)
+            calendar.select_day(self.day.day)
+
+        calendar.connect('day-selected-double-click', select_day)
+        picker.add(button('Go to date', select_day, 'suggested-action'))
+        pop.add(picker)
+        picker.show_all()
+        pop.connect('show', sync_date)
+        jump.set_popover(pop)
+        nav.pack_start(jump, True, True, 0)
         for caption, offset in [('‹', -1), ('Today', 0), ('›', 1)]:
             btn = button(caption, lambda n=offset: self.navigate(n), 'fd-pill')
             btn.set_tooltip_text({-1: 'Previous day', 0: 'Today', 1: 'Next day'}[offset])
             nav.add(btn)
+        nav.add(button('Daily routine', lambda: routine_ui.edit(win, self.day), 'fd-pill'))
         nav.add(button('+ Plan time', self.edit, 'suggested-action'))
         self.add(nav)
         self.summary = label('')
@@ -71,14 +102,20 @@ class DayPage(Gtk.Box):
     def refresh(self):
         now, day = dt.datetime.now(), self.day
         events = agenda.day_events(self.db, day, self.app.cfg, now, self.app.state)
-        self.gaps = agenda.open_times(day, events, now)
+        routine = self.app.cfg.get('routine')
+        self.bookings = events.copy()
+        self.gaps = agenda.open_times(day, events, now, routine)
+        hours = '08:00–22:00'
+        if routine:
+            wake, bed = routines.awake(day, routines.profile(routine, day))
+            hours = f'Wake {wake:%H:%M} · Bed {bed:%H:%M}'
         prefix = {0: 'Today', 1: 'Tomorrow', -1: 'Yesterday'}.get((day-now.date()).days, day.strftime('%A'))
-        self.caption.set_text(f'{prefix} · {day:%d %b}')
+        self.caption.set_text(f'{prefix} · {day:%d %b} ▾')
         planned = sum((e['end'] - e['start']).total_seconds() for e in events if e['kind'] == 'focus')
         logged = sum((e['end'] - e['start']).total_seconds() for e in events if e['kind'] == 'logged')
         free = sum((b-a).total_seconds() for a, b in self.gaps)
         self.summary.set_text(f'{short_minutes(int(logged//60))} focused  ·  {short_minutes(int(planned//60))} scheduled focus'
-                              f'  ·  {short_minutes(int(free//60))} open from 08:00–22:00')
+                              f'  ·  {short_minutes(int(free//60))} open  ·  {hours}')
         booked = [e for e in events if e['kind'] != 'logged']
         active = [e['title'] for e in booked if e['start'] <= now < e['end']]
         if self.app.state.get('phase') == 'paused':
@@ -95,6 +132,8 @@ class DayPage(Gtk.Box):
             parts.append('Check overlapping times')
         self.now_line.set_text('     '.join(parts))
         self.now_line.set_visible(bool(parts))
+        focused = getattr(self.win.get_focus(), '_day_control', None)
+        replacement = None
         for child in self.flow.get_children():
             child.destroy()
         earlier = stack(4)
@@ -102,7 +141,14 @@ class DayPage(Gtk.Box):
             events.append(dict(start=start, end=end, kind='gap'))
         for event in sorted(events, key=lambda e: e['start']):
             container = earlier if day == now.date() and event['end'] <= now else self.flow
-            container.add(self.row(event, now))
+            row = self.row(event, now)
+            container.add(row)
+            identity = (day, event['kind'], event.get('title'), event['end'])
+            for index, control in enumerate(row.get_children()):
+                if isinstance(control, Gtk.Button):
+                    control._day_control = (identity, index)
+                    if focused == control._day_control:
+                        replacement = control
         if earlier.get_children():
             exp = Gtk.Expander(label=f'Earlier today · {len(earlier.get_children())}')
             exp.add(earlier)
@@ -115,6 +161,8 @@ class DayPage(Gtk.Box):
         elif not booked and self.gaps:
             self.flow.add(label('Choose an open time to add a task, class or repeating break.'))
         self.flow.show_all()
+        if replacement:
+            replacement.grab_focus()
 
     def row(self, event, now):
         start, end, kind = event['start'], event['end'], event['kind']
@@ -126,7 +174,7 @@ class DayPage(Gtk.Box):
         clock = stack(2)
         clock.set_size_request(65, -1)
         clock.add(label(f'{start:%H:%M}', 'fd-goal-line'))
-        clock.add(label(f'{end:%H:%M}'))
+        clock.add(label('24:00' if end.date() > start.date() else f'{end:%H:%M}'))
         row.add(clock)
         text = stack(3)
         row.pack_start(text, True, True, 0)
@@ -139,15 +187,23 @@ class DayPage(Gtk.Box):
         title = label(event['title'], 'fd-goal-line')
         text.add(title)
         meta = []
+        if event['continued']:
+            meta.append('From yesterday')
+        if event['until'] > end:
+            meta.append(f"Until {event['until']:%H:%M} tomorrow")
         if event['conflict']:
             meta.append('Overlaps')
         if kind == 'class':
             occ = event['occurrence']
             meta.extend([occ['kind'], occ['room'], f"Leave by {event['reserve_from']:%H:%M}"])
             row.add(button('Classes', lambda: self.show_classes(start.date()), 'fd-mini'))
-        elif kind == 'meal':
-            meta.append('Break')
-            row.add(button('Settings', lambda: self.win.notebook.set_current_page(1), 'fd-mini'))
+        elif kind in ('meal', 'sleep'):
+            meta.append('Quiet time')
+            if kind == 'sleep' and event['owner'] < self.day:
+                meta.append(f"Wake up at {end:%H:%M}")
+            target = event.get('owner', self.day) if kind == 'meal' else self.day
+            row.add(button('Edit', lambda: routine_ui.edit(self.win, target, just_day=bool(self.app.cfg.get('routine'))),
+                           'fd-mini'))
         elif kind == 'live':
             meta.append('Focusing' if event['phase'] == 'focus' else 'On break')
             row.add(button('Timer', lambda: self.win.notebook.set_current_page(0), 'fd-mini'))
@@ -160,7 +216,11 @@ class DayPage(Gtk.Box):
                          'Closed work' if mode == 'closed' else 'Research'])
             if appt and appt['decision'] in ('held', 'missed', 'snoozed'):
                 meta.append({'held': 'In log', 'missed': 'Missed', 'snoozed': 'Snoozed'}[appt['decision']])
-            if start.date() == now.date() and not self.app.state:
+            if block and block.get('goal_id'):
+                goal = goals.get(self.db, block['goal_id'])
+                if goal:
+                    meta.append('Goal · ' + goal['name'])
+            if start.date() == now.date() and not self.app.state and not event['continued']:
                 row.add(button('Start now', lambda: self.act(event, 'requested'), 'fd-pill-active'))
         else:
             meta.append('Fixed time' if kind == 'fixed' else 'Break')
@@ -170,7 +230,20 @@ class DayPage(Gtk.Box):
             meta.append('Repeats')
         text.add(label(' · '.join(filter(None, meta)), 'fd-badge-warn' if event['conflict'] else 'fd-muted'))
         actions = []
-        if start.date() >= now.date():
+        if event['continued'] and kind in ('focus', 'fixed', 'break'):
+            row.add(button('Previous day', lambda: self.navigate(-1), 'fd-mini'))
+        if start.date() >= now.date() and not event['continued']:
+            if event['conflict'] and kind == 'focus' and (block or (appt and '/' not in appt['key'])):
+                # Free the original slot while finding a replacement.
+                others = [e for e in self.bookings if e is not event]
+                alternate = agenda.nearby_gap(event, agenda.open_times(self.day, others, now, self.app.cfg.get('routine')))
+                if alternate:
+                    def move():
+                        if block:
+                            self.edit(block=block, single=True, start=alternate)
+                        else:
+                            self.win._reminder_dialog(worklog.get(self.db, appt['work_id']), suggested=alternate)
+                    row.add(button(f'Move to {alternate:%H:%M}…', move, 'fd-mini'))
             if block:
                 repeating = bool(block['weekdays'])
                 if repeating:
@@ -219,14 +292,17 @@ class DayPage(Gtk.Box):
     def edit(self, *, start=None, size=None, block=None, single=False):
         now, original = dt.datetime.now(), self.day
         if block:
-            start = agenda.at(self.day, block['clock'])
+            start = start or agenda.at(self.day, block['clock'])
         elif not start:
             if self.gaps:
                 start = self.gaps[0][0]
                 size = int((self.gaps[0][1]-start).total_seconds()//60)
             elif self.day <= now.date():
                 start = (now + dt.timedelta(minutes=5 - now.minute % 5)).replace(second=0, microsecond=0)
-                if start.hour >= 22:
+                if self.app.cfg.get('routine'):
+                    tomorrow = start.date() + routines.DAY
+                    start = routines.awake(tomorrow, routines.profile(self.app.cfg['routine'], tomorrow))[0]
+                elif start.hour >= 22:
                     start = agenda.at(start.date() + dt.timedelta(days=1), '08:00')
             else:
                 start = agenda.at(self.day, '09:00')
@@ -273,6 +349,11 @@ class DayPage(Gtk.Box):
         profile = options([('research', 'Research'), ('closed', 'Closed work')],
                           block['profile'] if block else self.win.selected_profile)
         area.add(profile)
+        active_goals = {g['id']: g for g in goals.all_goals(self.db) if goals.current(g, self.day)}
+        goal = options([('0', 'Link to goal (optional)')] +
+                       [(str(gid), 'Goal · ' + g['name'][:44]) for gid, g in active_goals.items()],
+                       str((block or {}).get('goal_id') or 0))
+        area.add(goal)
         hint = label('')
         area.add(hint)
         error = label('', 'fd-badge-warn')
@@ -287,17 +368,20 @@ class DayPage(Gtk.Box):
             linked = link.get_visible() and link.get_active_id() != '0'
             title.set_visible(not linked)
             profile.set_visible(focus and not linked)
+            goal.set_visible(focus and not linked and bool(active_goals))
             if linked:
                 item = tasks[int(link.get_active_id())]
                 mode = 'Closed work' if item['profile'] == 'closed' else 'Research'
                 hint.set_text(f"{mode} · {item['action'] or item['task']}")
+            elif goal.get_visible() and goal.get_active_id() != '0':
+                hint.set_text('Counts toward this goal. Replaces its reminder on planned days and stays quiet once met.')
             elif focus:
                 hint.set_text('Reminds you at the start. Choose when to turn on protection.')
             else:
                 hint.set_text('Reserves time in Next Up and Study plan. No timer or alert.')
             error.set_text('')
 
-        for control in (kind, repeat, link):
+        for control in (kind, repeat, link, goal):
             control.connect('changed', sync)
         dialog.show_all()
         sync()
@@ -320,7 +404,10 @@ class DayPage(Gtk.Box):
                     weekdays = {'daily': list(range(7)), 'weekdays': list(range(5)),
                                 'once': [], 'custom': [i for i, c in enumerate(checks) if c.get_active()]}[key]
                     linked = tasks.get(int(link.get_active_id())) if link.get_visible() else None
+                    gid = (int(goal.get_active_id() or 0) or None) if goal.get_visible() else None
                     name = linked['task'] if linked else title.get_text().strip()
+                    if gid and not name:
+                        name = active_goals[gid]['name']
                     mode = linked['profile'] if linked else profile.get_active_id()
                     category = kind.get_active_id()
                     if not name:
@@ -340,27 +427,28 @@ class DayPage(Gtk.Box):
                         raise ValueError('Choose a future time for a reminder.')
                     if category == 'focus' and minutes > 360:
                         raise ValueError('Focus timers can last up to 360 minutes.')
-                    if end > agenda.at(day + dt.timedelta(days=1), '00:00'):
-                        raise ValueError('End by midnight or split this across two days.')
                     if linked and (worklog.pending_for(self.db, linked['id']) or not self.app._eligible_work(linked['id'])):
                         raise ValueError('Task changed. Reopen the planner to see current choices.')
                     conflict = agenda.first_conflict(self.db, self.app.cfg, self.app.state, when, minutes,
-                                                     weekdays, block and block['id'], original if single else None)
+                                                     weekdays, block and block['id'], original if single else None, gid)
                     if conflict:
                         signature = (when, minutes, name, category, tuple(weekdays), conflict['title'], conflict['start'])
                         if confirmed != signature:
                             confirmed = signature
+                            note = ''
+                            if category == 'focus' and conflict['kind'] in ('sleep', 'meal', 'fixed', 'break', 'class'):
+                                note = 'Reminders during quiet time stay in the log. '
                             error.set_text(f"Overlaps {conflict['title']} on {conflict['start']:%a %d %b}. "
-                                           'Adjust the time or save again to keep both.')
+                                           f'{note}Adjust the time or save again to keep both.')
                             continue
                     with self.db:
                         if block:
                             agenda.remove_block(self.db, block['id'], original, series=not single)
-                        if category == 'focus' and not weekdays:
+                        if category == 'focus' and not weekdays and not gid:
                             wid = linked['id'] if linked else worklog.create(self.db, name, mode, source='plan')
                             worklog.book(self.db, wid, int(when.timestamp()), False, minutes=minutes)
                         else:
-                            agenda.save_block(self.db, day, name, clock.get_text(), minutes, category, weekdays, mode)
+                            agenda.save_block(self.db, day, name, clock.get_text(), minutes, category, weekdays, mode, gid)
                     self.selected = day if day != dt.date.today() else None
                     self.win.refresh_all()
                     self.win.feedback('Plan saved', f'{day:%a %d %b} · {when:%H:%M}–{end:%H:%M}')

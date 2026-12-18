@@ -19,6 +19,8 @@ import academics
 import academics_ui
 import agenda
 import agenda_ui
+import routine_ui
+import routines
 from date_time_ui import DatePicker, TimePicker
 
 from core import (
@@ -1118,7 +1120,7 @@ class DashboardWindow(Gtk.Window):
         area.set_border_width(20)
         for title, description in (
             ('Task  ·  Ctrl+N', 'Name one result and press Enter. On Focus, the new task is ready to start or schedule.'),
-            ('Day  ·  Alt+0', 'Pick an open gap to plan focus, a fixed commitment or a break. Choose Once or set repeat days.'),
+            ('Day  ·  Alt+0', 'Set sleep and meals in Daily routine. Pick an open gap for a task or repeating commitment.'),
             ('Reminder', 'Choose Set reminder, then pick a preset or set a date and time. Open it again to reschedule or clear it.'),
             ('Focus  ·  Ctrl+Enter', 'Start the selected task. Choose Research or Closed work on the card. Under Timer, set 1–360 minutes of focus, 1–120 minutes of break, and a linked goal.'),
             ('Next Up  ·  Ctrl+Shift+Enter', 'Drag the handles to reorder ready items. With a handle focused, use Alt+Up or Alt+Down. The first item starts, and its timer can shorten to fit a daily target or the gap before class.'),
@@ -1655,9 +1657,15 @@ class DashboardWindow(Gtk.Window):
         cls_row.pack_start(self.class_pause_chk, False, False, 0)
         adv_card.pack_start(cls_row, False, False, 0)
 
+        adv_card.add(make_button('Daily routine · sleep, meals and breaks',
+                                 lambda: routine_ui.edit(self), 'fd-pill-active'))
+        self.meal_shortcuts = Gtk.Expander(label='Quick settings for lunch and snacks')
+        self.meal_shortcuts.set_no_show_all(True)
+        quick = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        self.meal_shortcuts.add(quick)
+        adv_card.add(self.meal_shortcuts)
         self.meal_controls = {}
         self._saved_meals = {}
-        adv_card.add(styled(Gtk.Label(label='Keep breaks free in Next Up and Study plan', xalign=0), 'fd-section'))
         for name, defaults in core.BASE['meals'].items():
             line = Gtk.Box(spacing=8)
             enabled = Gtk.CheckButton(label=name)
@@ -1670,8 +1678,9 @@ class DashboardWindow(Gtk.Window):
             line.add(start)
             line.add(Gtk.Label(label='to'))
             line.add(end)
-            adv_card.add(line)
+            quick.add(line)
             self.meal_controls[name] = (enabled, start, end)
+        quick.show_all()
         self._sync_meals()
 
         btn_row = Gtk.Box(spacing=8)
@@ -2004,7 +2013,7 @@ class DashboardWindow(Gtk.Window):
             can_continue = bool(item and not done and not item['waiting_on'])
             self.break_extend_btn.set_visible(can_continue and not self.app.state.get('extended', False))
             now = dt.datetime.now()
-            window = planning.suggestion_window(self.app.db, now, self.app.cfg['schedule'], self.app.cfg.get('meals'))
+            window = planning.suggestion_window(self.app.db, now, self.app.cfg['schedule'], self.app.cfg.get('meals'), self.app.cfg.get('routine'))
             minutes = academics.fit_focus_minutes(window, self.selected_minutes)
             can_continue = bool(can_continue and self.app._continuable(item['id'], now.timestamp()))
             self.continue_btn.set_visible(bool(minutes and can_continue))
@@ -2556,7 +2565,7 @@ class DashboardWindow(Gtk.Window):
         if self.app.state.get('phase') in ('focus', 'paused') or self.app.starting:
             return
         self.notebook.set_current_page(0)
-        window = None if manual else planning.suggestion_window(self.app.db, None, self.app.cfg.get('schedule', ()), self.app.cfg.get('meals'))
+        window = None if manual else planning.suggestion_window(self.app.db, None, self.app.cfg.get('schedule', ()), self.app.cfg.get('meals'), self.app.cfg.get('routine'))
         selected = self.selected_minutes
         mins = selected if manual else worklog.suggestion_minutes(item, window, selected, dt.datetime.now())
         if not mins:
@@ -3251,10 +3260,10 @@ class DashboardWindow(Gtk.Window):
         if item:
             self._work_dialog(item)
 
-    def _reminder_dialog(self, item, *, from_focus=False):
+    def _reminder_dialog(self, item, *, from_focus=False, suggested=None):
         now = dt.datetime.now()
         current = worklog.pending_for(self.app.db, item['id']) if item else None
-        selected = (dt.datetime.fromtimestamp(current['due']) if current else
+        selected = suggested or (dt.datetime.fromtimestamp(current['due']) if current else
                     (now + dt.timedelta(minutes=30)).replace(second=0, microsecond=0))
         dlg = Gtk.Dialog(title='Set reminder', transient_for=self, modal=True)
         dlg.set_default_size(410, -1)
@@ -3324,6 +3333,7 @@ class DashboardWindow(Gtk.Window):
         area.add(error)
         dlg.show_all()
         (date if name else title).grab_focus()
+        confirmed_quiet = None
         try:
             while True:
                 response = dlg.run()
@@ -3345,6 +3355,21 @@ class DashboardWindow(Gtk.Window):
                     except ValueError as exc:
                         raise ValueError('Choose a valid reminder date.') from exc
                     planned = worklog.next_time(clock.get_text(), day=day)
+                    when = dt.datetime.fromtimestamp(planned)
+                    routine = self.app.cfg.get('routine')
+                    minutes = duration.get_value_as_int()
+                    quiet = agenda.quiet_at(self.app.db, when, routine)
+                    protected = automatic.get_active() and routines.overlaps(routine, when, minutes)
+                    signature = (planned, minutes, automatic.get_active(), quiet)
+                    if (quiet or protected) and confirmed_quiet != signature:
+                        confirmed_quiet = signature
+                        reason = f'During {quiet}' if quiet else 'Overlaps sleep or a break'
+                        error.set_text(f'{reason}. This reminder will stay in the log. '
+                                       'Choose another time or save again to keep it.')
+                        continue
+                    if wid and worklog.pending_for(self.app.db, wid) != current:
+                        self.feedback('Reminder changed', 'Kept the newer reminder.')
+                        return
                     if wid is None:
                         wid = worklog.create(self.app.db, name, self.selected_profile, source='plan',
                                              action=self.first_entry.get_text().strip() if from_focus else '',
@@ -3615,7 +3640,7 @@ class DashboardWindow(Gtk.Window):
         cfg = self.app.cfg
         return planning.build_plan(self.app.db, now=now, minutes=cfg['minutes'],
                                    daily_minutes=cfg['daily_goal_minutes'], schedule=cfg['schedule'],
-                                   break_minutes=cfg['break_minutes'], meals=cfg.get('meals'))
+                                   break_minutes=cfg['break_minutes'], meals=cfg.get('meals'), routine=cfg.get('routine'))
 
     def _refresh_plan(self):
         if not self.app.state and self.plan_expand.get_expanded():
@@ -3739,7 +3764,7 @@ class DashboardWindow(Gtk.Window):
         self.class_banner = styled(Gtk.Box(spacing=8), 'fd-dayline')
         if not self.app.state:
             now_dt = dt.datetime.now()
-            fw = planning.suggestion_window(self.app.db, now_dt, self.app.cfg['schedule'], self.app.cfg.get('meals'))
+            fw = planning.suggestion_window(self.app.db, now_dt, self.app.cfg['schedule'], self.app.cfg.get('meals'), self.app.cfg.get('routine'))
             unmarked_cls = academics.unmarked_classes(self.app.db, now_dt)
             parts = []
             fit_mins = None
@@ -4135,6 +4160,7 @@ class DashboardWindow(Gtk.Window):
                 for name, (on, a, b) in self.meal_controls.items()}
 
     def _sync_meals(self):
+        self.meal_shortcuts.set_visible(not self.app.cfg.get('routine'))
         current = self._meal_values()
         settings = self.app.cfg.get('meals', core.BASE['meals'])
         for name, (on, a, b) in self.meal_controls.items():
@@ -4150,7 +4176,7 @@ class DashboardWindow(Gtk.Window):
         self._saved_meals = settings.copy()
 
     def _save_behavior_settings(self):
-        meals = self._meal_values()
+        meals = self.app.cfg['meals'] if self.app.cfg.get('routine') else self._meal_values()
         try:
             academics.meal_windows(meals)
         except ValueError as exc:

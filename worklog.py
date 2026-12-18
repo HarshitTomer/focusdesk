@@ -100,6 +100,7 @@ def migrate(db):
             db.execute('DROP TABLE old_focus_draft')
     study.migrate(db)
     for table, column, spec in (
+        ('day_blocks', 'goal_id', 'INTEGER'),
         ('appointments', 'minutes', 'INTEGER'),
         ('sessions', 'work_id', 'INTEGER'),
         ('sessions', 'result', "TEXT DEFAULT ''"),

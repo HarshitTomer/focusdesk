@@ -12,6 +12,7 @@ import time
 import worklog
 import goals
 import academics
+import routines
 
 RUN = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid()))) / 'focusdesk'
 CONF = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'focusdesk'
@@ -27,6 +28,7 @@ BASE = {
     'break_minutes': 5,
     'idle_minutes': 3,
     'daily_goal_minutes': 120,
+    'routine': {},
     'meals': {'Lunch': ['12:30', '14:00'], 'Snacks': ['17:00', '17:30']},
     'stop_cooldown_seconds': 0,
     'halfway_nudge': False,
@@ -123,6 +125,7 @@ def read(path, default=None):
 def validate_config(raw):
     c = BASE | raw
     academics.meal_windows(c['meals'])
+    routines.validate(c['routine'])
     if c['profile'] not in ('research', 'closed') or any(
         type(c[key]) is not int or not 1 <= c[key] <= limit
         for key, limit in (('minutes', MAX_FOCUS_MINUTES), ('break_minutes', MAX_BREAK_MINUTES))
