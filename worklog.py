@@ -13,6 +13,7 @@ PENDING_DECISIONS = ('planned', 'snoozed', 'missed', 'offered', 'held')
 PENDING_SQL = '(' + ','.join('?' for _ in PENDING_DECISIONS) + ')'
 OUTCOMES = ('Done', 'Progress', 'Blocked', "Didn't start")
 TASK_KINDS = ('', 'study', 'assignment', 'lab', 'reading', 'exam_prep', 'admin')
+CANDIDATE_KINDS = ('work', 'assessment', 'goal')
 
 
 def timer_intervals(db, start, finish, paused, resumed, lower, upper):
@@ -60,6 +61,12 @@ def migrate(db):
             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
             kind TEXT NOT NULL,
             item_id INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS next_up_order (
+            position INTEGER PRIMARY KEY,
+            kind TEXT NOT NULL,
+            item_id INTEGER NOT NULL,
+            UNIQUE (kind, item_id)
         );
         CREATE INDEX IF NOT EXISTS appointment_due ON appointments(decision, due);
         CREATE INDEX IF NOT EXISTS appointment_work ON appointments(work_id);
@@ -420,7 +427,7 @@ def smaller_step(task):
 def erase(db):
     with db:
         for table in ('study_days', 'timer_breaks', 'focus_pauses', 'sessions', 'activity', 'events', 'appointments',
-                      'work_items', 'goals', 'subtasks', 'parking_lot', 'next_up_pin'):
+                      'work_items', 'goals', 'subtasks', 'parking_lot', 'next_up_pin', 'next_up_order'):
             db.execute(f'DELETE FROM {table}')
         for table in ('attendance_log', 'class_overrides', 'assessments'):
             if _has_table(db, table):
@@ -498,16 +505,74 @@ def candidate_key(item):
     return kind, item[kind + '_id']
 
 
-def pinned_candidate(db):
-    return db.execute('SELECT kind, item_id FROM next_up_pin WHERE singleton=1').fetchone()
+def _normalize_order_keys(keys):
+    if keys is None or isinstance(keys, (str, bytes, dict, set, frozenset)):
+        raise ValueError('Next Up order must be an ordered iterable of candidate keys.')
+    ordered = []
+    seen = set()
+    for key in keys:
+        if not isinstance(key, (tuple, list)) or len(key) != 2:
+            raise ValueError('Each Next Up key must be a (kind, id) tuple.')
+        kind, item_id = key
+        if kind not in CANDIDATE_KINDS or type(item_id) is not int or not -(1 << 63) <= item_id < (1 << 63):
+            raise ValueError('Each Next Up key must use a valid candidate kind and integer id.')
+        normalized = (kind, item_id)
+        if normalized not in seen:
+            seen.add(normalized)
+            ordered.append(normalized)
+    return ordered
 
 
-def set_pinned_candidate(db, item):
+def _next_up_order(db):
+    if _has_table(db, 'next_up_order'):
+        order = db.execute('SELECT kind, item_id FROM next_up_order ORDER BY position ASC').fetchall()
+        if order:
+            return [(row[0], row[1]) for row in order]
+    if _has_table(db, 'next_up_pin'):
+        pin = db.execute('SELECT kind, item_id FROM next_up_pin WHERE singleton=1').fetchone()
+        if pin:
+            return [(pin[0], pin[1])]
+    return []
+
+
+def set_next_up_order(db, keys):
+    """Persist manual Next Up order atomically, clearing any legacy pin."""
+    ordered = _normalize_order_keys(keys)
     with db:
-        if item is None:
+        if _has_table(db, 'next_up_pin'):
             db.execute('DELETE FROM next_up_pin WHERE singleton=1')
-        else:
-            db.execute('INSERT OR REPLACE INTO next_up_pin VALUES (1, ?, ?)', candidate_key(item))
+        db.execute('DELETE FROM next_up_order')
+        db.executemany(
+            'INSERT INTO next_up_order (position, kind, item_id) VALUES (?, ?, ?)',
+            [(pos, kind, item_id) for pos, (kind, item_id) in enumerate(ordered)],
+        )
+
+
+def _apply_manual_order(result, order):
+    if not order or not result:
+        return result
+    by_key = {candidate_key(item): idx for idx, item in enumerate(result)}
+    slot_index = {}
+    claimed = set()
+    for pos, key in enumerate(order):
+        idx = by_key.get(key)
+        if idx is not None and idx not in claimed:
+            slot_index[pos] = idx
+            claimed.add(idx)
+    for pos, (kind, item_id) in enumerate(order):
+        if pos in slot_index or kind == 'work':
+            continue
+        # An assessment or goal can become linked work after its first start.
+        idx = next(
+            (i for i, item in enumerate(result) if i not in claimed and item.get(f'{kind}_id') == item_id),
+            None,
+        )
+        if idx is not None:
+            slot_index[pos] = idx
+            claimed.add(idx)
+    ordered = [result[slot_index[pos]] for pos in range(len(order)) if pos in slot_index]
+    ordered.extend(item for i, item in enumerate(result) if i not in claimed)
+    return ordered
 
 
 def suggestion_minutes(item, window, minutes):
@@ -517,7 +582,7 @@ def suggestion_minutes(item, window, minutes):
     return fit_focus_minutes(window, min(minutes, remaining) if remaining else minutes)
 
 
-def next_up(db, now=None, limit=6, *, ready_only=False, respect_pin=True):
+def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True):
     """Build a deduplicated, urgency-ranked queue across work items, assessments, and goals."""
     if limit is not None and limit <= 0:
         return []
@@ -790,13 +855,6 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_pin=True):
             entry['remaining_minutes'] = daily_minutes_left[gid]
         result.append(entry)
 
-    pinned = pinned_candidate(db) if respect_pin else None
-    if pinned:
-        kind, item_id = pinned
-        # An assessment or goal can become linked work after its first start.
-        index = next((i for i, item in enumerate(result) if candidate_key(item) == pinned), None)
-        if index is None and kind != 'work':
-            index = next((i for i, item in enumerate(result) if item.get(f'{kind}_id') == item_id), None)
-        if index is not None:
-            result.insert(0, result.pop(index))
+    if respect_order:
+        result = _apply_manual_order(result, _next_up_order(db))
     return result[:limit]

@@ -864,6 +864,7 @@ class DashboardWindow(Gtk.Window):
         self._display_minute = int(time.time() // 60)
         self._dirty_pages = set()
         self._clients_due = 0
+        self._next_up_drag_key = None
         self.get_style_context().add_class('fd-root')
 
         self.insights_days = 7
@@ -972,7 +973,7 @@ class DashboardWindow(Gtk.Window):
             ('Task  ·  Ctrl+N', 'Name one result and press Enter. On Focus, the new task is ready to start or schedule.'),
             ('Reminder', 'Choose Set reminder, then pick a preset or set a date and time. Open it again to reschedule or clear it.'),
             ('Focus  ·  Ctrl+Enter', 'Start the selected task. Choose Research or Closed work on the card. Under Timer, set 1–360 minutes of focus, 1–120 minutes of break, and a linked goal.'),
-            ('Next Up  ·  Ctrl+Shift+Enter', 'Pin a ready item to choose what starts first. The timer can shorten to fit a daily target or the gap before class.'),
+            ('Next Up  ·  Ctrl+Shift+Enter', 'Drag the handles to reorder ready items. With a handle focused, use Alt+Up or Alt+Down. The first item starts, and its timer can shorten to fit a daily target or the gap before class.'),
             ('Pause or resume  ·  Ctrl+Space', 'Use Focusdesk or the floating timer to pause or resume focus and blocking. Pause tracking stops activity recording.'),
             ('Break', 'Choose Done, Progress or Blocked. In the dashboard, 1, 2 or 3 also work when you’re outside a text field. On Wayland, click a transition prompt to interact with it.'),
             ('Classes', 'Save an exam or quiz as an assessment. Start prep to create its linked task once.'),
@@ -2992,14 +2993,75 @@ class DashboardWindow(Gtk.Window):
         planning_ui.render_plan(self.plan_box, plan, self._start_block, now=now, on_edit=self._edit_shortfall)
         self.feedback('Plan refreshed', 'Check today’s available time and tasks.')
 
-    def _toggle_next_up_pin(self, item, pinned):
-        worklog.set_pinned_candidate(self.app.db, None if pinned else item)
-        self._refresh_today_card()
-        pin_button = self._next_up_controls.get(('pin', worklog.candidate_key(item)))
-        if pin_button:
-            pin_button.grab_focus()
+    def _move_next_up(self, key, target):
+        if self.app.state or self.app.starting or key == target:
+            return False
+        ready = {worklog.candidate_key(item) for item in
+                 worklog.next_up(self.app.db, limit=None, ready_only=True)}
+        keys = [worklog.candidate_key(item) for item in self._suggestion_candidates]
+        keys = [item_key for item_key in keys if item_key in ready]
+        if key not in keys or target not in keys:
+            return False
+        position = keys.index(target)
+        keys.remove(key)
+        keys.insert(position, key)
+        worklog.set_next_up_order(self.app.db, keys)
+        return True
+
+    def _next_up_drag_handle(self, row, item, index, targets):
+        key = worklog.candidate_key(item)
+        handle = styled(Gtk.Button(label='⠿', valign=Gtk.Align.CENTER), 'fd-mini')
+        handle.set_tooltip_text('Drag to reorder · Alt+Up / Alt+Down')
+        handle.get_accessible().set_name(f'Reorder {item["title"]}')
+        handle.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, targets, Gdk.DragAction.MOVE)
+        row.drag_dest_set(Gtk.DestDefaults.MOTION | Gtk.DestDefaults.HIGHLIGHT,
+                          targets, Gdk.DragAction.MOVE)
+
+        def begin(_handle, _context):
+            self._next_up_drag_key = key
+
+        def end(_handle, _context):
+            self._next_up_drag_key = None
+            # The refresh replaces the GTK source and target widgets.
+            GLib.idle_add(self._refresh_today_card)
+
+        def drop(widget, context, _x, _y, timestamp):
+            target = widget.drag_dest_find_target(context, None)
+            if self._next_up_drag_key is None or target is None:
+                return False
+            widget.drag_get_data(context, target, timestamp)
+            return True
+
+        def receive(_row, context, _x, _y, _data, _info, timestamp):
+            source = self._next_up_drag_key
+            moved = source is not None and self._move_next_up(source, key)
+            Gtk.drag_finish(context, moved, False, timestamp)
+
+        def press(_handle, event):
+            modifiers = event.state & Gtk.accelerator_get_default_mod_mask()
+            if modifiers != Gdk.ModifierType.MOD1_MASK:
+                return False
+            if event.keyval not in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_KP_Up, Gdk.KEY_KP_Down):
+                return False
+            offset = -1 if event.keyval in (Gdk.KEY_Up, Gdk.KEY_KP_Up) else 1
+            adjacent = index + offset
+            if 0 <= adjacent < len(self._suggestion_candidates):
+                target = worklog.candidate_key(self._suggestion_candidates[adjacent])
+                if self._move_next_up(key, target):
+                    self._refresh_today_card()
+            return True
+
+        handle.connect('drag-begin', begin)
+        handle.connect('drag-data-get', lambda _w, _c, data, _i, _t: data.set(data.get_target(), 8, b'move'))
+        handle.connect('drag-end', end)
+        handle.connect('key-press-event', press)
+        row.connect('drag-drop', drop)
+        row.connect('drag-data-received', receive)
+        return handle
 
     def _refresh_today_card(self):
+        if self._next_up_drag_key is not None:
+            return
         gid = goal_ui.goal_id(self.goal_choice)
         if not self.selected_work and gid:
             selected = goals.get(self.app.db, gid)
@@ -3071,10 +3133,14 @@ class DashboardWindow(Gtk.Window):
             head.pack_end(capture, False, False, 0)
             self.next_up_box.pack_start(head, False, False, 0)
             if candidates:
-                pin = worklog.pinned_candidate(self.app.db)
+                targets = [Gtk.TargetEntry.new('application/x-focusdesk-next-up', 0, 0)]
                 for index, item in enumerate(candidates):
                     key = worklog.candidate_key(item)
                     row = styled(Gtk.Box(spacing=8), 'fd-row')
+                    if len(candidates) > 1:
+                        handle = self._next_up_drag_handle(row, item, index, targets)
+                        self._next_up_controls[('reorder', key)] = handle
+                        row.pack_start(handle, False, False, 0)
                     text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
                     text.pack_start(
                         styled(Gtk.Label(label=item['title'], xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=48), 'fd-goal-line'),
@@ -3099,15 +3165,6 @@ class DashboardWindow(Gtk.Window):
                         open_button = make_button('Open', lambda r=item['resource']: self._open_uri(r), 'fd-mini')
                         self._next_up_controls[('open', key)] = open_button
                         row.pack_end(open_button, False, False, 0)
-                    pinned = bool(pin and (key == pin or (
-                        index == 0 and pin[0] != 'work' and item.get(f'{pin[0]}_id') == pin[1])))
-                    pin_label = 'Unpin' if pinned else 'Pin to top'
-                    pin_button = make_button(pin_label, lambda it=item, active=pinned:
-                                             self._toggle_next_up_pin(it, active), 'fd-mini')
-                    pin_button.set_tooltip_text(f'{pin_label} · {item["title"]}')
-                    pin_button.get_accessible().set_name(f'{pin_label} · {item["title"]}')
-                    self._next_up_controls[('pin', key)] = pin_button
-                    row.pack_end(pin_button, False, False, 0)
                     self.next_up_box.pack_start(row, False, False, 0)
                 self._sync_suggestion_buttons()
             else:

@@ -51,7 +51,7 @@ Open **Goals**. Choose a template for CP practice, a semester course or a daily 
 
 ## One work session
 
-**Next Up** shows up to three ready items. Use **Pin to top** to move one to the front, or unpin it to return to automatic ordering. **Ctrl+Shift+Enter**, **Start Next Up** in the panel, **Ctrl+K → Start Next Up**, and `focusdesk next` start the first ready item. The timer shortens to fit the remaining minutes on a linked daily goal and the free window before class, with ten minutes reserved for travel. During class, lunch (12:30–14:00), snacks (17:00–17:30), or a gap shorter than ten minutes, the timer stays off. **Super+Shift+F** starts or resumes your own selection.
+**Next Up** shows up to three ready items. Drag a row by its handle to reorder the queue. With a handle focused, **Alt+Up** and **Alt+Down** move the item one place. **Ctrl+Shift+Enter**, **Start Next Up** in the panel, **Ctrl+K → Start Next Up**, and `focusdesk next` start the first ready item. The timer shortens to fit the remaining minutes on a linked daily goal and the free window before class, with ten minutes reserved for travel. During class, lunch (12:30–14:00), snacks (17:00–17:30), or a gap shorter than ten minutes, the timer stays off. **Super+Shift+F** starts or resumes your own selection.
 
 The panel dot is green during focus, amber while paused and blue during breaks. If your panel hides the countdown label, open the menu to see the time or enable **Floating timer during focus and breaks**. The floating bar shows the task and remaining time. Click the time to open Focusdesk, use Pause or Resume to control focus, or click × to hide the bar.
 

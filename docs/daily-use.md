@@ -22,7 +22,7 @@ A **deadline** is when something is due. **Set reminder** is when you want to st
 
 ## Choosing what to do now
 
-- **Tasks** holds your list. **Next Up** shows up to three ready choices. Pin one to pick what appears first. You can also type a task name in **Ctrl+K** and press **Enter**.
+- **Tasks** holds your list. **Next Up** shows up to three ready choices. Drag the handles to set their order. With a handle focused, use **Alt+Up** or **Alt+Down** to move it one place. You can also type a task name in **Ctrl+K** and press **Enter**.
 - Choose **Research** or **Closed work** directly on **Focus**. **Timer** holds the focus length (1–360 minutes), break length (1–120 minutes), and linked goal. During focus, use **Waiting on…** to record a blocker.
 - **Ctrl+Enter** starts the selection on Focus. **Ctrl+Shift+Enter** starts the first ready suggestion that fits around class, with ten minutes to get there. Suggestions also leave lunch (12:30–14:00) and snacks (17:00–17:30) free. The dashboard uses your selected duration. The panel and terminal use your saved duration. Next Up can shorten the timer to fit the remaining minutes on a linked daily goal or the free window. The shorter duration applies to that start. In a terminal these actions are available as `focusdesk start` (saved work or default) and `focusdesk next`.
 - **Focus → Study plan** suggests the next seven days. It uses your daily minutes target and subtracts time logged today. It leaves space for classes, reminders, breaks, lunch and snacks within 08:00–22:00. It makes no bookings. **Start early** can pull a block forward, including before 08:00, when at least ten minutes are free.
