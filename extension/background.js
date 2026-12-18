@@ -223,6 +223,15 @@ function handleMessage(msg, sender, sendResponse) {
       daemon_alive: policy.daemon_alive !== false,
       repeated: detours > 1,
     });
+  } else if (msg.type === 'previousPage') {
+    // Only a deliberate click on our own blocked page may use browser history.
+    // No URL, page content or form data needs to leave the tab.
+    if (active() || !port || !api.tabs.goBack || msg.session !== policy.session) {
+      sendResponse({ok: false});
+      return false;
+    }
+    api.tabs.goBack(tab.id).then(() => sendResponse({ok: true}), () => sendResponse({ok: false}));
+    return true;
   } else if (msg.type === 'return') {
     returnToWork(tab).then(ok => sendResponse({ok}), () => sendResponse({ok: false}));
     return true;

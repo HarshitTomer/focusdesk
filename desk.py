@@ -162,7 +162,7 @@ class App:
         if work_id is None or isinstance(work_id, bool) or not isinstance(work_id, int):
             return None
         work = worklog.get(self.db, work_id)
-        if not work or work.get('outcome') == 'Done' or (work.get('waiting_on') or '').strip():
+        if not work or work['archived'] or work.get('outcome') == 'Done' or (work.get('waiting_on') or '').strip():
             return None
         if work.get('source') == 'study' or self.db.execute(
             'SELECT 1 FROM study_days WHERE work_id=?', (work_id,)
@@ -724,7 +724,7 @@ class App:
                                self.cue())
             return
         now = now or dt.datetime.now()
-        window = planning.suggestion_window(self.db, now, self.cfg['schedule'])
+        window = planning.suggestion_window(self.db, now, self.cfg['schedule'], self.cfg.get('meals'))
         requested = minutes or self.cfg['minutes']
         if not academics.fit_focus_minutes(window, requested):
             if window.get('in_meal'):
@@ -796,7 +796,7 @@ class App:
                           request['decision'] not in (*worklog.PENDING_DECISIONS, 'requested')):
             return
         work = worklog.get(self.db, work_id)
-        if work_id and (not work or work['outcome'] == 'Done' or work['waiting_on']):
+        if work_id and (not work or work['archived'] or work['outcome'] == 'Done' or work['waiting_on']):
             self.dashboard()
             return
         if work:
@@ -1059,18 +1059,31 @@ class App:
     def finish_early(self, *, take_break=False):
         if self.state.get('phase') not in ('focus', 'paused') or not self._end_attempt('completed'):
             return
-        now = time.time()
+        self._finish_focus(time.time(), take_break=take_break)
+
+    def _finish_focus(self, now, *, take_break=False, expired=False, notify=True):
         start = self.state['start']
+        finish = min(int(now), self.state['end']) if expired else int(now)
+        if expired:
+            with self.db:
+                self.db.execute("UPDATE sessions SET finish=?, status='completed' WHERE start=?", (finish, start))
         gap = self.db.execute('SELECT paused, resumed FROM timer_breaks WHERE session=?', (start,)).fetchone()
         elapsed = sum(b - a for a, b in worklog.timer_intervals(
-            self.db, start, int(now), *(gap or (None, None)), start, int(now)))
+            self.db, start, finish, *(gap or (None, None)), start, finish))
         if take_break or elapsed >= BREAK_THRESHOLD_MINUTES * 60:
-            self.rest(now)
+            self.rest(now, notify=notify)
             return
         self.recent_finish = dict(self.state, elapsed=elapsed)
         self.state = {}
         self.save()
         dismiss_popup()
+        if expired and notify and not self._viewing_focus():
+            recent = self.recent_finish
+            def optional_break():
+                if self.recent_finish is recent:
+                    self.take_recent_break()
+            overlay('Timer complete', recent['task'], [('Log result', self._show_focus),
+                    ('Take a break', optional_break)], 8)
 
     def take_recent_break(self):
         if self.recent_finish and not self.state and not self.starting:
@@ -1191,7 +1204,7 @@ class App:
         if self._viewing_focus() or now < self._reminder_until:
             return
         when = dt.datetime.fromtimestamp(now)
-        window = planning.suggestion_window(self.db, when, self.cfg['schedule'])
+        window = planning.suggestion_window(self.db, when, self.cfg['schedule'], self.cfg.get('meals'))
         requested = self.cfg['minutes']
         minutes = academics.fit_focus_minutes(window, requested)
         if not minutes:
@@ -1222,7 +1235,7 @@ class App:
     def start_after_break(self, *, work_id=None, minutes=None):
         work_id = work_id or self.state.get('work_id') or self.resume_id
         if self._continuable(work_id, time.time()):
-            window = planning.suggestion_window(self.db, None, self.cfg['schedule'])
+            window = planning.suggestion_window(self.db, None, self.cfg['schedule'], self.cfg.get('meals'))
             minutes = academics.fit_focus_minutes(window, minutes or self.cfg['minutes'])
             if minutes:
                 self.start(overrides={'work_id': work_id, 'minutes': minutes})
@@ -1276,12 +1289,12 @@ class App:
 
     def update_work(self, work_id, **changes):
         worklog.update(self.db, work_id, **changes)
-        if changes.get('outcome') == 'Done' or (changes.get('waiting_on') or '').strip():
+        if changes.get('archived') or changes.get('outcome') == 'Done' or (changes.get('waiting_on') or '').strip():
             if self.resume_id == work_id:
                 self.resume_id = None
             if self.recovered_id == work_id:
                 self.recovered_id = None
-            if changes.get('outcome') == 'Done':
+            if changes.get('archived') or changes.get('outcome') == 'Done':
                 if self.recent_finish and self.recent_finish['work_id'] == work_id:
                     self.recent_finish = None
                 self._break_ended_at = 0
@@ -1425,7 +1438,7 @@ class App:
             elapsed = now - self._break_ended_at
             if (120 <= elapsed <= 300 and not self._viewing_focus() and self._can_prompt(now)
                     and self._continuable(self.resume_id, now)
-                    and academics.fit_focus_minutes(planning.suggestion_window(self.db, now, self.cfg['schedule']), 10)):
+                    and academics.fit_focus_minutes(planning.suggestion_window(self.db, now, self.cfg['schedule'], self.cfg.get('meals')), 10)):
                 self._reminder_until = now + 20
                 self._break_ended_at = 0
                 overlay(
@@ -1524,7 +1537,7 @@ class App:
         if action == 'requested' and (self.state.get('phase') in ('focus', 'paused') or self.starting):
             return
         item = worklog.get(self.db, appt['work_id'])
-        if not item or item['waiting_on'] or item['outcome'] == 'Done':
+        if not item or item['archived'] or item['waiting_on'] or item['outcome'] == 'Done':
             return
         self._reminder_until = 0
         if action == 'snoozed':
@@ -1555,7 +1568,7 @@ class App:
         return any(slot.get('enabled', True) and slot_identifier(slot) == ident
                    and slot.get('automatic', True) == shown['automatic'] for slot in slots)
 
-    def _offer(self, appt, title, duration=45):
+    def _offer(self, appt, title, duration=45, *, group_size=1):
         key = appt['key']
         item = worklog.get(self.db, appt['work_id'])
         message = item['task']
@@ -1581,7 +1594,14 @@ class App:
             self.schedule_action(key, decision)
 
         actions = [('Start now', lambda: act('requested'))]
-        if (item.get('resource') or '').strip():
+        if group_size > 1:
+            def show_group():
+                self._show_focus()
+                self.window.log_expand.set_expanded(True)
+                self.window.log_expand.grab_focus()
+            actions.append((f'View all {group_size}', show_group))
+            title = f'{group_size} reminders · {title}'
+        elif (item.get('resource') or '').strip():
             actions.append(('Open work', lambda: act('requested', open_work=True)))
         actions.extend([
             ('Auto-start in 10 min' if appt['automatic'] else 'Snooze 10 min', lambda: act('snoozed')),
@@ -1655,7 +1675,7 @@ class App:
         busy = bool(self.state.get('phase') or self.starting)
         pause_classes = self.cfg.get('pause_auto_during_classes', True)
         in_class_now = academics.in_class_at(self.db, now)
-        meal = any(start <= now.time() < end for _, start, end in academics.MEAL_WINDOWS)
+        meal = any(start <= now.time() < end for _, start, end in academics.meal_windows(self.cfg.get('meals')))
         if (not available or in_class_now) and stamp < self._reminder_until:
             dismiss_popup()
             self._reminder_until = 0
@@ -1672,10 +1692,12 @@ class App:
         if not changed_minute and any('/goal-' in a['key'] for a in pending):
             slots = slots + goals.reminder_slots(self.db, now)
         changed = False
+        heads_up = []
+        offers = []
         for appt in pending:
             key = appt['key']
             item = worklog.get(self.db, appt['work_id'])
-            if not item or item['waiting_on'] or item['outcome'] == 'Done':
+            if not item or item['archived'] or item['waiting_on'] or item['outcome'] == 'Done':
                 worklog.decide(self.db, key, 'cancelled')
                 changed = True
                 continue
@@ -1707,8 +1729,7 @@ class App:
                     and not (pause_classes and academics.in_class_at(
                         self.db, dt.datetime.fromtimestamp(appt['due'])))
                 ):
-                    self._reminder_until = stamp + 45
-                    self._offer(appt, 'Focus in two minutes')
+                    heads_up.append(appt)
                 continue
             if self.state.get('work_id') == appt['work_id'] and self.state.get('phase') == 'focus':
                 worklog.decide(self.db, key, 'protected')
@@ -1733,12 +1754,23 @@ class App:
                 self.schedule_action(key, 'requested')
                 busy = True
             else:
-                can_offer = not in_class_now and stamp >= self._reminder_until
-                worklog.decide(self.db, key, 'offered' if can_offer else 'held')
+                if not in_class_now and stamp >= self._reminder_until:
+                    offers.append(appt)
+                else:
+                    worklog.decide(self.db, key, 'held')
                 changed = True
-                if can_offer:
-                    self._reminder_until = stamp + 45
-                    self._offer(appt, 'Ready to start?' if delta > -15 else 'Pick up this task?')
+
+        # Decide the entire batch before showing a popup. Later items stay
+        # individually actionable without producing an alert queue on unlock.
+        for index, appt in enumerate(offers):
+            worklog.decide(self.db, appt['key'], 'held' if busy or index else 'offered')
+        if not busy and (offers or heads_up):
+            group = offers or heads_up
+            first = group[0]
+            title = ('Focus in two minutes' if not offers else
+                     'Ready to start?' if stamp - first['due'] < 15 else 'Pick up this task?')
+            self._reminder_until = stamp + 45
+            self._offer(first, title, group_size=len(group))
         if changed:
             self.refresh_dashboard()
 
@@ -1829,7 +1861,7 @@ class App:
                         long_sleep = (now - end >= 120) or (gap >= 120 and prev_tick < end - 60)
                         if not reconciling and not long_sleep and not unrelated:
                             self.guard_ok = True
-                            self.rest(now, notify=self._can_prompt(now))
+                            self._finish_focus(now, expired=True, notify=self._can_prompt(now))
                         else:
                             self._recover_expired_focus(now, prev_tick)
                     elif reconciling or unrelated:

@@ -355,7 +355,7 @@ class TimetablePage(Gtk.ScrolledWindow):
         covered = set()
         for row_idx, row in enumerate(grid_data['rows'], start=1):
             if row['kind'] == 'lunch':
-                lunch_lbl = Gtk.Label(label='🍽  Lunch Recess · 12:30–14:00', xalign=0.5)
+                lunch_lbl = Gtk.Label(label='Campus lunch recess · 12:30–14:00', xalign=0.5)
                 lunch_lbl.set_hexpand(True)
                 lunch_lbl.get_style_context().add_class('fd-tt-lunch')
                 grid.attach(lunch_lbl, 0, row_idx, len(days) + 1, 1)
@@ -1385,16 +1385,26 @@ class TasksPage(Gtk.ScrolledWindow):
         self.db = self.app.db
         self.filter_course = None
         self.filter_status = 'open'
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        content.set_border_width(18)
+        self.search = Gtk.SearchEntry(placeholder_text='Search tasks, courses or next steps')
+        self.search.connect('search-changed', lambda *_: self.refresh())
+        content.add(self.search)
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.box.set_border_width(18)
-        self.add(self.box)
+        content.add(self.box)
+        self.add(content)
         self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
     def refresh(self):
         courses = academics.all_courses(self.db, include_archived=False)
         if self.filter_course not in {course['id'] for course in courses}:
             self.filter_course = None
-        items = academics.list_tasks(self.db, course_id=self.filter_course, include_done=True)
+        items = academics.list_tasks(self.db, course_id=self.filter_course, include_done=True,
+                                     archived=self.filter_status == 'archived')
+        query = self.search.get_text().strip().casefold()
+        if query:
+            fields = ('task', 'course_code', 'course_name', 'action', 'waiting_on')
+            items = [i for i in items if query in ' '.join(i.get(k) or '' for k in fields).casefold()]
         if self.filter_status == 'open':
             items = [i for i in items if i['outcome'] != 'Done']
         elif self.filter_status == 'done':
@@ -1409,7 +1419,7 @@ class TasksPage(Gtk.ScrolledWindow):
         # Skip unchanged minute ticks without losing keyboard focus, scroll or an open menu.
         deadlines = [(due_text(i['effective_due'], now), i['effective_due'] <= soon)
                      for i in items if i['effective_due']]
-        snapshot = (self.filter_status, self.filter_course, self.win.selected_minutes,
+        snapshot = (query, self.filter_status, self.filter_course, self.win.selected_minutes, self.win.selected_profile,
                     bool(self.app.state), courses, items, deadlines)
         if snapshot == getattr(self, '_rendered_tasks', None):
             return
@@ -1422,7 +1432,7 @@ class TasksPage(Gtk.ScrolledWindow):
             child.destroy()
         top = Gtk.Box(spacing=8)
         top.pack_start(label('Tasks', 'fd-title'), True, True, 0)
-        for key, caption in (('open', 'Open'), ('done', 'Done'), ('all', 'All')):
+        for key, caption in (('open', 'Open'), ('done', 'Done'), ('all', 'All'), ('archived', 'Archived')):
             btn = button(caption, lambda s=key: self._set_status(s), 'fd-pill')
             if self.filter_status == key:
                 btn.get_style_context().add_class('fd-pill-active')
@@ -1439,12 +1449,16 @@ class TasksPage(Gtk.ScrolledWindow):
             course_filter.set_active_id(str(self.filter_course or 0))
             course_filter.get_accessible().set_name('Filter tasks by course')
             course_filter.connect('changed', lambda combo: self._set_course(selected_course_id(combo)))
-            top.pack_start(course_filter, False, False, 0)
+            self.box.pack_start(course_filter, False, False, 0)
 
         if not items:
             empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             empty.get_style_context().add_class('fd-card')
-            if self.filter_course:
+            if query:
+                empty.add(label('No matching tasks', 'fd-section'))
+            elif self.filter_status == 'archived':
+                empty.add(label('No archived tasks', 'fd-section'))
+            elif self.filter_course:
                 empty.add(label('No matching tasks for this course', 'fd-section'))
                 empty.add(button('Show all courses', lambda: self._set_course(None), 'fd-pill-active'))
             elif self.filter_status == 'done':
@@ -1483,6 +1497,7 @@ class TasksPage(Gtk.ScrolledWindow):
             replacement.grab_focus()
 
     def show_course(self, course_id):
+        self.search.set_text('')
         self.filter_course = course_id
         self.filter_status = 'all'
         self.win.notebook.set_current_page(8)
@@ -1508,6 +1523,8 @@ class TasksPage(Gtk.ScrolledWindow):
         txt.pack_start(label(title_line, 'fd-goal-line'), False, False, 0)
         done_steps, step_count = item.get('step_counts', (0, 0))
         meta = []
+        if item['profile'] != self.win.selected_profile and not item['archived'] and item['outcome'] != 'Done':
+            meta.append('Closed work' if item['profile'] == 'closed' else 'Research')
         if item.get('effective_due'):
             meta.append(due_text(item['effective_due'], now=now))
         if item.get('reminder_due') and item['decision'] in worklog.PENDING_DECISIONS:
@@ -1532,7 +1549,16 @@ class TasksPage(Gtk.ScrolledWindow):
             txt.pack_start(label(' · '.join(meta)), False, False, 0)
         row.pack_start(txt, True, True, 0)
 
+        if item.get('archived'):
+            row.pack_end(button('Restore', lambda: self.win.archive_task(item['id'], False), 'fd-pill'),
+                         False, False, 0)
+            return row
         more = [('Edit task', lambda: self._task_dialog(item)), ('Steps', lambda: self._steps_dialog(item))]
+        if item['outcome'] != 'Done':
+            more.append(('Edit blocker' if item.get('waiting_on') else 'Waiting on…',
+                         lambda: self.win._prompt_waiting_on(item['id'])))
+        if self.app.state.get('work_id') != item['id']:
+            more.append(('Archive', lambda: self.win.archive_task(item['id'])))
         if item['outcome'] != 'Done' and not item.get('waiting_on'):
             more.append(('Set reminder', lambda: self.win._work_dialog(item, plan=True)))
         row.pack_end(action_menu('•••', more, description=f"More actions for {item['task']}"), False, False, 0)

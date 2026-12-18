@@ -464,3 +464,142 @@ class DailyWorkflows(unittest.TestCase):
                 self.assertIn('Report 0', [label.get_text() for label in _find_widgets(selected, desk.Gtk.Label)])
             finally:
                 dialog.destroy()
+
+    def test_natural_short_timer_returns_without_forced_rest(self):
+        self.app.start(overrides={'work_id': self.task(), 'minutes': 5}, sync=True)
+        self.clock.return_value += 300
+        self.app.last_tick = self.clock.return_value - 1
+        self.case.guard_end = 0
+        self.app.step()
+        self.assertFalse(self.app.state)
+        self.assertEqual(self.app.recent_finish['elapsed'], 300)
+        self.assertEqual(core.recent_sessions(self.db)[0]['status'], 'completed')
+        self.app.take_recent_break()
+        self.assertEqual(self.app.state['phase'], 'break')
+
+    def test_draft_recovery_keeps_identity_and_discards_after_start(self):
+        win = self.window()
+        wid = self.task(action='Check setup')
+        win._select_work(worklog.get(self.db, wid))
+        win.goal_entry.set_text('Write conclusion')
+        win.first_entry.set_text('Check the figures')
+        win._set_duration(35)
+        win.destroy()
+        self.app.window = None
+        restored = self.window()
+        self.assertTrue(restored.draft_row.get_visible())
+        restored.draft_row.get_children()[1].clicked()
+        self.assertEqual(restored.selected_work, wid)
+        self.assertEqual(restored.first_entry.get_text(), 'Check the figures')
+        self.assertEqual(restored.selected_minutes, 35)
+        restored.start_btn.clicked()
+        self.flush()
+        self.assertEqual(worklog.get(self.db, wid)['task'], 'Write conclusion')
+        self.assertFalse(self.db.execute('SELECT * FROM focus_draft').fetchall())
+
+    def test_meal_controls_and_fit_reason(self):
+        win = self.window()
+        win._refresh_rules()
+        lunch, begin, end = win.meal_controls['Lunch']
+        begin.set_text('09:15')
+        end.set_text('09:45')
+        win.meal_controls['Snacks'][0].set_active(False)
+        win._save_behavior_settings()
+        meals = self.app.cfg['meals']
+        self.assertIsNone(meals['Snacks'])
+        window = planning.suggestion_window(self.db, self.now, meals=meals)
+        minutes, reason = worklog.suggestion_fit({}, window, 45, self.now)
+        self.assertEqual(minutes, 15)
+        self.assertIn('Lunch', reason)
+        self.assertEqual(planning.build_plan(self.db, self.now, meals=meals)['free_minutes'], 15)
+        lunch.set_active(False)
+        self.assertIsNone(planning.suggestion_window(self.db, self.now, meals=win._meal_values()))
+
+    def test_archive_preserves_history_and_hides_reminders(self):
+        import ui
+        win = self.window()
+        wid = self.task('Dormant', action='Do research')
+        key = worklog.book(self.db, wid, self.stamp + 900, True)
+        win.archive_task(wid)
+        self.assertFalse(worklog.pending_for(self.db, wid))
+        self.assertFalse(self.app._eligible_work(wid))
+        self.assertFalse(ui.palette_items(self.db, 'Dormant'))
+        self.assertFalse(worklog.next_up(self.db, now=self.now, ready_only=True))
+        self.assertEqual(academics.list_tasks(self.db, archived=True)[0]['id'], wid)
+        win.undo_edit()
+        self.assertEqual(worklog.pending_for(self.db, wid)['key'], key)
+        win.archive_task(wid)
+        win.archive_task(wid, False)
+        self.assertEqual(worklog.get(self.db, wid)['action'], 'Do research')
+        self.assertIsNone(worklog.pending_for(self.db, wid))
+
+    def test_multiple_reminders_share_a_single_actionable_popup(self):
+        keys = [worklog.book(self.db, self.task(title), self.stamp, False) for title in ('One', 'Two')]
+        self.app.schedule(self.now, 1)
+        self.popup.assert_called_once()
+        self.assertIn('View all 2', dict(self.popup.call_args.args[2]))
+        self.assertEqual({worklog.appointment(self.db, k)['decision'] for k in keys}, {'held', 'offered'})
+
+    def test_waiting_does_not_save_a_suggestion_or_hide_work_on_failed_stop(self):
+        from test_ui_smoke import _find_widgets
+        win = self.window()
+        wid = self.task('Read TCP paper', action='Start with figure 1')
+        self.launch(wid)
+        win.make_smaller()
+        win.active_note_entry.set_text('Unconfirmed suggestion')
+        Gtk = desk.Gtk
+        def enter_reason(dialog):
+            _find_widgets(dialog, Gtk.Entry)[0].set_text('Lab partner')
+            return Gtk.ResponseType.OK
+        with patch.object(Gtk.Dialog, 'run', enter_reason):
+            with patch.object(self.app, '_guard', side_effect=OSError('offline')):
+                win._prompt_waiting_on()
+            self.assertFalse(worklog.get(self.db, wid)['waiting_on'])
+            self.assertEqual(self.app.state['phase'], 'focus')
+            win._prompt_waiting_on()
+        self.assertFalse(self.app.state)
+        self.assertEqual(worklog.get(self.db, wid)['action'], 'Start with figure 1')
+        self.assertEqual(worklog.get(self.db, wid)['waiting_on'], 'Lab partner')
+        win.undo_edit()
+        self.assertFalse(worklog.get(self.db, wid)['waiting_on'])
+
+    def test_mode_selector_and_smaller_action_undo(self):
+        win = self.window()
+        with patch.object(self.app, '_closed_ready', return_value=False):
+            win.prof_btns['closed'].clicked()
+            self.assertTrue(win.mode_setup.get_visible())
+            self.assertFalse(win.prof_btns['research'].get_active())
+            win.prof_btns['research'].clicked()
+            self.assertFalse(win.mode_setup.get_visible())
+        self.launch(self.task(action='Read chapter'))
+        win.make_smaller()
+        win.active_note_entry.set_text('Discard me')
+        win._cancel_smaller()
+        win.make_smaller()
+        self.assertNotEqual(win.active_note_entry.get_text(), 'Discard me')
+        win.active_note_entry.set_text('Read abstract')
+        win._save_active_note()
+        self.assertEqual(self.app.cue(), 'Read abstract')
+        win.undo_edit()
+        self.assertEqual(self.app.cue(), 'Read chapter')
+
+    def test_waiting_from_tasks_preserves_step_and_leaves_other_timer_running(self):
+        from test_ui_smoke import _find_widgets
+        win = self.window()
+        wid = self.task('Lab report', action='Check tables')
+        live = self.launch(self.task('Writing'))
+        Gtk = desk.Gtk
+
+        def record(dialog):
+            reason, step = _find_widgets(dialog, Gtk.Entry)
+            reason.set_text('Results')
+            step.set_text('Recalculate average')
+            return Gtk.ResponseType.OK
+
+        with patch.object(Gtk.Dialog, 'run', record):
+            win._prompt_waiting_on(wid)
+        self.assertEqual(self.app.state['start'], live)
+        self.assertEqual(worklog.get(self.db, wid)['action'], 'Recalculate average')
+        win.complete_task(wid)
+        self.app.update_work(wid, outcome='')
+        self.assertFalse(worklog.get(self.db, wid)['waiting_on'])

@@ -37,6 +37,7 @@ function render() {
   byId('goal').textContent = goalText;
   byId('step').textContent = live || paused ? step : 'Ready when you are';
   byId('back').hidden = !live;
+  byId('previous').hidden = live || !state.connected;
   const canSave = (live || paused) && state.connected && state.daemon_alive !== false;
   const thought = byId('thought');
   byId('park').hidden = !live && !paused && !thought.value;
@@ -79,8 +80,11 @@ byId('back').onclick = () => send('return', {}, result => {
 byId('smaller').onclick = () => send('smaller', {}, result => {
   byId('status').textContent = result?.ok ? 'Edit your next action in Focusdesk.' : 'Open Focusdesk to edit the next action.';
 });
-function openHost(type, host, callback) {
-  // Both actions replace this tab, which would discard an unsaved thought.
+byId('previous').onclick = () => navigate('previousPage', {}, result => {
+  if (!result?.ok) byId('status').textContent = 'Unable to go back. Check your focus timer or browser history.';
+});
+function navigate(type, data, callback) {
+  // Changing this tab would discard an unsaved thought.
   const input = byId('thought');
   if (input.value.trim() || input.readOnly) {
     byId('status').textContent = input.readOnly ? 'Waiting for Focusdesk to save…'
@@ -88,12 +92,12 @@ function openHost(type, host, callback) {
     input.focus();
     return;
   }
-  send(type, {host}, callback);
+  send(type, data, callback);
 }
-byId('peek').onclick = () => openHost('peek', state.peek, result => {
+byId('peek').onclick = () => navigate('peek', {host: state.peek}, result => {
   if (!result?.ok) byId('status').textContent = 'This 5-min peek is unavailable. Check the current rules in Focusdesk.';
 });
-byId('allow').onclick = () => openHost('allow', state.review, result => {
+byId('allow').onclick = () => navigate('allow', {host: state.review}, result => {
   if (!result?.ok) byId('status').textContent = 'This exception is unavailable. Check the current rules in Focusdesk.';
 });
 api.runtime.onMessage.addListener(msg => {

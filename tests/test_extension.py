@@ -55,6 +55,15 @@ class ExtensionTests(unittest.TestCase):
             receive(current)
         """)
 
+    def test_previous_page_requires_inactive_protection_and_current_session(self):
+        self.js("let backs = []; browser.tabs.goBack = async id => backs.push(id); ask('previousPage')")
+        self.assertEqual(self.js('backs.length'), '0')
+        self.js("receive({...current,focus_paused:true})")
+        self.js("ask('previousPage', {session:'old'})")
+        self.assertEqual(self.js('backs.length'), '0')
+        self.js("ask('previousPage')")
+        self.assertEqual(self.js('JSON.stringify(backs)'), '[1]')
+
     def test_closed_exact_host_and_expiry(self):
         self.assertEqual(self.js("blocked('sub.arxiv.org')"), 'false')
         self.assertEqual(self.js("blocked('new.example')"), 'true')

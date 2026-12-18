@@ -84,7 +84,7 @@ def _pending_appointments_by_day(db, first_day, last_day, default_minutes):
             LEFT JOIN study_days d ON d.work_id=a.work_id
             LEFT JOIN courses c ON c.id=w.course_id
             WHERE coalesce(c.archived,0)=0 AND a.decision IN {worklog.PENDING_SQL}
-              AND w.outcome != 'Done'
+              AND w.archived=0 AND w.outcome != 'Done'
               AND coalesce(nullif(a.due, 0), a.planned) >= ?
               AND coalesce(nullif(a.due, 0), a.planned) < ?""",
         (*worklog.PENDING_DECISIONS, start_ts, end_ts),
@@ -110,10 +110,10 @@ def _upcoming_slots(db, day, schedule):
             yield dt.datetime.combine(day, dt.time.fromisoformat(slot['time'])), slot
 
 
-def suggestion_window(db, now, schedule=()):
+def suggestion_window(db, now, schedule=(), meals=None):
     """Fit a suggested start around classes, meals and upcoming appointments."""
     now = _coerce_now(now)
-    window = academics.suggestion_window(db, now)
+    window = academics.suggestion_window(db, now, meals=meals)
     if window and (window['in_class'] or window.get('in_meal')):
         return window
     day = now.date()
@@ -132,7 +132,7 @@ def suggestion_window(db, now, schedule=()):
                 suggested_minutes=min(gap, MAX_FOCUS_MINUTES) if gap >= 10 else 0)
 
 
-def _day_free_intervals(db, day, now_dt, block_minutes, schedule, appts_by_day):
+def _day_free_intervals(db, day, now_dt, block_minutes, schedule, appts_by_day, meals=None):
     """Find free intervals until 22:00, starting now for today or 08:00 for later days."""
     # Explicit early starts may precede the usual planning day.
     window_start = now_dt if day == now_dt.date() else dt.datetime.combine(day, _DAY_START)
@@ -141,7 +141,7 @@ def _day_free_intervals(db, day, now_dt, block_minutes, schedule, appts_by_day):
         return []
 
     blocked = list(appts_by_day.get(day, ()))
-    for _, meal_start, meal_end in academics.MEAL_WINDOWS:
+    for _, meal_start, meal_end in academics.meal_windows(meals):
         blocked.append((dt.datetime.combine(day, meal_start), dt.datetime.combine(day, meal_end)))
 
     for occ in academics.day_classes(db, day, now=now_dt, include_cancelled=False):
@@ -223,7 +223,7 @@ def _take_slot(free_list, day_budget, chunk, deadline, rest):
     return None
 
 
-def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_minutes=5):
+def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_minutes=5, meals=None):
     """Build a read-only 7-day study plan from Next Up, timetable, goals, and constraints."""
     block_minutes = int(minutes)
     if block_minutes <= 0:
@@ -260,7 +260,7 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
     schedule = list(schedule or ()) + goals.reminder_slots(db, now_dt)
     appts_by_day = _pending_appointments_by_day(db, days[0], days[-1], block_minutes)
     day_free = [
-        _day_free_intervals(db, day, now_dt, block_minutes, schedule, appts_by_day)
+        _day_free_intervals(db, day, now_dt, block_minutes, schedule, appts_by_day, meals)
         for day in days
     ]
 
@@ -290,7 +290,7 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
             # Reserve the reminder's own first block once. Never count time
             # during classes/meals, after the deadline or beyond the daily cap.
             idx = days.index(earliest.date())
-            bounds = _day_free_intervals(db, earliest.date(), now_dt, block_minutes, schedule, {})
+            bounds = _day_free_intervals(db, earliest.date(), now_dt, block_minutes, schedule, {}, meals)
             end = next((b for a, b in bounds if a <= earliest < b), earliest)
             spans = appts_by_day[earliest.date()]
             if any(a < earliest < b for a, b in spans):

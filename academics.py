@@ -910,12 +910,36 @@ MEAL_WINDOWS = (
 )
 
 
-def suggestion_window(db, now=None):
+def meal_windows(settings=None):
+    if settings is None:
+        return MEAL_WINDOWS
+    windows = []
+    if not isinstance(settings, dict) or set(settings) != {'Lunch', 'Snacks'}:
+        raise ValueError('Check the lunch and snack settings.')
+    for name, span in settings.items():
+        if span is None:
+            continue
+        try:
+            if not isinstance(span, list) or len(span) != 2:
+                raise ValueError
+            start, end = (dt.datetime.strptime(t, '%H:%M').time() for t in span)
+        except (TypeError, ValueError):
+            raise ValueError(f'{name} needs a start and end time in HH:MM.') from None
+        if start >= end:
+            raise ValueError(f'{name} must end later on the same day.')
+        windows.append((name, start, end))
+    windows.sort(key=lambda span: span[1])
+    if len(windows) == 2 and windows[0][2] > windows[1][1]:
+        raise ValueError('Lunch and snacks overlap. Change one time or turn it off.')
+    return windows
+
+
+def suggestion_window(db, now=None, meals=None):
     """Respect meal breaks even on days without classes. Manual timers remain available."""
-    return free_focus_window(db, now, reserve_meals=True)
+    return free_focus_window(db, now, reserve_meals=True, meals=meals)
 
 
-def free_focus_window(db, now=None, buffer_minutes=CLASS_BUFFER_MINUTES, *, reserve_meals=False):
+def free_focus_window(db, now=None, buffer_minutes=CLASS_BUFFER_MINUTES, *, reserve_meals=False, meals=None):
     """Return active class info or the next free focus window today before class or lunch."""
     now_dt = _coerce_datetime(now)
     now_ts = now_dt.timestamp()
@@ -944,7 +968,7 @@ def free_focus_window(db, now=None, buffer_minutes=CLASS_BUFFER_MINUTES, *, rese
 
     is_lunch = False
     boundary = 'class'
-    for label, start, end in MEAL_WINDOWS if reserve_meals else MEAL_WINDOWS[:1]:
+    for label, start, end in meal_windows(meals) if reserve_meals else MEAL_WINDOWS[:1]:
         if reserve_meals and start <= now_dt.time() < end:
             return {'in_class': False, 'in_meal': True, 'label': label, 'ends_at': end.strftime('%H:%M'),
                     'available_minutes': 0, 'suggested_minutes': 0}
@@ -1357,11 +1381,13 @@ def create_prep_task(db, aid, profile='research'):
     return wid
 
 
-def list_tasks(db, course_id=None, include_done=True):
+def list_tasks(db, course_id=None, include_done=True, *, archived=False):
     items = worklog.list_work(db, since=0, course_id=course_id)
     linked = {a['work_id']: a for a in list_assessments(db) if a['work_id']}
     out = []
     for item in items:
+        if bool(item['archived']) != archived:
+            continue
         if (
             course_id is None
             and item.get('source') in ('manual log', 'study', 'schedule', 'goal reminder')
@@ -1398,7 +1424,7 @@ def course_reports(db, now=None):
         assess_by_course[a['course_id']].append(a)
     tasks_by_course = defaultdict(list)
     for w in worklog.list_work(db, since=0):
-        if w.get('course_id'):
+        if w.get('course_id') and not w['archived']:
             tasks_by_course[w['course_id']].append(w)
     unmarked_counts = defaultdict(int)
     for u in unmarked_classes(db, now=now):

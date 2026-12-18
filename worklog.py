@@ -1,5 +1,6 @@
 """Local work items. Timers and schedule decisions never imply an outcome."""
 import datetime as dt
+import re
 import statistics
 import time
 import uuid
@@ -36,6 +37,11 @@ def _active_intervals(start, finish, paused, resumed, lower, upper, gaps):
 
 def migrate(db):
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS focus_draft (
+            id INTEGER PRIMARY KEY CHECK(id=1), saved INTEGER NOT NULL, work_id INTEGER,
+            title TEXT NOT NULL, action TEXT NOT NULL, minutes INTEGER NOT NULL, profile TEXT NOT NULL,
+            goal_id INTEGER, original_title TEXT, original_action TEXT
+        );
         CREATE TABLE IF NOT EXISTS focus_pauses (
             session INTEGER NOT NULL, paused INTEGER NOT NULL, resumed INTEGER,
             PRIMARY KEY (session, paused)
@@ -81,6 +87,7 @@ def migrate(db):
         ('sessions', 'work_id', 'INTEGER'),
         ('sessions', 'result', "TEXT DEFAULT ''"),
         ('subtasks', 'work_id', 'INTEGER'),
+        ('work_items', 'archived', 'INTEGER NOT NULL DEFAULT 0'),
         ('work_items', 'goal_id', 'INTEGER'),
         ('work_items', 'manual_minutes', 'INTEGER NOT NULL DEFAULT 0'),
         ('work_items', 'manual_day', "TEXT NOT NULL DEFAULT ''"),
@@ -200,11 +207,13 @@ def create(db, task, profile, source='manual', action='', resource='', now=None,
 
 def update(db, work_id, **values):
     """Only write explicitly supplied fields. Empty outcome means unreported."""
-    if values.keys() - {'action', 'profile', 'resource', 'outcome', 'result', 'first_work',
+    if values.keys() - {'archived', 'action', 'profile', 'resource', 'outcome', 'result', 'first_work',
                         'goal_id', 'manual_day', 'manual_minutes', 'course_id', 'kind',
                         'due_at', 'estimate_minutes', 'task', 'waiting_on',
                         'workspace_extra', 'open_on_start'}:
         raise ValueError('Unknown work field')
+    if 'archived' in values and type(values['archived']) is not bool:
+        raise ValueError('Choose Archive or Restore.')
     if 'waiting_on' in values:
         values['waiting_on'] = (values['waiting_on'] or '').strip()
     if 'task' in values:
@@ -259,6 +268,7 @@ def update(db, work_id, **values):
                          values.get('manual_minutes', item['manual_minutes']))
         outcome = values.get('outcome', item['outcome'])
         if outcome == 'Done':
+            values['waiting_on'] = ''
             values['done_on'] = (values.get('manual_day', item['manual_day']) or
                                  item['done_on'] or dt.date.today().isoformat())
         else:
@@ -269,8 +279,10 @@ def update(db, work_id, **values):
         db.execute(f'UPDATE work_items SET {fields} WHERE id=?', (*values.values(), work_id))
         if 'task' in values:
             db.execute('UPDATE subtasks SET task=? WHERE work_id=?', (values['task'], work_id))
-        if values.get('outcome') == 'Done' or values.get('waiting_on'):
+        if values.get('archived') or values.get('outcome') == 'Done' or values.get('waiting_on'):
             decision = 'closed' if values.get('outcome') == 'Done' else 'deferred'
+            if values.get('archived'):
+                decision = 'cancelled'
             db.execute(f"""UPDATE appointments SET decision=? WHERE work_id=?
                           AND decision IN {PENDING_SQL}""", (decision, work_id, *PENDING_DECISIONS))
 
@@ -434,7 +446,7 @@ def resource_uri(value):
 
 def smaller_step(task):
     title = task.lower()
-    if any(word in title for word in ('cp', 'codeforces', 'leetcode', 'atcoder', 'dsa', 'algo', 'code', 'debug', 'implement', 'script', 'build', 'fix')):
+    if re.search(r'\b(cp|codeforces|leetcode|atcoder|dsa|algo\w*|code|coding|debug\w*|implement\w*|script|build|fix)\b', title):
         return 'Open the editor and write the first small function or test'
     if any(word in title for word in ('paper', 'read', 'article', 'notes', 'slides', 'chapter', 'lecture')):
         return 'Read the first section and note one key takeaway'
@@ -447,7 +459,7 @@ def smaller_step(task):
 
 def erase(db):
     with db:
-        for table in ('study_days', 'timer_breaks', 'focus_pauses', 'sessions', 'activity', 'events', 'appointments',
+        for table in ('focus_draft', 'study_days', 'timer_breaks', 'focus_pauses', 'sessions', 'activity', 'events', 'appointments',
                       'work_items', 'goals', 'subtasks', 'parking_lot', 'next_up_pin', 'next_up_order'):
             db.execute(f'DELETE FROM {table}')
         for table in ('attendance_log', 'class_overrides', 'assessments'):
@@ -470,14 +482,14 @@ def list_waiting(db):
     """Return open work items currently blocked waiting on someone or something."""
     return rows(
         db,
-        "SELECT * FROM work_items WHERE trim(waiting_on) != '' AND outcome != 'Done' ORDER BY updated DESC, id DESC",
+        "SELECT * FROM work_items WHERE archived=0 AND trim(waiting_on) != '' AND outcome != 'Done' ORDER BY updated DESC, id DESC",
     )
 
 
 def resume_candidate(db):
     """Only suggest explicitly prepared or unfinished work. Don't guess by title."""
     found = rows(db, """SELECT * FROM work_items
-        WHERE outcome != 'Done' AND trim(waiting_on) = '' AND source NOT IN ('manual log', 'study')
+        WHERE archived=0 AND outcome != 'Done' AND trim(waiting_on) = '' AND source NOT IN ('manual log', 'study')
         AND (source != 'course' OR outcome IN ('Progress', 'Blocked'))
         AND (action != '' OR source = 'plan' OR outcome IN ('Progress', 'Blocked'))
         AND NOT EXISTS (SELECT 1 FROM appointments WHERE work_id=work_items.id
@@ -596,17 +608,35 @@ def _apply_manual_order(result, order):
     return ordered
 
 
-def suggestion_minutes(item, window, minutes, now=None):
+def suggestion_fit(item, window, minutes, now=None):
     from academics import fit_focus_minutes
 
+    reason = ''
     if item.get('due_at') and now:
         until = int((item['due_at'] - now.timestamp()) // 60)
-        if until > 0:
-            minutes = min(minutes, until)
+        if 0 < until < minutes:
+            minutes = until
+            deadline = dt.datetime.fromtimestamp(item['due_at'])
+            reason = f'Fits before the {deadline:%H:%M} deadline'
     remaining = item.get('remaining_minutes')
-    if remaining:
-        minutes = min(minutes, remaining)
-    return fit_focus_minutes(window, minutes)
+    if remaining and remaining < minutes:
+        minutes = remaining
+        reason = f'{remaining} min left on today’s goal'
+    fitted = fit_focus_minutes(window, minutes)
+    if window and fitted < minutes:
+        if window.get('ends_at'):
+            reason = f"{window['label']} until {window['ends_at']}"
+        else:
+            boundary = window.get('next_label', 'Next commitment')
+            clock = window.get('next_time', '')
+            reason = f"Fits before {boundary} at {clock}" if fitted else f"Too close to {boundary} at {clock}"
+            if window.get('boundary') == 'class':
+                reason += ' · 10 min for travel'
+    return fitted, reason
+
+
+def suggestion_minutes(item, window, minutes, now=None):
+    return suggestion_fit(item, window, minutes, now)[0]
 
 
 def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True, planning=False):
@@ -668,6 +698,9 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True, plan
     open_work_ids = set()
     deferred_goals = set()
     for w in list_work(db):
+        if w['archived']:
+            open_work_ids.add(w['id'])
+            continue
         if w['outcome'] == 'Done':
             continue
         # A skipped notification is not a decision to hide a real task.

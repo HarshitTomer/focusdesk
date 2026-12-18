@@ -8,10 +8,10 @@ Implementation commit `d026e40` on top of main at `6608b92`. The [daily guide](d
 
 | Area | Behavior to preserve |
 | --- | --- |
-| 1. Short sessions | Finish after five active minutes returns to Focus. Logging and rest are optional. Paused time does not count toward ten minutes. A timer that reaches zero still starts a break. |
+| 1. Short sessions | Finish after five active minutes returns to Focus. Logging and rest are optional. Paused time does not count toward ten minutes. Natural expiry under ten active minutes also returns to Focus. |
 | 2. Ending a break | End break is available from Focus, the panel, the popup, the floating timer and Ctrl+K. Keep notes and release immediately. |
 | 3. Timer lengths | Explicit minute buttons start the promised timer. Manual task starts use the selection. Reminders retain their own duration. Suggested starts can be shorter. |
-| 4. Identity and drafts | Renaming the selected task retains its ID and links. New task clears the selection. Automatic focus preserves the in-memory draft. |
+| 4. Identity and drafts | Renaming the selected task retains its ID and links. New task clears the selection. Automatic focus preserves the form. The latest unsaved draft can also be recovered after restart. |
 | 5. Skipping | Skip clears the prompt. Real work remains eligible. Skipped generated occurrences do not become new tasks. |
 | 6. Switching | Switch task saves the first attempt. Carry the exact remaining seconds or choose a new timer. A failed replacement leaves the original task available. |
 | 7. Corrections | Undo completion, a removed reminder, attendance or supported removals. Keep newer edits and hold elapsed reminders. Reopen tasks later. History deletion stays permanent. |
@@ -34,14 +34,24 @@ Implementation commit `d026e40` on top of main at `6608b92`. The [daily guide](d
 - **Changed reminders.** Stale popup actions recheck the original appointment, task and recurring settings before opening a resource, starting, skipping or snoozing. An early manual start with the dashboard loaded offers to restore the personal reminder. A newer booking takes priority. Elapsed reminders return to the log without starting protection.
 - **Verification.** The 43 targeted workflow, work-log, launcher and reminder checks passed. Native desktop checks remain open.
 
+## Phase 2 · version 1.7.0
+
+- Short timers leave breaks optional. The latest Focus draft can be restored for seven days. Check for newer task edits before restoring it.
+- Custom meal windows apply to planning and suggestions. The timetable still shows the campus recess. Next Up explains shorter timers and flags a different saved protection mode.
+- Search and restore archived tasks without using Done. Restore leaves cancelled reminders off. Immediate Undo can recover the original booking.
+- Simultaneous reminders share one popup with a View all action. Class and automatic-start rules still apply.
+- Browser history navigation is available while paused or after focus ends. Recovery depends on the browser and site.
+- Waiting on accepts a return step. A failed release leaves the task active. Make it smaller keeps the original action until confirmation. Both changes offer Undo.
+- Research and Closed work share a selector. The active choice is marked and missing Closed work prerequisites link to setup.
+
 ## Next work in priority order
 
 1. **Verify the real desktop first.** Run the device matrix below. In particular, switch from Research to Closed work with a missing browser, lock during a pending reminder and try End break with the dashboard hidden. Record actual panel behavior. Verify the native drawing and browser dependencies separately from the virtual GTK tests.
-2. **Keep drafts safe beyond a running dashboard.** The current form survives automatic sessions in memory. Try restarting while editing a linked title or a first step. Decide whether to offer local draft recovery with explicit discard and a retention limit. Keep private text out of diagnostics. Test an external settings reload while editing a rule.
-3. **Explain schedule conflicts.** Cover simultaneous bookings, cross-midnight snoozes and a weekly goal met midweek. One prompt should win and every displaced booking should stay findable. Show why a suggested timer was shortened. Extend follow-up recovery to panel and CLI starts made before the dashboard has loaded.
-4. **Keep long lists responsive on edits.** Measure first render, one task edit and a minute rollover on the target laptop. The unchanged refresh is fast, but one changed row still rebuilds the entire list. Preserve visible rows and keyboard position. Recheck the Ready page with a long Today’s log.
-5. **Separate deferred work from abandoned work.** Try a reversible Archive action with a searchable restore path. Avoid bringing back discarded automatic occurrences or counting them as Done. Review whether short timers that expire naturally should also offer optional rest, and make meal windows adjustable for irregular days.
-6. **Check browser disruption and privacy.** Test a blocked tab with a partially filled form. Explain what will happen before the first sweep. Evaluate a way to return to the original tab without persisting sensitive URLs or weakening Closed work.
+2. **Switching drafts.** The current design keeps one draft. Selecting another task while editing can leave recovery dependent on restart. Explore a keep or discard action when replacing a draft. Test a goal archived between edits.
+3. **Explain schedule conflicts.** Cover reminders a few seconds apart, cross-midnight snoozes and a weekly goal met midweek. Grouping currently covers a single scheduler pass. Extend follow-up recovery to panel and CLI starts before the dashboard loads.
+4. **Keep long lists responsive on edits.** Measure first render and minute rollover. The unchanged refresh is fast, but one changed row still rebuilds the entire list.
+5. **Recover browser work.** Try partially filled forms in Firefox and Chromium, including a page that disables back navigation. Document where the browser loses state. Avoid storing form data or browsing history.
+6. **Reduce accidental task switches.** Try same-name tasks and long action text in the switch dropdown. Check whether a search field would help and whether the mode is clear before committing.
 
 Use the sections below as acceptance checks, including regression checks for work that is already implemented.
 
