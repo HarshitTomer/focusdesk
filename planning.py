@@ -3,6 +3,8 @@ from collections import defaultdict
 import datetime as dt
 
 import academics
+import goals
+from core import MAX_FOCUS_MINUTES, slot_identifier
 import worklog
 
 
@@ -76,24 +78,58 @@ def _pending_appointments_by_day(db, first_day, last_day, default_minutes):
     start_ts = int(dt.datetime.combine(first_day, dt.time.min).timestamp())
     end_ts = int(dt.datetime.combine(last_day + dt.timedelta(days=1), dt.time.min).timestamp())
     rows = db.execute(
-        f"""SELECT a.planned, a.due, d.planned, d.deadline
+        f"""SELECT a.planned, a.due, d.planned, d.deadline, a.minutes
             FROM appointments a
             JOIN work_items w ON w.id = a.work_id
             LEFT JOIN study_days d ON d.work_id=a.work_id
-            WHERE a.decision IN {worklog.PENDING_SQL}
+            LEFT JOIN courses c ON c.id=w.course_id
+            WHERE coalesce(c.archived,0)=0 AND a.decision IN {worklog.PENDING_SQL}
               AND w.outcome != 'Done'
               AND coalesce(nullif(a.due, 0), a.planned) >= ?
               AND coalesce(nullif(a.due, 0), a.planned) < ?""",
         (*worklog.PENDING_DECISIONS, start_ts, end_ts),
     )
-    for planned, due, study_planned, study_deadline in rows:
+    for planned, due, study_planned, study_deadline, minutes in rows:
         when_ts = due or planned
         start_dt = dt.datetime.fromtimestamp(when_ts)
-        dur = default_minutes
+        dur = minutes or default_minutes
         if study_planned and study_deadline and study_deadline > study_planned:
             dur = max(1, (study_deadline - study_planned) // 60)
         by_day[start_dt.date()].append((start_dt, start_dt + dt.timedelta(minutes=dur)))
     return by_day
+
+
+def _upcoming_slots(db, day, schedule):
+    # A materialized slot is represented by its appointment (including snoozes).
+    seen = {row[0] for row in db.execute(
+        "SELECT key FROM appointments WHERE key LIKE ? UNION SELECT key FROM slots WHERE key LIKE ?",
+        (f'{day}/%', f'{day}/%'))}
+    for slot in schedule or ():
+        if (slot.get('enabled', True) and day.weekday() in slot.get('days', ())
+                and slot.get('time') and f'{day}/{slot_identifier(slot)}' not in seen):
+            yield dt.datetime.combine(day, dt.time.fromisoformat(slot['time'])), slot
+
+
+def suggestion_window(db, now, schedule=()):
+    """Fit a suggested start around classes, meals and upcoming appointments."""
+    now = _coerce_now(now)
+    window = academics.suggestion_window(db, now)
+    if window and (window['in_class'] or window.get('in_meal')):
+        return window
+    day = now.date()
+    slots = list(schedule) + goals.reminder_slots(db, now)
+    upcoming = [start for start, _ in _upcoming_slots(db, day, slots) if start > now]
+    appointments = _pending_appointments_by_day(db, day, day, 1)
+    upcoming.extend(start for start, _ in appointments[day] if start > now)
+    if not upcoming:
+        return window
+    next_time = min(upcoming)
+    gap = int((next_time - now).total_seconds() // 60)
+    if window and window['available_minutes'] <= gap:
+        return window
+    return dict(in_class=False, next_time=next_time.strftime('%H:%M'), next_label='Reminder',
+                boundary='reminder', gap_minutes=gap, available_minutes=gap,
+                suggested_minutes=min(gap, MAX_FOCUS_MINUTES) if gap >= 10 else 0)
 
 
 def _day_free_intervals(db, day, now_dt, block_minutes, schedule, appts_by_day):
@@ -113,30 +149,14 @@ def _day_free_intervals(db, day, now_dt, block_minutes, schedule, appts_by_day):
         cls_end = dt.datetime.combine(day, dt.time.fromisoformat(occ['end_time']))
         blocked.append((cls_start - dt.timedelta(minutes=academics.CLASS_BUFFER_MINUTES), cls_end))
 
-    for slot in schedule or ():
-        if not slot.get('enabled', True):
-            continue
-        if day.weekday() not in slot.get('days', ()):
-            continue
-        raw_time = (slot.get('time') or '').strip()
-        if not raw_time:
-            continue
-        sched_start = dt.datetime.combine(day, dt.time.fromisoformat(raw_time))
-        dur = slot.get('minutes')
+    for sched_start, slot in _upcoming_slots(db, day, schedule):
+        dur = 10 if slot.get('goal_id') else slot.get('minutes')
         if type(dur) is not int:
             dur = block_minutes
         if dur > 0:
             blocked.append((sched_start, sched_start + dt.timedelta(minutes=dur)))
 
     return _free_intervals(window_start, window_end, blocked)
-
-
-def _assessment_due_dt(assessment):
-    due_day = (assessment or {}).get('due_day') or ''
-    if not due_day:
-        return None
-    clock = assessment.get('due_time') or '23:59'
-    return dt.datetime.combine(dt.date.fromisoformat(due_day), dt.time.fromisoformat(clock))
 
 
 def _open_subtasks_by_work(db):
@@ -157,14 +177,8 @@ def _item_plan_spec(db, item, work_by_id, assess_by_id, spent_by_work, topics_ca
     w = work_by_id.get(wid) if wid is not None else None
     a = assess_by_id.get(aid) if aid is not None else None
 
-    deadlines = []
-    if w and w.get('due_at') is not None:
-        deadlines.append(dt.datetime.fromtimestamp(w['due_at']))
-    if a and a.get('due_day'):
-        deadlines.append(_assessment_due_dt(a))
-    if w and w.get('deadline'):
-        deadlines.append(dt.datetime.fromtimestamp(w['deadline']))
-    deadline = min(deadlines, default=None)
+    stamp = academics.effective_deadline(w or {}, a)
+    deadline = dt.datetime.fromtimestamp(stamp) if stamp is not None else None
 
     topics = []
     if aid is not None and cid is not None:
@@ -187,6 +201,8 @@ def _item_plan_spec(db, item, work_by_id, assess_by_id, spent_by_work, topics_ca
     steps.extend(topic['title'] for topic in topics)
     steps = list(dict.fromkeys(step for step in steps if step))
     fallback = item.get('action') or worklog.smaller_step(item['title'])
+    if item.get('remaining_minutes') and item['kind'] == 'goal':
+        needed = min(needed, item['remaining_minutes'])
     return needed, deadline, steps, fallback
 
 
@@ -241,6 +257,7 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
         if wid is not None:
             spent_by_work[wid] += sec
 
+    schedule = list(schedule or ()) + goals.reminder_slots(db, now_dt)
     appts_by_day = _pending_appointments_by_day(db, days[0], days[-1], block_minutes)
     day_free = [
         _day_free_intervals(db, day, now_dt, block_minutes, schedule, appts_by_day)
@@ -254,12 +271,13 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
     morning = dt.datetime.combine(today, _DAY_START)
     day_free[0] = [(max(start, morning), end) for start, end in day_free[0] if end > morning]
 
-    queue = worklog.next_up(db, now=now_dt, ready_only=True, limit=None, respect_order=False)
+    queue = worklog.next_up(db, now=now_dt, ready_only=True, limit=None, respect_order=False, planning=True)
     topics_cache = {}
     blocks = []
     shortfalls = []
 
     rest = dt.timedelta(minutes=max(0, break_minutes))
+    reserved = set()
     for item in queue:
         remaining, deadline, steps, fallback = _item_plan_spec(
             db, item, work_by_id, assess_by_id, spent_by_work, topics_cache, subtasks_by_work, block_minutes
@@ -267,8 +285,36 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
         # One block per day first, then fill gaps before the deadline.
         # Bound the search by available time even for very large estimates.
         slots = []
+        earliest = dt.datetime.fromtimestamp(item['not_before']) if item.get('not_before') else None
+        if earliest and earliest.date() in days and earliest not in reserved:
+            # Reserve the reminder's own first block once. Never count time
+            # during classes/meals, after the deadline or beyond the daily cap.
+            idx = days.index(earliest.date())
+            bounds = _day_free_intervals(db, earliest.date(), now_dt, block_minutes, schedule, {})
+            end = next((b for a, b in bounds if a <= earliest < b), earliest)
+            spans = appts_by_day[earliest.date()]
+            if any(a < earliest < b for a, b in spans):
+                end = earliest
+            other = [a for a, b in spans if a > earliest]
+            until = min([end, deadline, *other])
+            duration = work_by_id[item['work_id']]['reminder_minutes'] or block_minutes
+            size = min(remaining, duration, day_budgets[idx],
+                       int((until - earliest).total_seconds() // 60))
+            if size > 0 and earliest.time() >= _DAY_START:
+                reserved.add(earliest)
+                occupied = earliest + dt.timedelta(minutes=size)
+                slots.append((earliest, occupied, size))
+                day_free[idx] = [(max(a, occupied + rest) if a >= earliest else a, b)
+                                 for a, b in day_free[idx] if a < earliest or b > occupied + rest]
+                day_budgets[idx] -= size
+                remaining -= size
         for spread in (True, False):
             for idx, free in enumerate(day_free):
+                if earliest and days[idx] < earliest.date():
+                    continue
+                if earliest and days[idx] == earliest.date():
+                    # Existing appointments already split these free intervals.
+                    free = [span for span in free if span[0] >= earliest]
                 while remaining and day_budgets[idx]:
                     size = min(remaining, block_minutes, daily_cap)
                     slot = _take_slot(free, day_budgets[idx], size, deadline, rest)
@@ -286,6 +332,9 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
                     slots.append((*slot, size))
                     if spread:
                         break
+
+                if earliest and days[idx] == earliest.date():
+                    day_free[idx] = [span for span in day_free[idx] if span[0] < earliest] + free
 
         for idx, (start, end, size) in enumerate(sorted(slots)):
             blocks.append({

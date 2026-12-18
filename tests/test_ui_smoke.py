@@ -157,12 +157,12 @@ class UiSmokeTests(unittest.TestCase):
         self.assertEqual(called, ['open', 'done'])
         with patch.object(GLib, 'timeout_add', return_value=0) as timer:
             prompt = ui.overlay('Focus', 'Task', actions, 4, center=True, transition=True)
-            self.assertEqual(timer.call_args.args[0], 3000)
+            self.assertEqual(timer.call_args.args[0], 12000)
             timer.call_args.args[1]()
             self.assertFalse(prompt.get_visible())
             warn_prompt = ui.overlay('Partial protection', 'Task', actions, 8, center=True,
                                      transition=True, warning='Browser offline')
-            self.assertEqual(timer.call_args.args[0], 8000)
+            self.assertEqual(timer.call_args.args[0], 12000)
             warn_prompt.destroy()
 
         mini = ui.MiniTimer(lambda: None, lambda: None)
@@ -331,7 +331,7 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(win.notebook.get_current_page(), 0)
             self.assertEqual(app.cue(), 'Choose one problem')
             self.assertEqual(worklog.get(app.db, app.state['work_id'])['goal_id'], goal['id'])
-            app.finish_early()
+            app.finish_early(take_break=True)
             win.outcome_buttons['Done'].clicked()
             self.assertEqual(goals.reports(app.db)[0]['done'], 1)
             app.skip_break()
@@ -524,7 +524,7 @@ class UiSmokeTests(unittest.TestCase):
             # Break + reflection
             app.start(overrides={'task': 'Write proof', 'minutes': 25, 'profile': 'research'}, sync=True)
             win.nav_buttons[1].clicked()
-            app.finish_early()
+            app.finish_early(take_break=True)
             actions = ui._current_popup.get_child().get_children()[-1]
             actions.get_children()[0].clicked()
             self.assertEqual(win.notebook.get_current_page(), 0)
@@ -558,9 +558,10 @@ class UiSmokeTests(unittest.TestCase):
             win.first_entry.set_text('Open results')
             def save_plan():
                 for dialog in Gtk.Window.list_toplevels():
-                    if dialog.get_title() == 'Set reminder':
-                        entries = _find_widgets(dialog.get_content_area(), Gtk.Entry)
-                        entries[-1].set_text('11:15')
+                    if dialog.get_title() in ('Set reminder', 'Plan tomorrow'):
+                        day = _find_widgets(dialog.get_content_area(), ui.DatePicker)[-1]
+                        day.set_text((dt.date.today() + dt.timedelta(days=1)).isoformat())
+                        _find_widgets(dialog.get_content_area(), ui.TimePicker)[-1].set_text('11:15')
                         dialog.response(Gtk.ResponseType.OK)
                         return False
                 return False
@@ -597,7 +598,7 @@ class UiSmokeTests(unittest.TestCase):
             wid = worklog.create(app.db, 'Lab', 'research', resource='https://example.org')
             worklog.create(app.db, 'Lab', 'research')
             app.start(overrides={'work_id': wid}, sync=True)
-            app.finish_early()
+            app.finish_early(take_break=True)
             win.outcome_buttons['Blocked'].clicked()
             self.assertTrue(win.break_waiting_btn.get_visible())
             win.break_note.set_text('Check units')
@@ -886,6 +887,7 @@ class UiSmokeTests(unittest.TestCase):
             open_palette=lambda: events.append('palette'),
             tasks_page=SimpleNamespace(_task_dialog=lambda: events.append('new task')),
             _focus_park_entry=lambda: events.append('park'),
+            _capture_task=lambda: events.append('new task'),
             _on_start_clicked=lambda: events.append('start'),
         )
 
@@ -1052,7 +1054,19 @@ class UiSmokeTests(unittest.TestCase):
             self.assertTrue(win.class_banner.get_visible())
             banner_labels = [w.get_text() for w in win.class_banner.get_children() if isinstance(w, Gtk.Label)]
             banner_buttons = {w.get_label(): w for w in win.class_banner.get_children() if isinstance(w, Gtk.Button)}
-            self.assertTrue(any('Free window · 1h until CS 747 (14:00)' in t for t in banner_labels))
+            self.assertIn('Lunch until 14:00', banner_labels)
+            self.assertFalse(any(label.startswith('Fit ·') for label in banner_buttons))
+
+            class BeforeMorningClass(dt.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return cls.combine(today, dt.time(10, 5))
+
+            with patch.object(ui.dt, 'datetime', BeforeMorningClass):
+                win._refresh_today_card()
+            banner_labels = [w.get_text() for w in win.class_banner.get_children() if isinstance(w, Gtk.Label)]
+            banner_buttons = {w.get_label(): w for w in win.class_banner.get_children() if isinstance(w, Gtk.Button)}
+            self.assertTrue(any('Free window · 1h until CS 218 (11:05)' in t for t in banner_labels))
             self.assertIn('Fit · 45m', banner_buttons)
             banner_buttons['Fit · 45m'].clicked()
             self.assertEqual(win.selected_minutes, 45)

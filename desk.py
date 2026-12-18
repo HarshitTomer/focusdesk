@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import worklog
+import planning
 import goals
 import academics
 import version
@@ -19,13 +20,14 @@ import version
 from core import (
     BASE,
     BROWSER_APPS,
+    BREAK_THRESHOLD_MINUTES,
+    MAX_FOCUS_MINUTES,
     CONF,
     DATA,
     RUN,
     add_park_item,
     add_subtask,
     clear_done_subtasks,
-    completed_sessions_today,
     config,
     delete_park_item,
     delete_subtask,
@@ -137,6 +139,8 @@ class App:
         self._last_ctx = ('', '')
         self._last_drift_toast = 0
 
+        self._queued_start = None
+        self.recent_finish = None
         self._recover()
 
         self.cmd = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -220,7 +224,7 @@ class App:
         status = 'completed' if planned_finish > start and effective_finish >= planned_finish else 'stopped'
         with self.db:
             self.db.execute(
-                "UPDATE sessions SET finish=?, status=? WHERE start=? AND status='active'",
+                "UPDATE sessions SET finish=max(start,?), status=? WHERE start=? AND status='active'",
                 (effective_finish, status, start),
             )
 
@@ -383,7 +387,8 @@ class App:
             ('Pause focus', self.pause_focus, 'focus'),
             ('Resume focus', self.resume_focus, 'paused'),
             ('Extend focus · 5 min', self.extend_focus, 'focus'),
-            ('End focus · Take a break', self.finish_early, 'session'),
+            ('Finish session', self.finish_early, 'session'),
+            ('Finish and take a break', lambda: self.finish_early(take_break=True), 'session'),
             ('End break', self.skip_break, 'break'),
             ('Park a thought…', self._park_from_panel, None),
             ('Emergency stop', self.stop, 'session'),
@@ -446,7 +451,7 @@ class App:
             if not self.mini_timer:
                 from ui import MiniTimer
                 self.mini_timer = MiniTimer(self._show_focus, lambda: self.pill_item.set_active(False),
-                                            self.toggle_focus_pause)
+                                            self.toggle_focus_pause, self.skip_break)
             self.mini_timer.update_time(text, task, phase)
         elif self.mini_timer:
             self.mini_timer.destroy()
@@ -612,7 +617,7 @@ class App:
             return not matches(app, self.cfg['allowed_apps'])
         return matches(app, self.cfg['blocked_apps'])
 
-    def _enter_focus(self, minutes, *, automatic=False, notify=True, launch=False):
+    def _enter_focus(self, minutes, *, automatic=False, notify=True, launch=False, carried_seconds=None):
         # web.json is already published. A dropped compositor socket must
         # never turn a live guard lease into a reported start failure.
         warnings = []
@@ -650,9 +655,13 @@ class App:
             actions.append(('Start working', None))
         if warnings:
             actions.append(('Open Setup', self._open_setup))
+        length = f'{minutes} min'
+        if carried_seconds is not None:
+            mins, secs = divmod(carried_seconds, 60)
+            length = f'{mins}:{secs:02d} remaining'
         overlay('Partial protection' if warnings else 'Focus started', task, actions,
                 8 if warnings else 4, center=self.focus_overlays, transition=not automatic,
-                detail=f'{minutes} min  ·  {profile}', warning=' '.join(filter(None, [*warnings, error])),
+                detail=f'{length}  ·  {profile}', warning=' '.join(filter(None, [*warnings, error])),
                 step=cue if cue != task else '')
 
     def _viewing_focus(self):
@@ -715,7 +724,7 @@ class App:
                                self.cue())
             return
         now = now or dt.datetime.now()
-        window = academics.suggestion_window(self.db, now)
+        window = planning.suggestion_window(self.db, now, self.cfg['schedule'])
         requested = minutes or self.cfg['minutes']
         if not academics.fit_focus_minutes(window, requested):
             if window.get('in_meal'):
@@ -723,15 +732,16 @@ class App:
             elif window['in_class']:
                 overlay('In class', f"{window['label']} until {window['ends_at']}", [('Classes', self._show_classes)])
             else:
-                overlay('Keep this gap free', f"{window['next_label']} at {window['next_time']}",
-                        [('Classes', self._show_classes)])
+                action = (('Classes', self._show_classes) if window.get('boundary') == 'class'
+                          else ('Open Focusdesk', self._show_focus))
+                overlay('Keep this gap free', f"{window['next_label']} at {window['next_time']}", [action])
             return
 
         items = worklog.next_up(self.db, now=now, limit=None if candidate else 1, ready_only=True)
         for item in items:
             if candidate and worklog.candidate_key(candidate) != worklog.candidate_key(item):
                 continue
-            minutes = worklog.suggestion_minutes(item, window, requested)
+            minutes = worklog.suggestion_minutes(item, window, requested, now)
             wid = item['work_id']
             if item['kind'] == 'goal':
                 pending = goals.pending_today(self.db, item['goal_id'])
@@ -753,10 +763,23 @@ class App:
         overlay('Nothing ready in Next Up', 'Capture the result you want to work on.',
                 [('Open Focusdesk', self._show_focus)])
 
-    def start(self, slot=None, overrides=None, sync=False):
+    def switch_task(self, work_id, expected_start, minutes=None):
+        """Keep the old attempt paused until a replacement lease succeeds."""
+        if (self.starting or self.state.get('start') != expected_start
+                or self.state.get('phase') not in ('focus', 'paused')
+                or self.state.get('work_id') == work_id or not self._eligible_work(work_id)):
+            return False
+        if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= MAX_FOCUS_MINUTES):
+            return False
+        if self.state['phase'] == 'focus' and not self.remaining_seconds():
+            return False
+        return bool(self.start(overrides={'work_id': work_id, 'minutes': minutes or self.cfg['minutes']},
+                               switching=expected_start, carry=minutes is None))
+
+    def start(self, slot=None, overrides=None, sync=False, *, switching=None, carry=False):
         if self.starting:
             return
-        if self.state.get('phase') in ('focus', 'paused'):
+        if switching is None and self.state.get('phase') in ('focus', 'paused'):
             self._confirmation('Focus paused' if self.state['phase'] == 'paused' else 'Focus is active', self.cue())
             return
         if self.state.get('phase') == 'break' and self.window:
@@ -767,6 +790,11 @@ class App:
         work_id = overrides.get('work_id', slot.get('work_id'))
         if not slot and 'task' not in overrides and not work_id:
             work_id = self.state.get('work_id') or self.resume_id
+        requested = slot.get('appointment')
+        request = worklog.appointment(self.db, requested) if requested else None
+        if requested and (not request or request['work_id'] != work_id or
+                          request['decision'] not in (*worklog.PENDING_DECISIONS, 'requested')):
+            return
         work = worklog.get(self.db, work_id)
         if work_id and (not work or work['outcome'] == 'Done' or work['waiting_on']):
             self.dashboard()
@@ -774,15 +802,13 @@ class App:
         if work:
             slot = dict(slot, task=work['task'], profile=work['profile'])
             pending = worklog.pending_for(self.db, work_id)
-            if pending and not slot.get('appointment'):
-                slot['appointment'] = pending['key']
         profile = overrides.get('profile', slot.get('profile', self.cfg['profile']))
         minutes = overrides.get('minutes', slot.get('minutes', self.cfg['minutes']))
         task = overrides.get('task', slot.get('task', self.cfg['task']))
         task = task.strip() or 'Focus session'
         if profile == 'closed' and not self._closed_ready():
-            if slot.get('appointment'):
-                worklog.decide(self.db, slot['appointment'], 'offered')
+            if requested:
+                worklog.decide(self.db, requested, 'offered')
                 self.refresh_dashboard()
             overlay(
                 'Closed work needs setup',
@@ -790,15 +816,43 @@ class App:
                 [('Open Setup', self._open_setup)],
             )
             return
+        token = object()
+        self._queued_start = (token, slot.get('appointment'))
         self.starting = True
         self._reminder_until = 0
         self._break_ended_at = 0
         dismiss_popup()
 
         def apply():
+            if not self._queued_start or self._queued_start[0] is not token:
+                return False
             try:
-                reply = self._guard('start', minutes)
+                # GTK may process another action before this idle callback runs.
+                if work_id and worklog.get(self.db, work_id) != work:
+                    if requested and (worklog.appointment(self.db, requested) or {}).get('decision') == 'requested':
+                        worklog.decide(self.db, requested, 'held')
+                    self.refresh_dashboard()
+                    return False
+                if requested and worklog.appointment(self.db, requested) != request:
+                    return False
+                if switching is not None:
+                    if (self.state.get('start') != switching or not self._eligible_work(work_id)
+                            or self.state.get('phase') not in ('focus', 'paused')):
+                        return False
+                    if self.state['phase'] == 'focus' and not self.pause_focus():
+                        return False
+                seconds = self.remaining_seconds() if carry else None
+                reply = self._guard('resume', seconds) if carry else self._guard('start', minutes)
                 now = int(time.time())
+                if switching is not None:
+                    with self.db:
+                        self._close_pause(now)
+                        self.db.execute("UPDATE sessions SET finish=max(start,?), status='stopped' WHERE start=?",
+                                        (now, switching))
+                planned = math.ceil(seconds / 60) if carry else minutes
+                self.recent_finish = None
+                if self.window:
+                    self.window.preserve_ready_form(overrides.get('from_form'))
                 # The legacy primary key uses whole seconds. Never replace a prior attempt.
                 while self.db.execute('SELECT 1 FROM sessions WHERE start=?', (now,)).fetchone():
                     now += 1
@@ -817,7 +871,7 @@ class App:
                 if not work_id:
                     self.db.execute('UPDATE subtasks SET work_id=? WHERE task=? AND work_id IS NULL', (wid, task))
                 worklog.update(self.db, wid, profile=profile)
-                carry = worklog.get(self.db, wid)['action']
+                cue = worklog.get(self.db, wid)['action']
                 self.resume_id = wid
                 self.recovered_id = None
                 self._needs_guard_reconcile = False
@@ -831,30 +885,34 @@ class App:
                     task=task,
                     work_id=wid,
                     extended=False,
-                    carry_note=carry,
+                    carry_note=cue,
                     redirects=0,
                     heartbeat=now,
                 )
                 self._switch_log.clear()
                 self.db.execute(
                     "INSERT INTO sessions(start, finish, task, profile, planned_minutes, work_id, status) VALUES(?,?,?,?,?,?,'active')",
-                    (now, reply['end'], task, profile, minutes, wid),
+                    (now, reply['end'], task, profile, planned, wid),
                 )
                 self.db.commit()
-                if slot.get('appointment'):
-                    worklog.decide(self.db, slot['appointment'], 'protected')
+                if requested:
+                    worklog.decide(self.db, requested, 'protected')
+                elif work and pending and worklog.pending_for(self.db, work_id) == pending:
+                    worklog.decide(self.db, pending['key'], 'protected')
                 self.guard_ok = True
                 self.save()
-                self._enter_focus(minutes, automatic=not manual, notify=not sync, launch=manual)
+                self._enter_focus(planned, automatic=not manual, notify=not sync, launch=manual,
+                                  carried_seconds=seconds)
             except (OSError, ValueError) as e:
-                if slot.get('appointment'):
-                    worklog.decide(self.db, slot['appointment'], 'offered')
+                if requested:
+                    worklog.decide(self.db, requested, 'offered')
                     self.refresh_dashboard()
                 if not sync:
                     overlay('Focus could not start', str(e))
                 else:
                     raise
             finally:
+                self._queued_start = None
                 self.starting = False
             return False
 
@@ -862,6 +920,7 @@ class App:
             apply()
         else:
             GLib.idle_add(apply)
+        return True
 
     @staticmethod
     def _launch_workspace(work):
@@ -989,15 +1048,38 @@ class App:
             now = int(time.time())
             with self.db:
                 self._close_pause(now)
-                self.db.execute('UPDATE sessions SET finish=?, status=? WHERE start=?',
+                self.db.execute('UPDATE sessions SET finish=max(start,?), status=? WHERE start=?',
                                 (now, status, self.state['start']))
         return True
 
-    def finish_early(self):
-        if self.state.get('phase') in ('focus', 'paused') and self._end_attempt('completed'):
-            self.rest(time.time())
+    def finish_early(self, *, take_break=False):
+        if self.state.get('phase') not in ('focus', 'paused') or not self._end_attempt('completed'):
+            return
+        now = time.time()
+        start = self.state['start']
+        gap = self.db.execute('SELECT paused, resumed FROM timer_breaks WHERE session=?', (start,)).fetchone()
+        elapsed = sum(b - a for a, b in worklog.timer_intervals(
+            self.db, start, int(now), *(gap or (None, None)), start, int(now)))
+        if take_break or elapsed >= BREAK_THRESHOLD_MINUTES * 60:
+            self.rest(now)
+            return
+        self.recent_finish = dict(self.state, elapsed=elapsed)
+        self.state = {}
+        self.save()
+        dismiss_popup()
+
+    def take_recent_break(self):
+        if self.recent_finish and not self.state and not self.starting:
+            self.state, self.recent_finish = self.recent_finish, None
+            self.rest(time.time(), notify=False)
 
     def stop(self):
+        if self._queued_start:
+            _, key = self._queued_start
+            self._queued_start = None
+            self.starting = False
+            if key and (worklog.appointment(self.db, key) or {}).get('decision') == 'requested':
+                worklog.decide(self.db, key, 'held')
         if not self._end_attempt('stopped'):
             return
         self.resume_id = None
@@ -1005,6 +1087,7 @@ class App:
         self._needs_guard_reconcile = False
         self._recovery_status_hb = None
         self.state = {}
+        self.recent_finish = None
         self._break_ended_at = 0
         self.save()
         dismiss_popup()
@@ -1017,8 +1100,14 @@ class App:
                 (self.state['start'],),
             )
             self.db.commit()
-        n, _ = completed_sessions_today(self.db)
-        long_break = bool(n and n % 4 == 0)
+        # Only substantial attempts count toward a long break.
+        midnight = int(dt.datetime.combine(dt.date.today(), dt.time.min).timestamp())
+        attempts = self.db.execute('''SELECT start, finish, paused, resumed FROM sessions
+            LEFT JOIN timer_breaks ON session=start WHERE start>=? AND status='completed'
+            AND coalesce(outcome,'')!=?''', (midnight, "Didn't start"))
+        qualifying = [s for s, f, p, r in attempts if sum(b - a for a, b in
+                      worklog.timer_intervals(self.db, s, f, p, r, s, int(now))) >= BREAK_THRESHOLD_MINUTES * 60]
+        long_break = self.state.get('start') in qualifying and len(qualifying) % 4 == 0
         minutes = self.cfg['break_minutes'] * (3 if long_break else 1)
         self.state.update(
             phase='break',
@@ -1034,9 +1123,16 @@ class App:
 
         def log(outcome):
             if self.state.get('phase') == 'break' and self.state.get('start') == start:
-                self.update_session(start, outcome=outcome)
+                if self.window:
+                    self.window.record_outcome(start, outcome)
+                else:
+                    self.update_session(start, outcome=outcome)
 
-        actions = [('Log result', self._show_focus)]
+        def end_break():
+            if self.state.get('start') == start:
+                self.skip_break()
+
+        actions = [('Log result', self._show_focus), ('End break', end_break)]
         if not self.state.get('extended'):
             actions.append(('Finish step · 5 min', self.extend))
         overlay(
@@ -1091,7 +1187,7 @@ class App:
         if self._viewing_focus() or now < self._reminder_until:
             return
         when = dt.datetime.fromtimestamp(now)
-        window = academics.suggestion_window(self.db, when)
+        window = planning.suggestion_window(self.db, when, self.cfg['schedule'])
         requested = self.cfg['minutes']
         minutes = academics.fit_focus_minutes(window, requested)
         if not minutes:
@@ -1103,7 +1199,7 @@ class App:
             actions.append((f'Continue · {minutes} min',
                             lambda: self.start_after_break(work_id=item['id'], minutes=minutes)))
         if candidates and (not item or candidates[0]['work_id'] != item['id']):
-            next_minutes = worklog.suggestion_minutes(candidates[0], window, requested)
+            next_minutes = worklog.suggestion_minutes(candidates[0], window, requested, when)
             if next_minutes:
                 actions.append((f'Start next · {next_minutes} min',
                                 lambda: self.start_next(candidate=candidates[0], minutes=requested)))
@@ -1122,12 +1218,14 @@ class App:
     def start_after_break(self, *, work_id=None, minutes=None):
         work_id = work_id or self.state.get('work_id') or self.resume_id
         if self._continuable(work_id, time.time()):
-            window = academics.suggestion_window(self.db)
+            window = planning.suggestion_window(self.db, None, self.cfg['schedule'])
             minutes = academics.fit_focus_minutes(window, minutes or self.cfg['minutes'])
             if minutes:
                 self.start(overrides={'work_id': work_id, 'minutes': minutes})
-            else:
+            elif window.get('in_class') or window.get('boundary') == 'class':
                 self._show_classes()
+            else:
+                self._show_focus()
         else:
             self._show_focus()
 
@@ -1180,6 +1278,8 @@ class App:
             if self.recovered_id == work_id:
                 self.recovered_id = None
             if changes.get('outcome') == 'Done':
+                if self.recent_finish and self.recent_finish['work_id'] == work_id:
+                    self.recent_finish = None
                 self._break_ended_at = 0
         if self.state.get('phase') and self.state.get('work_id') == work_id:
             item = worklog.get(self.db, work_id)
@@ -1258,7 +1358,7 @@ class App:
                 current.append(value)
                 data[key] = current
 
-        self.update_config(apply)
+        return self.update_config(apply)
 
     def drain_inbox(self):
         changed = False
@@ -1321,7 +1421,7 @@ class App:
             elapsed = now - self._break_ended_at
             if (120 <= elapsed <= 300 and not self._viewing_focus() and self._can_prompt(now)
                     and self._continuable(self.resume_id, now)
-                    and academics.fit_focus_minutes(academics.suggestion_window(self.db, now), 10)):
+                    and academics.fit_focus_minutes(planning.suggestion_window(self.db, now, self.cfg['schedule']), 10)):
                 self._reminder_until = now + 20
                 self._break_ended_at = 0
                 overlay(
@@ -1409,14 +1509,15 @@ class App:
                              slot.get('profile', self.cfg['profile']),
                              'goal reminder' if slot.get('goal_id') else 'schedule',
                              slot.get('action', ''), slot.get('resource', ''), goal_id=slot.get('goal_id'))
-        worklog.book(self.db, wid, int(planned.timestamp()), slot.get('automatic', True), key)
+        worklog.book(self.db, wid, int(planned.timestamp()), slot.get('automatic', True), key,
+                     minutes=10 if slot.get('goal_id') else slot.get('minutes'))
         return worklog.appointment(self.db, key)
 
     def schedule_action(self, key, action, slot=None):
         appt = self.prepare_slot(key, slot) if slot else worklog.appointment(self.db, key)
         if not appt or appt['decision'] not in worklog.PENDING_DECISIONS:
             return
-        if action == 'requested' and (self.state.get('phase') == 'focus' or self.starting):
+        if action == 'requested' and (self.state.get('phase') in ('focus', 'paused') or self.starting):
             return
         item = worklog.get(self.db, appt['work_id'])
         if not item or item['waiting_on'] or item['outcome'] == 'Done':
@@ -1429,8 +1530,8 @@ class App:
         self.refresh_dashboard()
         if action == 'requested':
             request = {'work_id': appt['work_id'], 'appointment': key}
-            if '/goal-' in key:
-                request['minutes'] = 10
+            if appt['minutes'] or '/goal-' in key:
+                request['minutes'] = appt['minutes'] or 10
             self.start(request)
 
     def _offer(self, appt, title, duration=45):
@@ -1445,8 +1546,8 @@ class App:
                 message += '\n' + steps[0]['title']
         mode = 'Automatic protection' if appt['automatic'] else 'Reminder only'
         profile = 'Closed work' if item['profile'] == 'closed' else 'Research'
-        if '/goal-' in key:
-            profile += '  ·  10 min'
+        focus_minutes = appt['minutes'] or (10 if '/goal-' in key else self.cfg['minutes'])
+        profile += f'  ·  {focus_minutes} min'
         actions = [('Start now', lambda: self.schedule_action(key, 'requested'))]
         if (item.get('resource') or '').strip():
             def open_and_start():
@@ -1454,7 +1555,7 @@ class App:
                 self.schedule_action(key, 'requested')
             actions.append(('Open work', open_and_start))
         actions.extend([
-            ('Snooze 10 min', lambda: self.schedule_action(key, 'snoozed')),
+            ('Auto-start in 10 min' if appt['automatic'] else 'Snooze 10 min', lambda: self.schedule_action(key, 'snoozed')),
             ('Skip', lambda: self.schedule_action(key, 'skipped')),
         ])
         task, _, step = message.partition('\n')
@@ -1549,6 +1650,10 @@ class App:
                 worklog.decide(self.db, key, 'cancelled')
                 changed = True
                 continue
+            if item['course_id'] and (academics.get_course(self.db, item['course_id']) or {}).get('archived'):
+                worklog.decide(self.db, key, 'cancelled')
+                changed = True
+                continue
             if '/' in key:
                 slot = next((s for s in slots if slot_identifier(s) == key.split('/')[1]
                              and s.get('enabled', True)), None)
@@ -1611,7 +1716,7 @@ class App:
     def _drain_commands(self):
         while True:
             try:
-                cmd = self.cmd.recv(512).decode().strip()
+                cmd = self.cmd.recv(1024).decode(errors='replace').strip()
             except BlockingIOError:
                 break
             if cmd in ('dashboard', 'start', 'stop'):
@@ -1680,6 +1785,7 @@ class App:
         self.drain_inbox()
 
         phase = self.state.get('phase', 'ready')
+        handoff = None
         end = self.state.get('end', 0)
         if phase == 'focus' and (now - self.last_guard >= 4 or now >= end):
             self.last_guard = now
@@ -1726,7 +1832,7 @@ class App:
         elif phase == 'break' and now >= end:
             self.clear()
             if now - end < 120 and gap < 120:
-                self._break_handoff(now, end)
+                handoff = end
 
         if self.state.get('phase') == 'focus' and now < self.state.get('end', 0) and self.guard_ok:
             if now - self.state.get('heartbeat', 0) >= 15:
@@ -1775,6 +1881,8 @@ class App:
         self._update_timer()
         self.sample(now)
         self.schedule(dt.datetime.fromtimestamp(now), gap)
+        if handoff and not self.starting and not self.state:
+            self._break_handoff(now, handoff)
 
         if int(now) != self._last_ui_sec:
             self._last_ui_sec = int(now)
@@ -1919,7 +2027,7 @@ def _send_daemon_cmd(cmd):
         return 1
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
-            s.sendto(cmd.encode()[:512], str(sock_path))
+            s.sendto(cmd.encode(), str(sock_path))
         return 0
     except OSError as e:
         print(

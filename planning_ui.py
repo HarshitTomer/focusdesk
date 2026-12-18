@@ -78,7 +78,7 @@ def _block_row(block, eligible, on_start, *, can_start_early=False):
         text_box.pack_start(label(f'Next · {step}', 'fd-muted', max_chars=52), False, False, 0)
 
     row.pack_start(text_box, True, True, 0)
-    if (eligible or can_start_early) and on_start is not None:
+    if (eligible or can_start_early) and on_start is not None and not item.get('not_before'):
         btn_style = 'fd-pill-active' if eligible else 'fd-plain'
         caption = 'Start' if eligible else 'Start early'
         row.pack_end(button(caption, lambda: on_start(block), btn_style), False, False, 0)

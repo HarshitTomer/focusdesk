@@ -16,7 +16,7 @@ configdir="${XDG_CONFIG_HOME:-$HOME/.config}"
 datadir="${XDG_DATA_HOME:-$HOME/.local/share}"
 tmpdir=$(mktemp -d)
 trap 'rm -rf -- "$tmpdir"' EXIT
-echo 'Installing the Focusdesk guard for this account. Proposed schedule: weekdays 09:30 local time, 25 minutes. Edit settings from the dashboard.'
+echo 'Installing the Focusdesk guard for this account. New installs get a weekday reminder at 09:30 local time. Automatic protection is opt-in. Edit settings from the dashboard.'
 sudo apt-get install -y python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 gir1.2-ayatanaappindicator3-0.1
 sudo install -d -m 755 "$target" "$target/extension" "$target/firefox" /etc/focusdesk /usr/local/bin
 sudo install -m 644 academics.py academics_ui.py core.py cosmic.py date_time_ui.py guard.py goal_ui.py goals.py planning.py planning_ui.py ui.py worklog.py study.py version.py "$target/"

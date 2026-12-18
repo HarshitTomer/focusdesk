@@ -73,6 +73,7 @@ def migrate(db):
     """)
     study.migrate(db)
     for table, column, spec in (
+        ('appointments', 'minutes', 'INTEGER'),
         ('sessions', 'work_id', 'INTEGER'),
         ('sessions', 'result', "TEXT DEFAULT ''"),
         ('subtasks', 'work_id', 'INTEGER'),
@@ -288,7 +289,7 @@ def list_work(db, since=0, today=None, goal_id=None, course_id=None):
     course_join = 'LEFT JOIN courses c ON c.id=w.course_id' if has_courses else ''
     items = rows(db, f"""
         SELECT w.*, count(s.start) AS timers, g.name AS goal_name,
-            a.key AS appointment, a.planned, a.due AS reminder_due, a.automatic, a.decision,
+            a.key AS appointment, a.planned, a.due AS reminder_due, a.automatic, a.decision, a.minutes AS reminder_minutes,
             d.day AS study_date, d.routine AS routine, d.planned AS study_start, d.deadline
             {course_cols}
         FROM work_items w LEFT JOIN sessions s ON s.work_id=w.id
@@ -349,13 +350,15 @@ def summary(db, since):
     return text
 
 
-def book(db, work_id, planned, automatic, key=None):
+def book(db, work_id, planned, automatic, key=None, *, minutes=None):
+    if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= 360):
+        raise ValueError('Choose a focus time from 1 to 360 minutes.')
     key = key or uuid.uuid4().hex
     with db:
         db.execute(f"""UPDATE appointments SET decision='replaced' WHERE work_id=?
                       AND decision IN {PENDING_SQL}""", (work_id, *PENDING_DECISIONS))
-        db.execute('INSERT INTO appointments(key, work_id, planned, due, automatic) VALUES (?,?,?,?,?)',
-                   (key, work_id, planned, planned, int(automatic)))
+        db.execute('INSERT INTO appointments(key, work_id, planned, due, automatic, minutes) VALUES (?,?,?,?,?,?)',
+                   (key, work_id, planned, planned, int(automatic), minutes))
     return key
 
 
@@ -575,14 +578,20 @@ def _apply_manual_order(result, order):
     return ordered
 
 
-def suggestion_minutes(item, window, minutes):
+def suggestion_minutes(item, window, minutes, now=None):
     from academics import fit_focus_minutes
 
+    if item.get('due_at') and now:
+        until = int((item['due_at'] - now.timestamp()) // 60)
+        if until > 0:
+            minutes = min(minutes, until)
     remaining = item.get('remaining_minutes')
-    return fit_focus_minutes(window, min(minutes, remaining) if remaining else minutes)
+    if remaining:
+        minutes = min(minutes, remaining)
+    return fit_focus_minutes(window, minutes)
 
 
-def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True):
+def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True, planning=False):
     """Build a deduplicated, urgency-ranked queue across work items, assessments, and goals."""
     if limit is not None and limit <= 0:
         return []
@@ -643,11 +652,14 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True):
     for w in list_work(db):
         if w['outcome'] == 'Done':
             continue
-        # A manual pick can start a future plan. The one-key shortcut must
-        # respect skips and snoozes, including linked assessment/goal entries.
-        if ready_only and (w['decision'] in ('skipped', 'cancelled')
-                           or (w['decision'] in ('planned', 'snoozed') and w['reminder_due'] > now_ts)
-                           or assessment_by_work.get(w['id'], {}).get('score') is not None):
+        # A skipped notification is not a decision to hide a real task.
+        linked_a = assessment_by_work.get(w['id'])
+        due_at = academics.effective_deadline(w, linked_a) if has_assessments else w['due_at']
+        future = w['decision'] in ('planned', 'snoozed') and w['reminder_due'] > now_ts
+        generated = w['source'] in ('schedule', 'goal reminder') and not w['timers'] and not w['outcome']
+        if ready_only and ((generated and w['decision'] in ('skipped', 'cancelled'))
+                           or (future and not (planning and due_at))
+                           or (linked_a and linked_a.get('score') is not None)):
             open_work_ids.add(w['id'])
             if w['source'] == 'goal reminder' and w['planned'] and dt.date.fromtimestamp(w['planned']) == today:
                 deferred_goals.add(w['goal_id'])
@@ -668,15 +680,6 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True):
             continue
 
         open_work_ids.add(w['id'])
-        linked_a = assessment_by_work.get(w['id'])
-        due_at = w.get('due_at')
-        if due_at is None and linked_a and linked_a.get('due_day'):
-            clock = linked_a['due_time'] or '23:59'
-            due_at = int(dt.datetime.combine(
-                dt.date.fromisoformat(linked_a['due_day']),
-                dt.time.fromisoformat(clock),
-            ).timestamp())
-
         planned = w.get('reminder_due') or w.get('planned')
         if (w['source'] in ('schedule', 'goal reminder') and planned
                 and dt.date.fromtimestamp(planned) < today and not w['timers'] and not w['outcome']):
@@ -745,6 +748,8 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True):
             'action': w.get('action') or '',
             'resource': resource,
             'urgency': urgency,
+            'due_at': due_at,
+            'not_before': w['reminder_due'] if future else None,
         }))
 
     for a in assessments:
@@ -796,10 +801,12 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True):
             'action': f"Review syllabus and solve one past problem for {a['title']}",
             'resource': (course.get('resource') or '').strip() if course else '',
             'urgency': urgency,
+            'due_at': due_at,
         }))
 
+    linked_goals = {item['goal_id'] for _, src, item in candidates if src != 'goal reminder'}
     for g in goal_reports:
-        if not g['current'] or g['met'] or g['id'] in deferred_goals:
+        if not g['current'] or g['met'] or g['id'] in deferred_goals or g['id'] in linked_goals:
             continue
         if g['period'] == 'daily' and not g['due']:
             continue
@@ -829,6 +836,8 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True):
     goal_kind_seen = set()
 
     for _skey, src, entry in candidates:
+        if src == 'goal reminder' and entry['goal_id'] in linked_goals:
+            continue
         wid = entry['work_id']
         aid = entry['assessment_id']
         gid = entry['goal_id']
@@ -858,3 +867,56 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True):
     if respect_order:
         result = _apply_manual_order(result, _next_up_order(db))
     return result[:limit]
+
+
+def reversible(db, tables, action):
+    """Return a one-step undo for a synchronous edit, retaining only changed rows.
+
+    Tables and optional filters are internal constants. Refuse stale restores
+    rather than replacing subsequent edits or rearming an elapsed reminder.
+    """
+    import sqlite3
+
+    def snapshot(table):
+        where, args = tables[table] if isinstance(tables, dict) else ('1', ())
+        return {row[0]: row[1:] for row in db.execute(
+            f'SELECT rowid, * FROM {table} WHERE {where}', args)}
+
+    before = {table: snapshot(table) for table in tables}
+    action()
+    changes = []
+    for table, original in before.items():
+        after = snapshot(table)
+        for key in original.keys() | after.keys():
+            if original.get(key) != after.get(key):
+                changes.append((table, key, original.get(key), after.get(key)))
+
+    def undo():
+        try:
+            with db:
+                for table, key, old, new in changes:
+                    current = db.execute(f'SELECT * FROM {table} WHERE rowid=?', (key,)).fetchone()
+                    if current != new:
+                        return False
+                    if table == 'appointments' and old:
+                        previous = appointment(db, old[0])
+                        if not previous or pending_for(db, previous['work_id']):
+                            return False
+                for table, key, old, new in changes:
+                    if old is None:
+                        db.execute(f'DELETE FROM {table} WHERE rowid=?', (key,))
+                    elif new is None:
+                        marks = ','.join('?' for _ in old)
+                        db.execute(f'INSERT INTO {table} VALUES ({marks})', old)
+                    else:
+                        columns = [r[1] for r in db.execute(f'PRAGMA table_info({table})')]
+                        values = dict(zip(columns, old))
+                        if table == 'appointments' and values['due'] <= time.time():
+                            values['decision'] = 'held'
+                        fields = ','.join(f'{col}=?' for col in columns)
+                        db.execute(f'UPDATE {table} SET {fields} WHERE rowid=?', (*values.values(), key))
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+    return undo if changes else None

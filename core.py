@@ -19,6 +19,7 @@ DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'fo
 SYSTEM_DOMAINS = Path('/etc/focusdesk/domains')
 MAX_FOCUS_MINUTES = 360
 MAX_BREAK_MINUTES = 120
+BREAK_THRESHOLD_MINUTES = 10
 
 BASE = {
     'profile': 'research',
@@ -26,7 +27,7 @@ BASE = {
     'break_minutes': 5,
     'idle_minutes': 3,
     'daily_goal_minutes': 120,
-    'stop_cooldown_seconds': 8,
+    'stop_cooldown_seconds': 0,
     'halfway_nudge': False,
     'winddown_nudge': False,
     'drift_alerts': False,
@@ -57,6 +58,7 @@ BASE = {
             'task': 'Advance my current research task',
             'profile': 'research',
             'enabled': True,
+            'automatic': False,
         }
     ],
 }
@@ -128,7 +130,7 @@ def validate_config(raw):
         raise ValueError('Idle minutes must be between 1 and 30')
     if type(c.get('daily_goal_minutes', 120)) is not int or not 15 <= c.get('daily_goal_minutes', 120) <= 600:
         raise ValueError('Daily goal minutes must be between 15 and 600')
-    if type(c.get('stop_cooldown_seconds', 8)) is not int or not 0 <= c.get('stop_cooldown_seconds', 8) <= 30:
+    if type(c['stop_cooldown_seconds']) is not int or not 0 <= c['stop_cooldown_seconds'] <= 30:
         raise ValueError('Stop cooldown seconds must be between 0 and 30')
     for flag in ('halfway_nudge', 'winddown_nudge', 'drift_alerts', 'quiet_popups', 'focus_overlays',
                  'hide_on_focus_start', 'minimize_browsers_in_closed', 'pause_auto_during_classes'):

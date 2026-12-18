@@ -162,7 +162,7 @@ class AppIntegrationTests(unittest.TestCase):
         parked = core.list_park_items(self.app.db)
         self.assertEqual(parked[0]['text'], 'Check email later')
 
-        self.app.finish_early()
+        self.app.finish_early(take_break=True)
         self.assertEqual(self.app.state['phase'], 'break')
         sessions = core.recent_sessions(self.app.db)
         self.assertEqual(sessions[0]['status'], 'completed')
@@ -184,7 +184,7 @@ class AppIntegrationTests(unittest.TestCase):
         self.app.advance()
         web = json.loads((self.run / 'web.json').read_text())
         self.assertEqual(web['next_step'], 'Compare results')
-        self.app.finish_early()
+        self.app.finish_early(take_break=True)
         self.assertEqual(worklog.get(self.app.db, first)['outcome'], '')
         self.app.update_session(self.app.state['start'], result='private notes', outcome='Progress')
         self.app.skip_break()
@@ -198,7 +198,7 @@ class AppIntegrationTests(unittest.TestCase):
     def test_break_continue_preserves_work_and_previous_attempt(self):
         self.app.start(slot={'task': 'Scheduled task'}, sync=True)
         wid = self.app.state['work_id']
-        self.app.finish_early()
+        self.app.finish_early(take_break=True)
         self.app.update_session(self.app.state['start'], outcome='Progress', note='Check units', result='Plot saved')
         self.app.cfg['task'] = 'Another task'
         self.app.cfg['profile'] = 'closed'
@@ -208,7 +208,7 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertEqual(self.app.state['work_id'], wid)
         self.assertEqual(self.app.state['profile'], 'research')
         self.assertEqual(self.app.cue(), 'Check units')
-        self.app.finish_early()
+        self.app.finish_early(take_break=True)
         self.app.update_session(self.app.state['start'], outcome="Didn't start")
         self.assertEqual(core.recent_sessions(self.app.db)[1]['result'], 'Plot saved')
         self.assertEqual(worklog.get(self.app.db, wid)['result'], 'Plot saved')
@@ -270,7 +270,7 @@ class AppIntegrationTests(unittest.TestCase):
             app.start()
             app.extend_focus()
             popup.assert_not_called()
-            app.finish_early()
+            app.finish_early(take_break=True)
             popup.assert_called_once()
             popup.reset_mock()
             app.skip_break()
@@ -381,7 +381,7 @@ class AppIntegrationTests(unittest.TestCase):
             self.assertTrue(popup.call_args.kwargs['transition'])
             self.assertIn('Open work', dict(popup.call_args.args[2]))
             self.assertEqual(popup.call_args.kwargs['step'], 'Load data')
-            app.finish_early()
+            app.finish_early(take_break=True)
             shortcuts = dict(popup.call_args.kwargs['shortcuts'])
             self.assertEqual(list(shortcuts), ['Done', 'Progress', 'Blocked'])
             shortcuts['Progress']()
@@ -392,6 +392,7 @@ class AppIntegrationTests(unittest.TestCase):
 
     def test_named_next_rechecks_identity_and_readiness(self):
         app = self.app
+        app.cfg['schedule'] = []
         now = dt.datetime.combine(dt.date.today(), dt.time(9))
         wid = worklog.create(app.db, 'Lab', 'research')
         named = worklog.next_up(app.db, now=now, ready_only=True)[0]
@@ -437,7 +438,7 @@ class AppIntegrationTests(unittest.TestCase):
         ready = worklog.create(app.db, 'Ready', 'closed')
         with patch.object(app, 'start') as start, patch.object(desk, 'overlay') as popup:
             app.start_next(now)
-            start.assert_called_once_with(overrides={'work_id': ready, 'minutes': 15})
+            start.assert_called_once_with(overrides={'work_id': ready, 'minutes': 10})
             app.start_next(now + dt.timedelta(minutes=19))
             app.start_next(now + dt.timedelta(minutes=35))
             self.assertEqual(start.call_count, 1)
@@ -570,7 +571,7 @@ class AppIntegrationTests(unittest.TestCase):
         with patch('desk.time.time', return_value=now):
             app.start(overrides={'task': 'A', 'goal_id': gid}, sync=True)
         with patch('desk.time.time', return_value=now + 60):
-            app.finish_early()
+            app.finish_early(take_break=True)
         with patch('desk.time.time', return_value=now + 180):
             app.extend()
         with patch('desk.time.time', return_value=now + 240):
@@ -608,7 +609,7 @@ class AppIntegrationTests(unittest.TestCase):
             clock.return_value += 29
             app.pause_focus()
             clock.return_value += 41
-            app.finish_early()
+            app.finish_early(take_break=True)
             self.assertEqual(app.state['phase'], 'break')
             clock.return_value += 90
             app.extend()

@@ -201,7 +201,7 @@ class WorkLogTests(unittest.TestCase):
             'assessment_id', 'course_id', 'profile', 'action', 'resource', 'urgency',
         }
         for item in items:
-            self.assertEqual(set(item.keys()), expected_keys)
+            self.assertEqual(set(item) - {'due_at', 'not_before'}, expected_keys)
 
         # Check deduplication:
         # - aid_soon has prep_wid, so only prep_wid appears (not a separate assessment candidate)

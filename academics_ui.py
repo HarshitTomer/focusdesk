@@ -548,6 +548,7 @@ class TimetablePage(Gtk.ScrolledWindow):
         if (event and event.type == Gdk.EventType.BUTTON_RELEASE and event.get_button()[1] == 1
                 and event.get_state()[1] & Gdk.ModifierType.SHIFT_MASK and not occ.get('cancelled')):
             if occ.get('attendance_status') != 'Present':
+                self.win._forget_undo()
                 self._undo_mark = (occ, 'Present')
             self.app.mark_class_attendance(occ, 'Present', note=occ.get('attendance_note', ''))
         else:
@@ -562,6 +563,7 @@ class TimetablePage(Gtk.ScrolledWindow):
             status = ''
         if self.week_offset == 0 and self.unmarked_expanded:
             self._review_index = self._outstanding.get(self._occ_key(occ))
+        self.win._forget_undo()
         self._undo_mark = (occ, status)
         self._apply_mark(occ, status)
 
@@ -639,21 +641,22 @@ class TimetablePage(Gtk.ScrolledWindow):
             self.edit_slot(academics.get_slot(self.db, occ['slot_id']))
             return
         if res == 3 and occ.get('override_id'):
-            academics.remove_override(self.db, occ['override_id'])
+            self.win.reversible('Extra class removed', ('class_overrides', 'attendance_log'),
+                                lambda: academics.remove_override(self.db, occ['override_id']))
             self.win.refresh_all()
             return
         if res == Gtk.ResponseType.OK:
-            if not chosen:
-                academics.clear_attendance(
-                    self.db, occ['course_id'], occ['day'], occ['start_time'],
-                    kind=occ['kind'], slot_id=occ.get('slot_id'), override_id=occ.get('override_id')
-                )
-            else:
-                academics.mark_attendance(
-                    self.db, occ['course_id'], occ['day'], occ['start_time'], occ['end_time'],
-                    kind=occ['kind'], status=chosen, note=note,
-                    slot_id=occ.get('slot_id'), override_id=occ.get('override_id')
-                )
+            def save_mark():
+                if not chosen:
+                    academics.clear_attendance(
+                        self.db, occ['course_id'], occ['day'], occ['start_time'],
+                        kind=occ['kind'], slot_id=occ.get('slot_id'), override_id=occ.get('override_id'))
+                else:
+                    academics.mark_attendance(
+                        self.db, occ['course_id'], occ['day'], occ['start_time'], occ['end_time'],
+                        kind=occ['kind'], status=chosen, note=note,
+                        slot_id=occ.get('slot_id'), override_id=occ.get('override_id'))
+            self.win.reversible('Attendance updated', ('attendance_log', 'class_overrides'), save_mark)
             self.win.refresh_all()
 
     def _open_uri(self, raw):
@@ -720,7 +723,8 @@ class TimetablePage(Gtk.ScrolledWindow):
         while True:
             resp = dlg.run()
             if resp == 1 and sid:
-                academics.remove_slot(self.db, sid)
+                self.win.reversible('Class slot removed', ('class_slots', 'class_overrides', 'attendance_log'),
+                                    lambda: academics.remove_slot(self.db, sid))
                 break
             if resp != Gtk.ResponseType.OK:
                 dlg.destroy()
@@ -806,14 +810,21 @@ class TimetablePage(Gtk.ScrolledWindow):
         day_e = DatePicker(dt.date.today().isoformat())
         note_e = Gtk.Entry(text='Holiday', placeholder_text='Reason (optional)')
         error = label('')
-        for w in (label('Date'), day_e, label('Reason'), note_e, error):
+        for w in (label('Date'), day_e, label('Reason'), note_e,
+                  label('Only unmarked classes will change. Saved attendance and notes are kept.'), error):
             area.add(w)
         dlg.show_all()
         while dlg.run() == Gtk.ResponseType.OK:
             try:
                 day = dt.date.fromisoformat(day_e.get_text().strip())
-                cnt = academics.cancel_day(self.db, day, note=note_e.get_text().strip() or 'Holiday')
-                self.win.feedback('Day marked cancelled', f'{cnt} class(es) on {day.isoformat()} excluded from attendance.')
+                classes = academics.day_classes(self.db, day, include_cancelled=False)
+                count = sum(not o['attendance_status'] and not o['attendance_note'] for o in classes)
+                if count:
+                    self.win.reversible(f'Holiday · {count} classes cancelled on {day}',
+                                        ('attendance_log', 'class_overrides'),
+                                        lambda: academics.cancel_day(self.db, day, note_e.get_text().strip() or 'Holiday'))
+                else:
+                    self.win.feedback('No changes', 'No unmarked classes on this day.')
                 break
             except ValueError:
                 error.set_text('Choose a valid date.')
@@ -1000,7 +1011,7 @@ class CoursesPage(Gtk.ScrolledWindow):
         academics.ensure_course_goal(self.db, cid)
         self.win.refresh_all()
 
-    def _start_study(self, course, topic=None):
+    def _start_study(self, course, topic=None, minutes=None):
         task = f"{course['short']} · {topic['title']}" if topic else f"{course['short']} · Study"
         action = f"Review {topic['title']}" if topic else f"Open latest lecture notes for {course['short']}"
         self.win.start_course_work(
@@ -1009,7 +1020,7 @@ class CoursesPage(Gtk.ScrolledWindow):
             action=action,
             resource=(topic['resource'] if topic else '') or course['resource'],
             kind='study',
-            minutes=None if topic else 10,
+            minutes=minutes if topic else 10,
         )
 
     def _open_uri(self, raw):
@@ -1050,7 +1061,7 @@ class CoursesPage(Gtk.ScrolledWindow):
             row.pack_start(st_btn, False, False, 0)
             row.pack_start(label(t['title'], 'fd-goal-line' if t['status'] == 'in_class' else 'fd-muted'), True, True, 0)
             if not self.app.state and not course['archived']:
-                row.pack_end(button('Start 10m', lambda c=course, top=t: self._start_study(c, top), 'fd-mini'), False, False, 0)
+                row.pack_end(button('Start 10m', lambda c=course, top=t: self._start_study(c, top, minutes=10), 'fd-mini'), False, False, 0)
             row.pack_end(button('×', lambda tid=t['id']: self._delete_topic(tid), 'fd-mini'), False, False, 0)
             box.add(row)
         expander.add(box)
@@ -1061,7 +1072,7 @@ class CoursesPage(Gtk.ScrolledWindow):
         self.win.refresh_all()
 
     def _delete_topic(self, tid):
-        academics.delete_topic(self.db, tid)
+        self.win.reversible('Topic removed', ('course_topics',), lambda: academics.delete_topic(self.db, tid))
         self.win.refresh_all()
 
     def _bulk_topics_dialog(self, cid):
@@ -1180,7 +1191,8 @@ class CoursesPage(Gtk.ScrolledWindow):
         while True:
             resp = dlg.run()
             if resp == 1 and aid:
-                academics.delete_assessment(self.db, aid)
+                self.win.reversible('Assessment removed', ('assessments',),
+                                    lambda: academics.delete_assessment(self.db, aid))
                 break
             if resp != Gtk.ResponseType.OK:
                 dlg.destroy()
@@ -1304,7 +1316,22 @@ class CoursesPage(Gtk.ScrolledWindow):
                 self.show_archived = False
                 break
             if resp == 2 and cid:
-                academics.delete_course(self.db, cid)
+                confirm = Gtk.MessageDialog(transient_for=dlg, modal=True, message_type=Gtk.MessageType.WARNING,
+                                            text=f"Delete {item['name']}?")
+                counts = [self.db.execute(f'SELECT count(*) FROM {table} WHERE course_id=?', (cid,)).fetchone()[0]
+                          for table in ('attendance_log', 'course_topics', 'assessments', 'class_slots')]
+                confirm.format_secondary_text(
+                    f'Remove {counts[0]} attendance records, {counts[1]} topics, {counts[2]} assessments '
+                    f'and {counts[3]} slots. Tasks will be unlinked. Archive to keep course data.')
+                confirm.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Delete course', Gtk.ResponseType.OK)
+                confirm.set_default_response(Gtk.ResponseType.CANCEL)
+                confirmed = confirm.run() == Gtk.ResponseType.OK
+                confirm.destroy()
+                if not confirmed:
+                    continue
+                self.win.reversible('Course removed', ('courses', 'class_slots', 'class_overrides', 'attendance_log',
+                                                       'course_topics', 'assessments', 'work_items'),
+                                    lambda: academics.delete_course(self.db, cid))
                 break
             if resp != Gtk.ResponseType.OK:
                 dlg.destroy()
@@ -1364,6 +1391,10 @@ class TasksPage(Gtk.ScrolledWindow):
         self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
     def refresh(self):
+        # A minute tick rebuilds the rows. Keep keyboard focus on the same task.
+        focus = self.win.get_focus()
+        focused = getattr(focus, '_task_control', None)
+        replacement = None
         for child in self.box.get_children():
             child.destroy()
         courses = academics.all_courses(self.db, include_archived=False)
@@ -1415,9 +1446,9 @@ class TasksPage(Gtk.ScrolledWindow):
         now = int(time.time())
         soon = now + 48 * 3600
         groups = [
-            ('Overdue & due within 48h', [i for i in items if i['outcome'] != 'Done' and i['due_at'] and i['due_at'] <= soon]),
-            ('Upcoming', [i for i in items if i['outcome'] != 'Done' and i['due_at'] and i['due_at'] > soon]),
-            ('Backlog', [i for i in items if i['outcome'] != 'Done' and not i['due_at']]),
+            ('Overdue & due within 48h', [i for i in items if i['outcome'] != 'Done' and i['effective_due'] and i['effective_due'] <= soon]),
+            ('Upcoming', [i for i in items if i['outcome'] != 'Done' and i['effective_due'] and i['effective_due'] > soon]),
+            ('Backlog', [i for i in items if i['outcome'] != 'Done' and not i['effective_due']]),
             ('Completed', [i for i in items if i['outcome'] == 'Done']),
         ]
         for heading, group in groups:
@@ -1427,9 +1458,17 @@ class TasksPage(Gtk.ScrolledWindow):
             card.get_style_context().add_class('fd-card')
             card.add(label(f'{heading} · {len(group)}', 'fd-section'))
             for item in group:
-                card.pack_start(self._task_row(item, now), False, False, 0)
+                row = self._task_row(item, now)
+                for control in row.get_children():
+                    if isinstance(control, Gtk.Button):
+                        control._task_control = (item['id'], control.get_label())
+                        if control._task_control == focused:
+                            replacement = control
+                card.pack_start(row, False, False, 0)
             self.box.pack_start(card, False, False, 0)
         self.box.show_all()
+        if replacement:
+            replacement.grab_focus()
 
     def show_course(self, course_id):
         self.filter_course = course_id
@@ -1458,8 +1497,8 @@ class TasksPage(Gtk.ScrolledWindow):
         steps = core.list_subtasks(self.db, item['task'], only_open=False, work_id=item['id'])
         done_steps = sum(s['done'] for s in steps)
         meta = []
-        if item.get('due_at'):
-            meta.append(due_text(item['due_at'], now=now))
+        if item.get('effective_due'):
+            meta.append(due_text(item['effective_due'], now=now))
         if item.get('reminder_due') and item['decision'] in worklog.PENDING_DECISIONS:
             reminder = dt.datetime.fromtimestamp(item['reminder_due'])
             mode = 'Auto start' if item['automatic'] else 'Reminder'
@@ -1492,7 +1531,7 @@ class TasksPage(Gtk.ScrolledWindow):
             elif not self.app.state:
                 row.pack_end(
                     button(
-                        'Start',
+                        f'Start · {self.win.selected_minutes} min',
                         lambda i=item: self.win.start_course_work(
                             i['task'], work_id=i['id'], minutes=self.win.selected_minutes
                         ),
@@ -1503,11 +1542,14 @@ class TasksPage(Gtk.ScrolledWindow):
                     0,
                 )
             row.pack_end(
-                button('Done', lambda i=item: self.app.update_work(i['id'], outcome='Done'), 'fd-mini'),
+                button('Done', lambda i=item: self.win.complete_task(i['id']), 'fd-mini'),
                 False,
                 False,
                 0,
             )
+        else:
+            row.pack_end(button('Reopen', lambda: self.app.update_work(item['id'], outcome=''), 'fd-mini'),
+                         False, False, 0)
         return row
 
     def _steps_dialog(self, item):
@@ -1535,7 +1577,7 @@ class TasksPage(Gtk.ScrolledWindow):
                 chk.add(label(s['title'], 'fd-body', max_chars=42))
                 chk.connect('toggled', lambda _, sid=s['id']: (self.app.toggle_step(sid), render()))
                 r.pack_start(chk, True, True, 0)
-                r.pack_end(button('×', lambda sid=s['id']: (self.app.delete_step(sid), render()), 'fd-mini'), False, False, 0)
+                r.pack_end(button('×', lambda sid=s['id']: (self.win.reversible('Step removed', ('subtasks',), lambda: self.app.delete_step(sid)), render()), 'fd-mini'), False, False, 0)
                 list_box.pack_start(r, False, False, 0)
             list_box.show_all()
 

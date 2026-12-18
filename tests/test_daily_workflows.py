@@ -1,0 +1,385 @@
+"""Regression checks for the Focus → Tasks → Review workflow."""
+import datetime as dt
+import unittest
+from unittest.mock import patch
+
+import academics
+import core
+import desk
+import goals
+import planning
+import test_app
+import worklog
+
+
+class DailyWorkflows(unittest.TestCase):
+    def setUp(self):
+        self.case = test_app.AppIntegrationTests()
+        self.case.setUp()
+        self.addCleanup(self.case.tearDown)
+        self.app = self.case.app
+        self.db = self.app.db
+        self.app.cfg.update(schedule=[], hide_on_focus_start=False)
+        self.now = dt.datetime.combine(dt.date.today(), dt.time(9))
+        self.stamp = int(self.now.timestamp())
+        self.clock = self.enterContext(patch('desk.time.time', return_value=self.stamp))
+        self.popup = self.enterContext(patch('desk.overlay'))
+        self.enterContext(patch('desk.locked', return_value=False))
+
+    def task(self, title='Lab', **kw):
+        return worklog.create(self.db, title, 'research', source='course', **kw)
+
+    def launch(self, wid):
+        self.app.start(overrides={'work_id': wid}, sync=True)
+        return self.app.state['start']
+
+    def window(self):
+        if not desk.Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        self.app.dashboard()
+        self.addCleanup(self.app.window.destroy)
+        return self.app.window
+
+    def flush(self):
+        while self.app.starting:
+            desk.Gtk.main_iteration_do(False)
+
+    def test_manual_finish_counts_only_unpaused_time(self):
+        a = self.app
+        wid = self.task()
+        start = self.launch(wid)
+        self.clock.return_value += 299
+        self.assertTrue(a.pause_focus())
+        self.clock.return_value += 900
+        a.finish_early()
+        self.assertEqual(a.state, {})
+        self.assertFalse(self.case.guard_end)
+        self.assertEqual(a.recent_finish['elapsed'], 299)
+        self.assertEqual(core.recent_sessions(self.db)[0]['duration_sec'], 299)
+        a.take_recent_break()
+        self.assertEqual(a.state['phase'], 'break')
+        self.assertEqual(a.state['start'], start)
+        a.skip_break()
+        self.assertFalse(a.state)
+
+    def test_ten_minutes_break_and_popup_release(self):
+        self.launch(self.task())
+        self.clock.return_value += 600
+        self.app.finish_early()
+        self.assertEqual(self.app.state['phase'], 'break')
+        end = dict(self.popup.call_args.args[2])['End break']
+        end()
+        self.assertFalse(self.app.state)
+        self.launch(self.task('Next'))
+        self.app.finish_early(take_break=True)
+        end()
+        self.assertEqual(self.app.state['phase'], 'break')
+
+    def test_short_attempts_do_not_trigger_long_break(self):
+        wid = self.task()
+        for _ in range(4):
+            start = self.launch(wid)
+            self.clock.return_value += 300
+            self.app.finish_early()
+            self.app.update_session(start, outcome="Didn't start")
+        self.app.take_recent_break()
+        self.assertFalse(self.app.state['long_break'])
+
+    def test_stop_cancels_a_queued_start(self):
+        callbacks = []
+        with patch.object(desk.GLib, 'idle_add', side_effect=callbacks.append):
+            self.app.start()
+            self.app.stop()
+            callbacks[0]()
+        self.assertFalse(self.case.guard_end)
+        self.assertFalse(self.app.starting)
+        self.assertFalse(core.recent_sessions(self.db))
+
+    def test_switch_preserves_seconds_and_task_identity(self):
+        a = self.app
+        first = self.task(action='Compare plots')
+        second = self.task(action='Read appendix')
+        start = self.launch(first)
+        self.clock.return_value += 127
+        self.assertTrue(a.switch_task(second, start))
+        self.flush()
+        self.assertEqual(a.remaining_seconds(), 1373)
+        self.assertIn('22:53 remaining', self.popup.call_args.kwargs['detail'])
+        self.assertEqual(a.state['work_id'], second)
+        self.assertEqual(a.cue(), 'Read appendix')
+        self.assertEqual(worklog.get(self.db, first)['action'], 'Compare plots')
+        self.assertEqual(core.recent_sessions(self.db)[1]['duration_sec'], 127)
+        self.assertFalse(a.switch_task(first, start))
+        a.pause_focus()
+        self.assertTrue(a.switch_task(first, a.state['start'], minutes=10))
+        self.flush()
+        self.assertEqual(a.remaining_seconds(), 600)
+        self.assertEqual(a.cue(), 'Compare plots')
+
+    def test_failed_switch_leaves_resumable_attempt(self):
+        a = self.app
+        start = self.launch(self.task())
+        self.clock.return_value += 20
+        a.pause_focus()
+        with patch.object(a, '_guard', side_effect=OSError('offline')):
+            a.switch_task(self.task('New lab'), start)
+            self.flush()
+        self.assertEqual(a.state['phase'], 'paused')
+        self.assertEqual(a.state['start'], start)
+        self.assertTrue(a.resume_focus())
+        self.assertEqual(a.remaining_seconds(), 1480)
+
+    def test_skipping_a_prompt_does_not_bury_work(self):
+        wid = self.task(due_at=self.stamp + 3600)
+        key = worklog.book(self.db, wid, self.stamp, False)
+        self.app.schedule_action(key, 'skipped')
+        for days in (0, 1):
+            when = self.now + dt.timedelta(days=days)
+            self.assertEqual(worklog.next_up(self.db, now=when, ready_only=True)[0]['work_id'], wid)
+        self.assertFalse(worklog.pending_for(self.db, wid))
+        self.assertTrue(planning.build_plan(self.db, self.now)['blocks'])
+
+    def test_default_reminds_and_legacy_auto_stays_enabled(self):
+        a = self.app
+        slot = dict(core.config(a.conf_dir)['schedule'][0], days=[self.now.weekday()], time='09:00')
+        self.assertIs(slot['automatic'], False)
+        a.cfg['schedule'] = [slot]
+        a.schedule(self.now, 1)
+        self.assertFalse(a.starting)
+        self.assertEqual(self.popup.call_args.args[0], 'Ready to start?')
+        legacy = dict(slot, task='Existing schedule')
+        del legacy['automatic']
+        a.cfg['schedule'] = [legacy]
+        a.previous_minute = ''
+        a.schedule(self.now, 1)
+        self.flush()
+        self.assertEqual(a.state['task'], 'Existing schedule')
+
+    def test_reminders_keep_duration_and_constrain_next_up(self):
+        a = self.app
+        self.task('Write')
+        wid = self.task('Present')
+        key = worklog.book(self.db, wid, self.stamp + 600, True, minutes=45)
+        self.assertEqual(planning.build_plan(self.db, self.now)['free_minutes'], 10)
+        a.start_next(self.now)
+        self.flush()
+        self.assertEqual(a.remaining_seconds(), 600)
+        a.stop()
+        a.schedule_action(key, 'requested')
+        self.flush()
+        self.assertEqual(a.remaining_seconds(), 2700)
+
+    def test_due_reminder_beats_break_handoff(self):
+        self.launch(self.task('Old work'))
+        self.app.finish_early(take_break=True)
+        self.clock.return_value = self.app.state['end']
+        self.app.last_tick = self.clock.return_value - 1
+        key = worklog.book(self.db, self.task('Due'), self.clock.return_value, False)
+        self.popup.reset_mock()
+        self.app.step()
+        self.assertEqual(worklog.appointment(self.db, key)['decision'], 'offered')
+        self.assertEqual([call.args[0] for call in self.popup.call_args_list], ['Ready to start?'])
+
+    def test_future_reminder_preserves_deadline_risk(self):
+        wid = self.task(estimate_minutes=90, due_at=self.stamp + 3600)
+        worklog.book(self.db, wid, self.stamp + 600, False)
+        self.assertFalse(worklog.next_up(self.db, now=self.now, ready_only=True))
+        plan = planning.build_plan(self.db, self.now)
+        blocks = plan['blocks']
+        self.assertGreater(plan['shortfalls'][0]['minutes'], 0)
+        self.assertEqual(sum(b['minutes'] for b in blocks) + plan['shortfalls'][0]['minutes'], 90)
+        self.assertEqual(blocks[0]['start'], self.now + dt.timedelta(minutes=10))
+        self.assertTrue(all(b['end'] <= self.now + dt.timedelta(hours=1) for b in blocks))
+
+    def test_earliest_linked_deadline_is_consistent(self):
+        cid = academics.save_course(self.db, 'Math')
+        aid = academics.save_assessment(self.db, cid, 'Quiz', due_day=str(self.now.date()), due_time='09:20')
+        wid = academics.create_prep_task(self.db, aid)
+        worklog.update(self.db, wid, due_at=self.stamp + 10800)
+        item = worklog.next_up(self.db, now=self.now, ready_only=True)[0]
+        self.assertIn('09:20', item['subtitle'])
+        self.assertEqual(worklog.suggestion_minutes(item, None, 25, self.now), 20)
+        self.assertEqual(academics.list_tasks(self.db)[0]['effective_due'], self.stamp + 1200)
+        self.assertEqual(planning.build_plan(self.db, self.now)['blocks'][0]['minutes'], 20)
+        worklog.update(self.db, wid, due_at=self.stamp + 900)
+        self.assertEqual(academics.workload_radar(self.db, self.now)['upcoming'][0]['due_at'], self.stamp + 900)
+
+    def test_concrete_task_wins_over_goal(self):
+        gid = goals.save(self.db, 'Daily research', 'daily', 'minutes', 30)
+        wid = self.task('Finish report', goal_id=gid)
+        self.assertEqual([i['work_id'] for i in worklog.next_up(self.db, self.now)], [wid])
+
+    def test_holiday_keeps_marks_and_undo_restores_unmarked(self):
+        cid = academics.save_course(self.db, 'Math')
+        sid = academics.save_slot(self.db, cid, self.now.weekday(), '07:00', '08:00')
+        academics.save_slot(self.db, cid, self.now.weekday(), '11:00', '12:00')
+        day = self.now.date()
+        academics.mark_attendance(self.db, cid, str(day), '07:00', '08:00', slot_id=sid, note='Quiz')
+        undo = worklog.reversible(self.db, ('attendance_log', 'class_overrides'),
+                                  lambda: academics.cancel_day(self.db, day))
+        classes = academics.day_classes(self.db, day)
+        self.assertEqual(classes[0]['attendance_note'], 'Quiz')
+        self.assertTrue(classes[1]['cancelled'])
+        self.assertTrue(undo())
+        self.assertFalse(academics.day_classes(self.db, day)[1]['cancelled'])
+
+    def test_undo_completion_restores_future_reminder_and_rejects_newer_edits(self):
+        win = self.window()
+        wid = self.task()
+        key = worklog.book(self.db, wid, self.stamp + 3600, False)
+        win.complete_task(wid)
+        self.assertFalse(worklog.pending_for(self.db, wid))
+        win.undo_edit()
+        self.assertEqual(worklog.pending_for(self.db, wid)['key'], key)
+        win.complete_task(wid)
+        worklog.update(self.db, wid, action='Newer step')
+        win.undo_edit()
+        item = worklog.get(self.db, wid)
+        self.assertEqual((item['action'], item['outcome']), ('Newer step', 'Done'))
+
+    def test_rename_and_interrupt_without_losing_draft(self):
+        win = self.window()
+        wid = self.task(action='Check labels', due_at=self.stamp + 3600)
+        win._select_work(worklog.get(self.db, wid))
+        win.goal_entry.set_text('Lab report')
+        win.start_btn.clicked()
+        self.flush()
+        self.assertEqual(self.app.state['work_id'], wid)
+        self.assertEqual(self.app.cue(), 'Check labels')
+        self.assertEqual(len(worklog.list_work(self.db)), 1)
+        self.assertEqual(worklog.get(self.db, wid)['due_at'], self.stamp + 3600)
+        win.complete_task(wid)
+        self.assertFalse(self.app.state)
+        win.goal_entry.set_text('Unsaved report')
+        win.first_entry.set_text('Compare plots')
+        win._set_duration(45)
+        self.app.start(slot={'task': 'Meeting'}, sync=True)
+        self.clock.return_value += 300
+        win.finish_btn.clicked()
+        self.assertTrue(win.finish_row.get_visible())
+        self.assertEqual(win.goal_entry.get_text(), 'Unsaved report')
+        self.assertEqual(win.first_entry.get_text(), 'Compare plots')
+        self.assertEqual(win.selected_minutes, 45)
+
+    def test_course_button_and_continue_respect_their_labels(self):
+        win = self.window()
+        cid = academics.save_course(self.db, 'Math')
+        tid = academics.add_topic(self.db, cid, 'Review')
+        win._set_duration(45)
+        course = academics.course_reports(self.db)[0]
+        topic = academics.list_topics(self.db, cid)[0]
+        self.assertEqual(topic['id'], tid)
+        win.courses_page._start_study(course, topic, minutes=10)
+        self.flush()
+        self.assertEqual(self.app.remaining_seconds(), 600)
+        self.app.stop()
+        win._set_duration(45)
+        win._resume(worklog.list_work(self.db)[0])
+        self.flush()
+        self.assertEqual(self.app.remaining_seconds(), 2700)
+
+    def test_undo_done_keeps_typed_result_and_next_step(self):
+        win = self.window()
+        wid = self.task()
+        start = self.launch(wid)
+        self.clock.return_value += 600
+        self.app.finish_early()
+        win.break_note.set_text('Next graph')
+        win.break_result.set_text('Saved plot')
+        win._save_break_reflection('Done')
+        self.assertEqual(worklog.get(self.db, wid)['outcome'], 'Done')
+        win.undo_edit()
+        item = worklog.get(self.db, wid)
+        self.assertNotEqual(item['outcome'], 'Done')
+        self.assertEqual((item['action'], item['result']), ('Next graph', 'Saved plot'))
+        self.assertEqual(self.db.execute('SELECT note,result FROM sessions WHERE start=?',
+                                         (start,)).fetchone(), ('Next graph', 'Saved plot'))
+
+    def test_stale_start_cannot_start_a_completed_task(self):
+        wid = self.task()
+        with patch('desk.GLib.idle_add') as queue:
+            self.app.start(overrides={'work_id': wid})
+            callback = queue.call_args.args[0]
+        worklog.update(self.db, wid, outcome='Done')
+        callback()
+        self.assertFalse(self.app.state)
+        self.assertFalse(self.app.starting)
+
+    def test_reminder_survives_failed_manual_start_and_paused_request(self):
+        wid = worklog.create(self.db, 'Research', 'closed')
+        key = worklog.book(self.db, wid, self.stamp + 3600, True)
+        with patch.object(self.app, '_closed_ready', return_value=False):
+            self.app.start(overrides={'work_id': wid})
+        self.assertEqual(worklog.appointment(self.db, key)['decision'], 'planned')
+        self.launch(self.task())
+        self.app.pause_focus()
+        self.app.schedule_action(key, 'requested')
+        self.assertEqual(worklog.appointment(self.db, key)['decision'], 'planned')
+
+    def test_switch_dialog_creates_one_task_with_explicit_duration(self):
+        from test_ui_smoke import _find_widgets
+        Gtk = desk.Gtk
+        win = self.window()
+        self.launch(self.task())
+        self.clock.return_value += 90
+
+        def choose(dialog):
+            next(e for e in _find_widgets(dialog, Gtk.Entry)
+                 if e.get_placeholder_text() == 'New task name').set_text('Correct figures')
+            _find_widgets(dialog, Gtk.CheckButton)[0].set_active(False)
+            _find_widgets(dialog, Gtk.SpinButton)[0].set_value(17)
+            return Gtk.ResponseType.OK
+
+        with patch.object(Gtk.Dialog, 'run', choose):
+            win.switch_btn.clicked()
+        self.flush()
+        self.assertEqual(self.app.state['task'], 'Correct figures')
+        self.assertEqual(self.app.remaining_seconds(), 17 * 60)
+        self.assertEqual(len(worklog.list_work(self.db)), 2)
+
+    def test_clear_reminder_undo_holds_elapsed_automatic_start(self):
+        win = self.window()
+        wid = self.task()
+        key = worklog.book(self.db, wid, self.stamp + 300, True)
+        Gtk = desk.Gtk
+        with patch.object(Gtk.Dialog, 'run', return_value=Gtk.ResponseType.REJECT):
+            win._reminder_dialog(worklog.get(self.db, wid))
+        self.assertFalse(worklog.pending_for(self.db, wid))
+        self.clock.return_value += 305
+        self.assertTrue(win.undo_edit())
+        self.assertEqual(worklog.appointment(self.db, key)['decision'], 'held')
+
+    def test_editing_schedule_keeps_unsaved_preferences_and_rule(self):
+        win = self.window()
+        win._refresh_rules()
+        win.daily_goal_spin.set_value(180)
+        win._rule_entries['allowed_sites'].set_text('example.edu')
+        self.app.cfg['quiet_popups'] = False
+        win._refresh_rules()
+        self.assertEqual(win.daily_goal_spin.get_value_as_int(), 180)
+        self.assertEqual(win._rule_entries['allowed_sites'].get_text(), 'example.edu')
+        self.assertFalse(win.quiet_chk.get_active())
+
+    def test_tasks_keep_control_focus_and_refresh_duration(self):
+        from test_ui_smoke import _find_widgets
+        win = self.window()
+        first = self.task('Lab')
+        self.task('Lab')
+        win.notebook.set_current_page(8)
+        page = win.tasks_page
+        page.refresh()
+        control = next(button for button in _find_widgets(page, desk.Gtk.Button)
+                       if getattr(button, '_task_control', None) == (first, 'Done'))
+        control.grab_focus()
+        page.refresh()
+        self.assertEqual(win.get_focus()._task_control, (first, 'Done'))
+        win.notebook.set_current_page(0)
+        win._set_duration(45)
+        win.notebook.set_current_page(8)
+        self.assertIn('Start · 45 min', [b.get_label() for b in _find_widgets(page, desk.Gtk.Button)])
+
+    def test_reminder_display_time_is_independent_of_timer_minutes(self):
+        key = worklog.book(self.db, self.task(), self.stamp + 600, False, minutes=120)
+        self.app._offer(worklog.appointment(self.db, key), 'Ready?', duration=30)
+        self.assertIn('120 min', self.popup.call_args.kwargs['detail'])
+        self.assertEqual(self.popup.call_args.args[3], 30)

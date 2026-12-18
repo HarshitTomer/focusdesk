@@ -618,6 +618,8 @@ def cancel_day(db, day, note='Holiday'):
     classes = day_classes(db, day_obj, include_cancelled=False)
     count = 0
     for occ in classes:
+        if occ['attendance_status'] or occ['attendance_note']:
+            continue
         cancel_occurrence(
             db,
             occ['course_id'],
@@ -941,6 +943,7 @@ def free_focus_window(db, now=None, buffer_minutes=CLASS_BUFFER_MINUTES, *, rese
         return None
 
     is_lunch = False
+    boundary = 'class'
     for label, start, end in MEAL_WINDOWS if reserve_meals else MEAL_WINDOWS[:1]:
         if reserve_meals and start <= now_dt.time() < end:
             return {'in_class': False, 'in_meal': True, 'label': label, 'ends_at': end.strftime('%H:%M'),
@@ -952,6 +955,7 @@ def free_focus_window(db, now=None, buffer_minutes=CLASS_BUFFER_MINUTES, *, rese
                 break
             boundary_ts = meal_ts
             next_label, next_time = label, start.strftime('%H:%M')
+            boundary = 'meal'
             is_lunch = label == 'Lunch'
             if reserve_meals:
                 buffer_minutes = 0
@@ -967,6 +971,7 @@ def free_focus_window(db, now=None, buffer_minutes=CLASS_BUFFER_MINUTES, *, rese
         'next_label': next_label,
         'next_time': next_time,
         'is_lunch': is_lunch,
+        **({'boundary': boundary} if reserve_meals else {}),
         'gap_minutes': gap_minutes,
         'available_minutes': available_minutes,
         'suggested_minutes': suggested_minutes,
@@ -1233,7 +1238,7 @@ def list_assessments(db, course_id=None):
     params = (course_id,) if course_id is not None else ()
     return worklog.rows(
         db,
-        f"""SELECT a.*, c.code AS course_code, c.name AS course_name, w.outcome AS work_outcome
+        f"""SELECT a.*, c.code AS course_code, c.name AS course_name, w.outcome AS work_outcome, w.due_at AS personal_due
             FROM assessments a
             JOIN courses c ON c.id=a.course_id
             LEFT JOIN work_items w ON w.id=a.work_id
@@ -1248,6 +1253,14 @@ def _assessment_timestamp(day, clock):
         due = dt.datetime.combine(dt.date.fromisoformat(day), dt.time.fromisoformat(clock or '23:59'))
         return int(due.timestamp())
     return None
+
+
+def effective_deadline(work, assessment=None):
+    """Earlier personal or academic deadline, without overwriting either."""
+    dates = [work.get('due_at'), work.get('deadline')]
+    if assessment:
+        dates.append(_assessment_timestamp(assessment.get('due_day'), assessment.get('due_time')))
+    return min((stamp for stamp in dates if stamp is not None), default=None)
 
 
 def save_assessment(
@@ -1346,6 +1359,7 @@ def create_prep_task(db, aid, profile='research'):
 
 def list_tasks(db, course_id=None, include_done=True):
     items = worklog.list_work(db, since=0, course_id=course_id)
+    linked = {a['work_id']: a for a in list_assessments(db) if a['work_id']}
     out = []
     for item in items:
         if (
@@ -1358,11 +1372,12 @@ def list_tasks(db, course_id=None, include_done=True):
             continue
         if not include_done and item['outcome'] == 'Done':
             continue
+        item['effective_due'] = effective_deadline(item, linked.get(item['id']))
         out.append(item)
 
     def sort_key(item):
         done = item['outcome'] == 'Done'
-        due = item['due_at'] or 10**12
+        due = item['effective_due'] or 10**12
         return (done, due if not done else -item['updated'], -item['updated'], -item['id'])
 
     out.sort(key=sort_key)
@@ -1481,12 +1496,10 @@ def workload_radar(db, now=None, days_ahead=14, study_window_days=7):
         for a in course['assessments']:
             if a.get('score') is not None or a.get('work_outcome') == 'Done':
                 continue
-            due_day = a.get('due_day') or ''
-            if not due_day:
+            due_at = effective_deadline({'due_at': a['personal_due']}, a)
+            if due_at is None:
                 continue
-            due_date = dt.date.fromisoformat(due_day)
-            clock = a.get('due_time') or '23:59'
-            due_at = int(dt.datetime.combine(due_date, dt.time.fromisoformat(clock)).timestamp())
+            due_date = dt.date.fromtimestamp(due_at)
             days_left = (due_date - today).days
             overdue = due_at < now_ts
             if overdue and days_left >= 0:

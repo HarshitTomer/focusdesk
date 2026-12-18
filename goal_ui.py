@@ -219,11 +219,14 @@ class GoalsPage(Gtk.ScrolledWindow):
     def check_in(self, goal):
         appt = goals.pending_today(self.db, goal['id'])
         if appt:
-            wid = appt['work_id']
-        else:
+            self.win.complete_task(appt['work_id'])
+            return
+
+        def check_in():
             wid = worklog.create(self.db, goal['name'], 'research', source='manual log', goal_id=goal['id'])
-        self.app.update_work(wid, outcome='Done')
-        self.win.feedback('Result saved', 'Edit it in History or Today to add time or notes.')
+            self.app.update_work(wid, outcome='Done')
+
+        self.win.reversible('Goal checked in', {'work_items': ('goal_id=?', (goal['id'],))}, check_in)
 
     def _history(self, expander, _spec, goal):
         if not expander.get_expanded():

@@ -372,7 +372,7 @@ class RecoveryTests(unittest.TestCase):
             # Stale break across long sleep emits no Break complete popup
             app.start(overrides={'work_id': wid, 'minutes': 10}, sync=True)
             clock.advance(100)
-            app.finish_early()
+            app.finish_early(take_break=True)
             self.assertEqual(app.state['phase'], 'break')
             clock.advance(2000)
             with patch.object(desk, 'overlay') as popup:
