@@ -2,6 +2,7 @@ const api = globalThis.browser || chrome;
 const byId = id => document.getElementById(id);
 let state = {};
 let refreshId = 0;
+const copyWarning = 'Your thought is still here. Copy it before closing this tab.';
 function send(type, data, callback) {
   const payload = {type, session: state.session, ...data};
   if (globalThis.browser) {
@@ -44,8 +45,12 @@ function render() {
   byId('park').hidden = !live && !paused && !thought.value;
   byId('save').disabled = !canSave || thought.readOnly;
   byId('save').textContent = thought.readOnly ? 'Saving…' : 'Save for later';
+  // Avoid re-announcing the same live-region warning on every countdown tick.
+  const status = byId('status');
   if (thought.value && !canSave) {
-    byId('status').textContent = 'Your thought is still here. Copy it before closing this tab.';
+    if (status.textContent !== copyWarning) status.textContent = copyWarning;
+  } else if (status.textContent === copyWarning) {
+    status.textContent = '';
   }
   byId('peek').hidden = !live || !state.peek;
   byId('smaller').hidden = !live || !canSave || !state.repeated;
@@ -61,6 +66,10 @@ function refresh() {
     render();
   });
 }
+byId('thought').oninput = () => {
+  // A receipt belongs to the previous thought.
+  byId('status').textContent = '';
+};
 byId('park').onsubmit = event => {
   event.preventDefault();
   const input = byId('thought');
