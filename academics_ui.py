@@ -170,6 +170,10 @@ class TimetablePage(Gtk.ScrolledWindow):
     def refresh(self):
         scroll = self.get_vadjustment().get_value()
         focus = self.win.get_focus()
+        focused_tile = getattr(focus, '_occurrence', None)
+        grid_x = self._grid_scroll.get_hadjustment().get_value() if getattr(self, '_grid_scroll', None) else 0
+        self._grid_scroll = None
+        self._tiles = {}
         if self._review_index is None and focus in self._review_buttons:
             self._review_index = self._review_buttons.index(focus)
         self._review_buttons = []
@@ -256,16 +260,21 @@ class TimetablePage(Gtk.ScrolledWindow):
         self.box.pack_start(grid_card, False, False, 0)
         self.box.show_all()
         index, self._review_index = self._review_index, None
+        target = self._tiles.get(focused_tile)
         if index is not None:
             buttons = self._review_buttons
             target = buttons[min(index, len(buttons) - 1)] if buttons else undo
 
-            def restore():
-                if target and target.get_mapped() and self.get_mapped():
+        def restore():
+            if self.get_mapped():
+                if target and target.get_mapped():
                     target.grab_focus()
                     self.get_vadjustment().set_value(scroll)
-                return False
+                if grid_x and self._grid_scroll:
+                    self._grid_scroll.get_hadjustment().set_value(grid_x)
+            return False
 
+        if target or grid_x:
             GLib.idle_add(restore)
 
     @staticmethod
@@ -287,20 +296,16 @@ class TimetablePage(Gtk.ScrolledWindow):
     def _render_list_schedule(self, grid_card, ref_day, today, now):
         week = academics.week_schedule(self.db, ref_day=ref_day, now=now)
         show_days = 7 if any(classes for _, classes in week[5:]) else 5
-        cols = Gtk.Box(spacing=8, homogeneous=True)
         for day_obj, items in week[:show_days]:
-            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            col.get_style_context().add_class('fd-day')
+            day = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            day.get_style_context().add_class('fd-day')
             if day_obj == today:
-                col.get_style_context().add_class('fd-day-met')
-            hdr = Gtk.Label(label=day_obj.strftime('%a %d %b'), xalign=0.5)
-            col.pack_start(hdr, False, False, 0)
-            if not items:
-                col.pack_start(label('No classes', 'fd-muted'), False, False, 0)
+                day.get_style_context().add_class('fd-day-met')
+            heading = day_obj.strftime('%A %d %b')
+            day.add(label(heading if items else heading + ' · No classes', 'fd-goal-line'))
             for occ in items:
-                col.pack_start(self._tile(occ), False, False, 0)
-            cols.pack_start(col, True, True, 0)
-        grid_card.pack_start(cols, False, False, 0)
+                day.add(self._tile(occ))
+            grid_card.add(day)
 
     def _render_time_grid(self, grid_card, ref_day, today, now):
         grid_data = academics.timetable_grid(self.db, ref_day=ref_day, now=now)
@@ -396,7 +401,11 @@ class TimetablePage(Gtk.ScrolledWindow):
                         stack.pack_start(make_tile(occ), False, False, 0)
                     grid.attach(stack, day_idx + 1, row_idx, 1, 1)
 
-        grid_card.pack_start(grid, False, False, 0)
+        # Scroll just the columns so the List switch and week controls stay in reach.
+        self._grid_scroll = Gtk.ScrolledWindow()
+        self._grid_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        self._grid_scroll.add(grid)
+        grid_card.pack_start(self._grid_scroll, False, False, 0)
 
     def _render_unmarked_card(self, items):
         exp = Gtk.Expander(label=f'Review unmarked classes · {len(items)}')
@@ -454,6 +463,10 @@ class TimetablePage(Gtk.ScrolledWindow):
         btn = Gtk.Button()
         lbl = Gtk.Label(label='\n'.join(lines), xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
         btn.add(lbl)
+        btn._occurrence = self._occ_key(occ)
+        self._tiles[btn._occurrence] = btn
+        btn.connect('popup-menu', lambda widget: self._attendance_menu(widget, None, occ))
+        btn.connect('button-press-event', self._attendance_menu, occ)
         btn.get_style_context().add_class('fd-plain')
         if occ['attendance_status'] == 'Present':
             btn.get_style_context().add_class('fd-pill-active')
@@ -508,6 +521,8 @@ class TimetablePage(Gtk.ScrolledWindow):
         lbl.set_margin_bottom(3)
         btn.add(lbl)
         ctx = btn.get_style_context()
+        btn._occurrence = self._occ_key(occ)
+        self._tiles[btn._occurrence] = btn
         ctx.add_class('fd-tt-cell')
         ctx.add_class(f"fd-course-{occ['course_id'] % 6}")
         if occ.get('cancelled'):

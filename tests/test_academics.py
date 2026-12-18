@@ -146,6 +146,11 @@ class AcademicsTests(unittest.TestCase):
         self.assertEqual(stats['remaining'], 1)  # 2026-12-21
         self.assertFalse(stats['feasible'])
 
+        extra = academics.add_extra_class(self.db, cid, str(self.monday), '14:00', '15:00')
+        self.assertEqual(academics.attendance_stats(self.db, cid, now)['remaining'], 2)
+        academics.cancel_occurrence(self.db, cid, str(self.monday), '14:00', '15:00', override_id=extra)
+        self.assertEqual(academics.attendance_stats(self.db, cid, now)['remaining'], 1)
+
         # Reach 9 / 11 -> can miss 1 class while staying >= 75%.
         for day_num in ('2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13'):
             academics.mark_attendance(self.db, cid, day_num, '09:30', '10:30', status='Present')

@@ -1058,20 +1058,21 @@ def _remaining_scheduled_classes(db, course, today, now_ts):
     if (end - today).days > 366:
         return None
     slots = list_slots(db, course_id=course['id'])
-    if not slots:
-        return 0
     by_weekday = defaultdict(list)
     for s in slots:
         by_weekday[s['weekday']].append(s)
     overrides = worklog.rows(
         db,
-        'SELECT slot_id, day, status FROM class_overrides WHERE course_id=? AND day>=? AND day<=?',
+        """SELECT slot_id, day, status, start_time FROM class_overrides o
+           WHERE course_id=? AND day>=? AND day<=?
+             AND NOT EXISTS (SELECT 1 FROM attendance_log a
+                             WHERE a.override_id=o.id AND a.status='Cancelled')""",
         (course['id'], today.isoformat(), course['end_day']),
     )
     cancelled = {(o['slot_id'], o['day']) for o in overrides if o['slot_id'] and o['status'] == 'cancelled'}
     extra_days = [o for o in overrides if o['status'] == 'extra']
     count = 0
-    cur = today
+    cur = max(today, dt.date.fromisoformat(course['start_day'])) if course['start_day'] else today
     while cur <= end:
         dstr = cur.isoformat()
         for s in by_weekday.get(cur.weekday(), ()):
