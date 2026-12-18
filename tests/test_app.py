@@ -491,6 +491,18 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertFalse(app.db.execute('SELECT * FROM activity').fetchall())
 
     @patch('desk.locked', return_value=False)
+    def test_midnight_goal_keeps_its_preview_until_due(self, lock):
+        app = self.app
+        app.cfg['schedule'] = []
+        midnight = dt.datetime.combine(dt.date.today() + dt.timedelta(days=1), dt.time())
+        goals.save(app.db, 'Read', 'daily', 'minutes', 10, str(midnight.weekday()), reminder='00:00')
+        with patch.object(app, '_offer') as offer:
+            for minutes in (2, 1, 0):
+                app.schedule(midnight - dt.timedelta(minutes=minutes), 1)
+        self.assertEqual(offer.call_count, 2)
+        self.assertEqual(app.db.execute('SELECT decision FROM appointments').fetchall(), [('offered',)])
+
+    @patch('desk.locked', return_value=False)
     def test_goal_reminders_snooze_and_automatic_start(self, lock):
         app = self.app
         app.cfg['schedule'] = []

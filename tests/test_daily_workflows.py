@@ -69,12 +69,14 @@ class DailyWorkflows(unittest.TestCase):
         self.clock.return_value += 600
         self.app.finish_early()
         self.assertEqual(self.app.state['phase'], 'break')
-        end = dict(self.popup.call_args.args[2])['End break']
+        actions = dict(self.popup.call_args.args[2])
+        end = actions['End break']
         end()
         self.assertFalse(self.app.state)
         self.launch(self.task('Next'))
         self.app.finish_early(take_break=True)
         end()
+        actions['Finish step · 5 min']()
         self.assertEqual(self.app.state['phase'], 'break')
 
     def test_short_attempts_do_not_trigger_long_break(self):

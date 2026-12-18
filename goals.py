@@ -223,11 +223,7 @@ def reminder_slots(db, now):
         if not g['reminder'] or not g['current']:
             continue
         day = now.date()
-        check = now + dt.timedelta(minutes=2)
-        if check.strftime('%H:%M') == g['reminder']:
-            day = check.date()
-        same_period = day == now.date() or (g['period'] == 'weekly' and day.weekday() != 0)
-        if not on_day(g, day) or (same_period and g['met']):
+        if g['met'] or not on_day(g, day):
             continue
         # A deliberate linked plan takes priority over the goal's generic reminder.
         if planned_on(db, g['id'], day):

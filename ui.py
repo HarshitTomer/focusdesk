@@ -2524,10 +2524,11 @@ class DashboardWindow(Gtk.Window):
         prof = profile or self.selected_profile
         appt = goals.pending_today(self.app.db, goal['id'])
         if appt:
-            if mins == 10 and not profile:
-                self.app.schedule_action(appt['key'], 'requested')
-            else:
-                self.app.start(overrides={'work_id': appt['work_id'], 'minutes': mins, 'profile': prof})
+            # A linked Day occurrence may have its own longer timer.
+            overrides = {'work_id': appt['work_id'], 'minutes': mins}
+            if profile:
+                overrides['profile'] = profile
+            self.app.start(overrides=overrides)
             return
         self.app.start(overrides={'task': goal['name'], 'action': goal['action'],
                                   'minutes': mins, 'goal_id': goal['id'], 'profile': prof})

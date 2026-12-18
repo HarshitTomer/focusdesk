@@ -1155,13 +1155,13 @@ class App:
                 else:
                     self.update_session(start, outcome=outcome)
 
-        def end_break():
-            if self.state.get('start') == start:
-                self.skip_break()
+        def during_break(action):
+            if self.state.get('phase') == 'break' and self.state.get('start') == start:
+                action()
 
-        actions = [('Log result', self._show_focus), ('End break', end_break)]
+        actions = [('Log result', self._show_focus), ('End break', lambda: during_break(self.skip_break))]
         if not self.state.get('extended'):
-            actions.append(('Finish step · 5 min', self.extend))
+            actions.append(('Finish step · 5 min', lambda: during_break(self.extend)))
         overlay(
             f'Break · {minutes} min',
             self.state.get('task', 'Time to step away.'),
@@ -1573,10 +1573,8 @@ class App:
         if '/' not in key:
             return True
         date, ident = key.split('/', 1)
-        if ident.startswith('day-'):
-            return any(slot_identifier(s) == ident for s in agenda.focus_slots(self.db, dt.date.fromisoformat(date)))
-        slots = (goals.reminder_slots(self.db, dt.datetime.now()) if ident.startswith('goal-')
-                 else self.cfg['schedule'])
+        day = dt.date.fromisoformat(date)
+        slots = self._slots_on(day, dt.datetime.now())
         return any(slot.get('enabled', True) and slot_identifier(slot) == ident
                    and slot.get('automatic', True) == shown['automatic'] for slot in slots)
 
@@ -1655,33 +1653,41 @@ class App:
                 detail=f"Classes {block['start_time']}–{block['end_time']}",
             )
 
+    def _slots_on(self, day, now):
+        # A midnight preview belongs to tomorrow even on subsequent checks today.
+        reference = now if now.date() == day else dt.datetime.combine(day, dt.time())
+        return (self.cfg['schedule'] + goals.reminder_slots(self.db, reference)
+                + agenda.focus_slots(self.db, day, now))
+
     def schedule(self, now, gap):
         stamp = int(now.timestamp())
         minute = now.strftime('%Y-%m-%d %H:%M')
         first_check = not self.previous_minute
         changed_minute = minute != self.previous_minute
         self.previous_minute = minute
-        slots = self.cfg['schedule']
+        by_date = {}
+
+        def slots_on(day):
+            if day not in by_date:
+                by_date[day] = self._slots_on(day, now)
+            return by_date[day]
+
         if changed_minute:
-            slots = slots + goals.reminder_slots(self.db, now) + agenda.focus_slots(self.db, now.date(), now)
             ahead = (now + dt.timedelta(minutes=2)).date()
-            if ahead != now.date():
-                slots += agenda.focus_slots(self.db, ahead)
-            for slot in slots:
-                if not slot.get('enabled', True):
-                    continue
-                # Also catch today's slot when waking up across its start time.
-                day = (now + dt.timedelta(minutes=2)).date() if due(slot, now, 2) else now.date()
-                planned = dt.datetime.combine(day, dt.time.fromisoformat(slot['time']))
-                if day.weekday() not in slot['days'] or not (
-                    due(slot, now, 2) or due(slot, now, 0)
-                    or (first_check and planned <= now)
-                    or stamp - gap < planned.timestamp() <= stamp
-                ):
-                    continue
-                key = self.slot_key(day, slot)
-                if not self.db.execute('SELECT 1 FROM slots WHERE key=?', (key,)).fetchone():
-                    self.prepare_slot(key, slot)
+            for day in dict.fromkeys((now.date(), ahead)):
+                for slot in slots_on(day):
+                    if not slot.get('enabled', True) or day.weekday() not in slot['days']:
+                        continue
+                    planned = dt.datetime.combine(day, dt.time.fromisoformat(slot['time']))
+                    preview = day == ahead and due(slot, now, 2)
+                    catch_up = day == now.date() and (due(slot, now, 0)
+                        or (first_check and planned <= now)
+                        or stamp - gap < planned.timestamp() <= stamp)
+                    if not (preview or catch_up):
+                        continue
+                    key = self.slot_key(day, slot)
+                    if not self.db.execute('SELECT 1 FROM slots WHERE key=?', (key,)).fetchone():
+                        self.prepare_slot(key, slot)
 
         if not changed_minute and 0 <= stamp - self._last_missed_check < 5:
             return
@@ -1707,9 +1713,6 @@ class App:
         if not changed_minute and all(a['due'] > stamp for a in pending):
             return
         # A snooze may cross midnight. Validate against the original occurrence date.
-        day_slots = {}
-        if not changed_minute and any('/goal-' in a['key'] for a in pending):
-            slots = slots + goals.reminder_slots(self.db, now)
         changed = False
         heads_up = []
         offers = []
@@ -1727,9 +1730,7 @@ class App:
                 continue
             if '/' in key:
                 date, ident = key.split('/', 1)
-                if ident.startswith('day-') and date not in day_slots:
-                    day_slots[date] = agenda.focus_slots(self.db, dt.date.fromisoformat(date), now)
-                slot = next((s for s in (day_slots[date] if ident.startswith('day-') else slots)
+                slot = next((s for s in slots_on(dt.date.fromisoformat(date))
                              if slot_identifier(s) == ident and s.get('enabled', True)), None)
                 if not slot or ('/goal-' in key and key.split('/')[0] < now.date().isoformat()):
                     worklog.decide(self.db, key, 'cancelled')
