@@ -42,49 +42,96 @@ from core import (
     timeline_blocks,
 )
 
-APP_CSS = b"""
+_COLORS = {
+    # GTK role, light and dark variants
+    'page': ('#f6f6fa', '#1b1d29'),
+    'surface': ('#ffffff', '#252839'),
+    'text': ('#252943', '#eff0ff'),
+    'muted': ('#575d75', '#c2c6df'),
+    'line': ('#dfe0ec', '#454961'),
+    'edge': ('#c6c6dd', '#686e8b'),
+    'field': ('#fafafd', '#1e2130'),
+    'soft': ('#f1f2f7', '#31354b'),
+    'tint': ('#ebe9ff', '#423b6a'),
+    'accent': ('#493da4', '#d5cfff'),
+    'warning': ('#80450e', '#ffd898'),
+    'warning_bg': ('#fff1da', '#543921'),
+    'danger': ('#99273e', '#ffc1ce'),
+    'danger_bg': ('#ffe8e7', '#542b40'),
+    'danger_edge': ('#efc6ce', '#8e526c'),
+    'rest': ('#106656', '#94ebcc'),
+    'rest_bg': ('#e1f5ef', '#193f3c'),
+    'rest_edge': ('#a7d9cc', '#42887b'),
+    'track': ('#e5e5f5', '#414761'),
+    'ring': ('#5645bd', '#bcb1ff'),
+    'selection': ('#594aca', '#594aca'),
+    'sky': ('#efeeff', '#302e50'),
+    'disabled': ('#656b83', '#abb1cd'),
+    'disabled_bg': ('#f0f1f5', '#303447'),
+    'tile0': ('#ebe9ff', '#403866'),
+    'ink0': ('#2e2678', '#ded8ff'),
+    'tile1': ('#e2f5f0', '#19443e'),
+    'ink1': ('#145c4b', '#a6f4dd'),
+    'tile2': ('#fef3dc', '#513b20'),
+    'ink2': ('#6f4b0c', '#ffdc9f'),
+    'tile3': ('#fde8ee', '#532c42'),
+    'ink3': ('#7a223a', '#ffc7d8'),
+    'tile4': ('#e4f1fe', '#203f60'),
+    'ink4': ('#1b4d82', '#bedfff'),
+    'tile5': ('#eaf4e4', '#2c452b'),
+    'ink5': ('#2c5920', '#cff6b9'),
+}
+
+
+def _palette_css(dark):
+    return ''.join(f'@define-color fd_{role} {pair[dark]};\n'
+                   for role, pair in _COLORS.items()).encode()
+
+
+_RULES = b"""
+@define-color placeholder_text_color @fd_muted;
 window.fd-root, .fd-root > box, dialog, dialog > box, notebook, notebook > stack,
-scrolledwindow, viewport { background-color: #f6f6fa; color: #22263e; }
+scrolledwindow, viewport { background-color: @fd_page; color: @fd_text; }
 .fd-root, .fd-toast, dialog { font-family: "Fira Sans", sans-serif; font-size: 14px; }
-label { color: #252943; text-shadow: none; }
-.fd-muted, .fd-muted label { color: #656b83; font-size: 13px; }
-.fd-title { color: #1b2040; font-size: 24px; font-weight: 700; }
-.fd-section { color: #292c4a; font-size: 16px; font-weight: 600; }
-.fd-eyebrow { color: #5953a7; font-size: 12px; font-weight: 700; letter-spacing: 1.2px; }
-.fd-brand { color: #202340; font-size: 18px; font-weight: 700; }
+label { color: @fd_text; text-shadow: none; }
+.fd-muted, .fd-muted label { color: @fd_muted; font-size: 13px; }
+.fd-title { color: @fd_text; font-size: 24px; font-weight: 700; }
+.fd-section { color: @fd_text; font-size: 16px; font-weight: 600; }
+.fd-eyebrow { color: @fd_accent; font-size: 12px; font-weight: 700; letter-spacing: 1.2px; }
+.fd-brand { color: @fd_text; font-size: 18px; font-weight: 700; }
 .fd-card, .fd-hero-focus, .fd-hero-ready, .fd-hero-break {
-    background-color: #ffffff;
-    border: 1px solid #e0e1ec;
+    background-color: @fd_surface;
+    border: 1px solid @fd_line;
     border-radius: 16px;
     padding: 18px;
     box-shadow: 0 2px 3px rgba(34,32,79,0.035);
 }
 .fd-hero-ready { padding: 0; }
-.fd-hero-focus { padding: 22px; border-color: #d8d5f2; }
-.fd-hero-break { padding: 22px; border-color: #c8e5df; }
-.fd-hero-break .fd-section { color: #116e65; }
-.fd-hero-break button.fd-pill-active { color: #116e65; background: #e1f5ef; border-color: #b8e6da; }
-.fd-summary { background: #f4f3fc; padding: 9px 12px; border-radius: 10px; }
+.fd-hero-focus { padding: 22px; border-color: @fd_edge; }
+.fd-hero-break { padding: 22px; border-color: @fd_rest_edge; }
+.fd-hero-break .fd-section { color: @fd_rest; }
+.fd-hero-break button.fd-pill-active { color: @fd_rest; background: @fd_rest_bg; border-color: @fd_rest_edge; }
+.fd-summary { background: @fd_soft; padding: 9px 12px; border-radius: 10px; }
 .fd-compact { padding: 12px 14px; }
-.fd-section-row { border-top: 1px solid #e3e4ef; padding: 3px 0; }
-.fd-row { padding: 9px 4px; border-top: 1px solid #ececf3; }
-.fd-note-box { background-color: #ededfb; border-radius: 10px; padding: 12px; color: #3d4070; }
-.fd-timer { font-family: "Fira Mono", monospace; font-size: 30px; color: #242646; font-weight: 500; }
-.fd-kpi-value { font-size: 21px; font-weight: 600; color: #5046ad; }
-.fd-badge { font-size: 12px; color: #50556f; font-weight: 600; padding: 4px 9px;
-    background: #f1f2f7; border-radius: 9px; }
-.fd-badge.fd-badge-focus { background: #ebe9ff; }
-.fd-badge.fd-badge-warn { background: #fff1da; color: #805013; }
-.fd-badge.fd-badge-break { background: #dcf5ed; }
-.fd-badge-focus { color: #5046ad; }
-.fd-badge-break { color: #11786c; }
-.fd-footer { background: #ffffff; border-top: 1px solid #e4e5ef; padding: 5px 12px; }
-.fd-nav { padding: 3px; background: #f2f2f8; border-radius: 11px; }
+.fd-section-row { border-top: 1px solid @fd_line; padding: 3px 0; }
+.fd-row { padding: 9px 4px; border-top: 1px solid @fd_line; }
+.fd-note-box { background-color: @fd_tint; border-radius: 10px; padding: 12px; color: @fd_accent; }
+.fd-timer { font-family: "Fira Mono", monospace; font-size: 30px; color: @fd_text; font-weight: 500; }
+.fd-kpi-value { font-size: 21px; font-weight: 600; color: @fd_accent; }
+.fd-badge { font-size: 12px; color: @fd_muted; font-weight: 600; padding: 4px 9px;
+    background: @fd_soft; border-radius: 9px; }
+.fd-badge.fd-badge-focus { background: @fd_tint; }
+.fd-badge.fd-badge-warn { background: @fd_warning_bg; color: @fd_warning; }
+.fd-badge.fd-badge-break { background: @fd_rest_bg; }
+.fd-badge-focus { color: @fd_accent; }
+.fd-badge-break { color: @fd_rest; }
+.fd-footer { background: @fd_surface; border-top: 1px solid @fd_line; padding: 5px 12px; }
+.fd-nav { padding: 3px; background: @fd_soft; border-radius: 11px; }
 .fd-subnav { padding: 8px; }
 button, button.text-button {
-    border: 1px solid #dedfea;
-    background: #ffffff;
-    color: #34384e;
+    border: 1px solid @fd_line;
+    background: @fd_surface;
+    color: @fd_text;
     border-radius: 9px;
     padding: 6px 13px;
     min-height: 24px;
@@ -94,127 +141,159 @@ button, button.text-button {
     box-shadow: none;
 }
 button label { color: inherit; }
-button:hover, button.text-button:hover { background: #f1f1fb; color: #4942a0; border-color: #c9c7ef; }
-button:active { background: #e7e5fb; }
-button:disabled { color: #979aaf; background: #f0f1f5; }
-button:focus { outline-color: #6554c0; outline-offset: -3px; }
+button:hover, button.text-button:hover { background: @fd_soft; color: @fd_accent; border-color: @fd_edge; }
+button:active { background: @fd_tint; }
+button:disabled { color: @fd_disabled; background: @fd_disabled_bg; }
+button:focus, checkbutton:focus, expander:focus, notebook tab:focus {
+    outline: 2px solid @fd_ring; outline-offset: -3px;
+}
+button.suggested-action:focus, .fd-mini-timer button:focus { outline-color: white; }
 button.fd-pill, button.fd-mini, button.fd-plain, button.fd-nav-item {
     border: 1px solid transparent;
     background: transparent;
-    color: #555b73;
+    color: @fd_muted;
     padding: 4px 10px;
     min-height: 21px;
     font-size: 13px;
 }
-button.fd-mini { padding: 3px 8px; color: #5955a2; }
+button.fd-mini { padding: 3px 8px; color: @fd_accent; }
 button.fd-nav-item { padding: 4px 5px; font-size: 13px; border-radius: 8px; }
-button.fd-options { background: #f5f4ff; border-color: #e4e0fa; color: #48418e; }
-button.fd-options:hover, button.fd-options:checked { background: #e9e6fc; border-color: #cbc6f2; }
-.fd-dayline { background: #f5f4ff; border-radius: 8px; padding: 2px 8px; margin-bottom: 4px; }
+button.fd-options { background: @fd_soft; border-color: @fd_edge; color: @fd_accent; }
+button.fd-options:hover, button.fd-options:checked { background: @fd_tint; border-color: @fd_edge; }
+.fd-dayline { background: @fd_soft; border-radius: 8px; padding: 2px 8px; margin-bottom: 4px; }
 .fd-suggestions .fd-row { padding: 7px 4px; }
-.fd-suggestions .fd-row .fd-goal-line { color: #2f3351; font-weight: 600; }
-.fd-hero-break button:disabled { background: transparent; color: #626982; border-color: transparent; }
-.fd-error { color: #a22c43; font-size: 13px; }
-.fd-goal-line { color: #484675; font-weight: 500; }
-.fd-day-item { background: #fff; border: 1px solid #e3e3ee; border-left: 4px solid #aca5db;
+.fd-suggestions .fd-row .fd-goal-line { color: @fd_text; font-weight: 600; }
+.fd-hero-break button:disabled { background: transparent; color: @fd_muted; border-color: transparent; }
+.fd-error { color: @fd_danger; font-size: 13px; }
+.fd-goal-line { color: @fd_accent; font-weight: 500; }
+.fd-day-item { background: @fd_surface; border: 1px solid @fd_line; border-left: 4px solid @fd_edge;
                border-radius: 10px; padding: 10px 12px; }
-.fd-day-current { background: #edf8f3; border-left-color: #20836c; }
-.fd-day-gap { border: 1px dashed #cdccde; border-radius: 10px; padding: 6px 12px; }
-.fd-day { background: #f3f3f9; border-radius: 8px; padding: 7px 1px; }
-.fd-day label { color: #575d77; font-size: 13px; }
-.fd-day-met { background: #dcf5ed; }
-.fd-day-met label { color: #176e59; font-weight: 600; }
+.fd-day-current { background: @fd_rest_bg; border-left-color: #20836c; }
+.fd-day-gap { border: 1px dashed @fd_edge; border-radius: 10px; padding: 6px 12px; }
+.fd-day { background: @fd_soft; border-radius: 8px; padding: 7px 1px; }
+.fd-day label { color: @fd_muted; font-size: 13px; }
+.fd-day-met { background: @fd_rest_bg; }
+.fd-day-met label { color: @fd_rest; font-weight: 600; }
 .fd-met progress { background: #1b927c; }
-button.fd-nav-item.fd-current { background: white; color: #4c42ad; border-color: #e1e1ef; box-shadow: 0 1px 2px rgba(50,43,100,0.08); }
+button.fd-nav-item.fd-current { background: @fd_surface; color: @fd_accent; border-color: @fd_line; box-shadow: 0 1px 2px rgba(50,43,100,0.08); }
 button.fd-pill:hover, button.fd-plain:hover, button.fd-mini:hover, button.fd-nav-item:hover {
-    color: #493dac; background: #edeafb;
+    color: @fd_accent; background: @fd_tint;
 }
-button.fd-version { color: #646982; background: #f1f2f7; font-size: 12px; padding: 1px 7px; min-height: 18px; border-radius: 6px; }
+button.fd-version { color: @fd_muted; background: @fd_soft; font-size: 12px; padding: 1px 7px; min-height: 18px; border-radius: 6px; }
 .fd-root headerbar button.titlebutton { padding: 2px; min-width: 22px; min-height: 22px;
     background: transparent; border-color: transparent; }
-.fd-root headerbar button.titlebutton:hover { background: #efeffa; }
-.fd-root headerbar button.titlebutton.close:hover { color: #a22c43; background: #ffe1df; }
-.fd-root headerbar button.fd-version { padding: 3px 8px; min-height: 24px; color: #484675; }
-button.fd-template { color: #4f47a1; background: #f5f4ff; border-color: #dedcf7; padding: 10px; }
-button.fd-warn { color: #904809; background: #fff2df; }
-button.fd-pill-active, button:checked { color: #493dac; background: #ebe9ff; border-color: #d5d0ff; }
+.fd-root headerbar button.titlebutton:hover { background: @fd_soft; }
+.fd-root headerbar button.titlebutton.close:hover { color: @fd_danger; background: @fd_danger_bg; }
+.fd-root headerbar button.fd-version { padding: 3px 8px; min-height: 24px; color: @fd_accent; }
+button.fd-template { color: @fd_accent; background: @fd_soft; border-color: @fd_line; padding: 10px; }
+button.fd-warn { color: @fd_warning; background: @fd_warning_bg; }
+button.fd-pill-active, button:checked { color: @fd_accent; background: @fd_tint; border-color: @fd_edge; }
 button.suggested-action, button.suggested-action label {
-    background: #594aca; color: #ffffff; border-color: #594aca; font-weight: 600;
+    background: @fd_selection; color: white; border-color: @fd_selection; font-weight: 600;
 }
 button.suggested-action:hover, button.suggested-action:hover label { background: #4739b1; border-color: #4739b1; color: white; }
-button.destructive-action { background: #fff3f1; color: #ac3547; border-color: #f1d1d4; }
-button.destructive-action:hover { background: #ffe1df; color: #922737; }
+button.destructive-action { background: @fd_danger_bg; color: @fd_danger; border-color: @fd_danger_edge; }
+button.destructive-action:hover { background: @fd_danger_bg; color: @fd_danger; }
 entry, spinbutton, textview, combobox button {
-    background: #fafafd; color: #252943; border: 1px solid #dfe0ec;
+    background: @fd_field; color: @fd_text; border: 1px solid @fd_line;
     border-radius: 9px; padding: 6px 10px; min-height: 27px;
-    caret-color: #5543c1; box-shadow: none;
+    caret-color: @fd_ring; box-shadow: none;
 }
-entry.fd-goal { font-size: 17px; font-weight: 500; padding: 8px 12px; background: white; }
-entry:focus, spinbutton:focus { border-color: #786ad9; box-shadow: 0 0 0 2px #edeafd; }
-entry placeholder { color: #767b91; font-weight: 400; }
-entry selection, label selection { color: white; background-color: #594aca; }
+textview text, combobox box, combobox cellview { color: inherit; }
+textview text { background: @fd_field; }
+.fd-badge-warn { color: @fd_warning; }
+entry.fd-goal { font-size: 17px; font-weight: 500; padding: 8px 12px; background: @fd_surface; }
+entry:focus, spinbutton:focus { border-color: @fd_ring; box-shadow: 0 0 0 2px @fd_tint; }
+entry placeholder { color: @fd_muted; font-weight: 400; }
+entry selection, label selection, textview text selection { color: white; background-color: @fd_selection; }
 spinbutton button { padding: 0 5px; min-height: 18px; }
-checkbutton check { color: #5142b7; }
-checkbutton check:checked { background: #594aca; color: white; }
-expander title { padding: 6px 0; color: #575d77; }
-expander title label { color: #555b73; font-weight: 500; }
-expander arrow, expander expander { color: #6d6a88; }
+checkbutton check { color: @fd_accent; }
+checkbutton check:checked { background: @fd_selection; color: white; }
+expander title { padding: 6px 0; color: @fd_muted; }
+expander title label { color: @fd_muted; font-weight: 500; }
+expander arrow, expander expander { color: @fd_muted; }
 notebook { border: none; }
-progressbar trough { background: #ececf6; border: none; border-radius: 5px; min-height: 5px; }
-progressbar progress { background: #6557c7; border: none; border-radius: 5px; min-height: 5px; }
+progressbar trough { background: @fd_track; border: none; border-radius: 5px; min-height: 5px; }
+progressbar progress { background: @fd_ring; border: none; border-radius: 5px; min-height: 5px; }
 .fd-hero-break progressbar progress { background: #229884; }
-.fd-hero-break .fd-timer { color: #116e65; }
-.fd-toast { background: #ffffff; border: 1px solid #d6d6e6; border-radius: 15px; }
-.fd-curtain { background: #fbfbff; border: 2px solid #aca6e3; }
+.fd-hero-break .fd-timer { color: @fd_rest; }
+.fd-toast { background: @fd_surface; border: 1px solid @fd_line; border-radius: 15px; }
+.fd-curtain { background: @fd_page; border: 2px solid @fd_edge; }
 .fd-curtain .fd-note-box { font-size: 17px; }
 .fd-mini-timer { background: #24263d; border: 1px solid #474b68; border-radius: 22px; }
 .fd-mini-timer button, .fd-mini-timer button.text-button {
     background: transparent; border: none; border-radius: 17px; color: #ebeaf9;
     font-size: 13px; min-height: 26px; min-width: 16px; padding: 2px 9px; }
-.fd-mini-timer .fd-mini-clock { color: #ffffff; font-family: monospace; font-weight: bold; font-size: 16px; }
+.fd-mini-timer .fd-mini-clock { color: white; font-family: monospace; font-weight: bold; font-size: 16px; }
 .fd-mini-timer .fd-mini-phase { color: #87e6c0; font-weight: bold; }
 .fd-mini-timer.held .fd-mini-phase { color: #ffcc83; }
-.fd-mini-timer button.fd-mini-toggle { background: #474b68; color: #ffffff; padding: 2px 13px; }
+.fd-mini-timer button.fd-mini-toggle { background: #474b68; color: white; padding: 2px 13px; }
 .fd-mini-timer button:hover, .fd-mini-timer button.text-button:hover { background: #60588f; }
 .fd-toast button { font-size: 13px; padding: 4px 10px; }
 .fd-toast button.fd-close { padding: 0; font-size: 19px; min-height: 20px; min-width: 24px; }
 .fd-toast .fd-section { font-size: 16px; }
-.fd-toast .fd-body { color: #545a72; font-size: 14px; }
-.fd-inline { background-color: #e9e8fc; padding: 6px 15px; }
-dialog headerbar, .fd-root headerbar { background: white; color: #232642; box-shadow: none; border: none; }
-dialog .dialog-action-area { background-color: #f6f6fa; padding: 6px 12px 12px; }
-tooltip, tooltip label { color: #ffffff; background: #262943; }
-menu, menuitem, popover { background-color: #ffffff; color: #22263e; }
-menuitem:hover { background: #eeedfb; }
-.fd-palette-list { background: #ffffff; border: 1px solid #e0e1ec; border-radius: 12px; }
-.fd-palette-row { padding: 8px 12px; border-top: 1px solid #ececf3; }
-.fd-palette-row:selected, .fd-palette-row:selected label { background: #594aca; color: #ffffff; }
-.fd-palette-kind { background: #ededfb; color: #5046ad; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 600; }
-.fd-palette-row:selected .fd-palette-kind { background: rgba(255,255,255,0.22); color: #ffffff; }
-.fd-tt-time { font-size: 12px; color: #575d77; padding: 6px; }
-.fd-tt-lunch { background: #f6f4ec; border-radius: 8px; padding: 6px 10px; color: #7a6230; font-weight: 600; }
-button.fd-tt-empty { background: #f8f8fc; border: 1px dashed #e2e2ee; border-radius: 8px; min-height: 60px; color: #9ea3b8; }
-button.fd-tt-empty:hover { background: #efeffa; border-color: #c9c7ef; color: #5955a2; }
+.fd-toast .fd-body { color: @fd_muted; font-size: 14px; }
+.fd-inline { background-color: @fd_tint; padding: 6px 15px; }
+dialog headerbar, .fd-root headerbar { background: @fd_surface; color: @fd_text; box-shadow: none; border: none; }
+dialog .dialog-action-area { background-color: @fd_page; padding: 6px 12px 12px; }
+tooltip, tooltip label { color: white; background: #262943; }
+menu, menuitem, popover { background-color: @fd_surface; color: @fd_text; }
+menuitem:hover { background: @fd_soft; }
+.fd-palette-list { background: @fd_surface; border: 1px solid @fd_line; border-radius: 12px; }
+.fd-palette-row { padding: 8px 12px; border-top: 1px solid @fd_line; }
+.fd-palette-row:selected, .fd-palette-row:selected label { background: @fd_selection; color: white; }
+.fd-palette-kind { background: @fd_tint; color: @fd_accent; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 600; }
+.fd-palette-row:selected .fd-palette-kind { background: rgba(0,0,0,0.10); color: white; }
+.fd-tt-time { font-size: 12px; color: @fd_muted; padding: 6px; }
+.fd-tt-lunch { background: @fd_warning_bg; border-radius: 8px; padding: 6px 10px; color: @fd_warning; font-weight: 600; }
+button.fd-tt-empty { background: @fd_field; border: 1px dashed @fd_line; border-radius: 8px; min-height: 60px; color: @fd_muted; }
+button.fd-tt-empty:hover { background: @fd_soft; border-color: @fd_edge; color: @fd_accent; }
 button.fd-tt-cell, .fd-tt-cell { border-radius: 8px; padding: 6px 8px; border-width: 1px; border-style: solid; min-height: 54px; }
-button.fd-tt-cell.fd-course-0, .fd-course-0 { background: #ebe9ff; border-color: #c9c3f7; color: #2e2678; }
-button.fd-tt-cell.fd-course-0:hover { background: #e1defe; border-color: #a79ef2; color: #2e2678; }
-button.fd-tt-cell.fd-course-1, .fd-course-1 { background: #e2f5f0; border-color: #b3e2d5; color: #145c4b; }
-button.fd-tt-cell.fd-course-1:hover { background: #d5efe8; border-color: #8fd2bf; color: #145c4b; }
-button.fd-tt-cell.fd-course-2, .fd-course-2 { background: #fef3dc; border-color: #f0d39a; color: #6f4b0c; }
-button.fd-tt-cell.fd-course-2:hover { background: #fcebc8; border-color: #e4bc6f; color: #6f4b0c; }
-button.fd-tt-cell.fd-course-3, .fd-course-3 { background: #fde8ee; border-color: #f1bccb; color: #7a223a; }
-button.fd-tt-cell.fd-course-3:hover { background: #fbdbe4; border-color: #e89bb1; color: #7a223a; }
-button.fd-tt-cell.fd-course-4, .fd-course-4 { background: #e4f1fe; border-color: #b8d7f9; color: #1b4d82; }
-button.fd-tt-cell.fd-course-4:hover { background: #d6e9fd; border-color: #91bff5; color: #1b4d82; }
-button.fd-tt-cell.fd-course-5, .fd-course-5 { background: #eaf4e4; border-color: #c2dfb3; color: #2c5920; }
-button.fd-tt-cell.fd-course-5:hover { background: #dfeed7; border-color: #a2ce8c; color: #2c5920; }
-.fd-tt-cancelled { opacity: 0.55; }
+button.fd-tt-cell.fd-course-0, .fd-course-0 { background: @fd_tile0; color: @fd_ink0; }
+button.fd-tt-cell.fd-course-1, .fd-course-1 { background: @fd_tile1; color: @fd_ink1; }
+button.fd-tt-cell.fd-course-2, .fd-course-2 { background: @fd_tile2; color: @fd_ink2; }
+button.fd-tt-cell.fd-course-3, .fd-course-3 { background: @fd_tile3; color: @fd_ink3; }
+button.fd-tt-cell.fd-course-4, .fd-course-4 { background: @fd_tile4; color: @fd_ink4; }
+button.fd-tt-cell.fd-course-5, .fd-course-5 { background: @fd_tile5; color: @fd_ink5; }
+button.fd-tt-cell { border-color: alpha(currentColor, 0.32); }
+button.fd-tt-cell:hover { border-color: currentColor; }
+button.fd-tt-cell.fd-tt-cancelled { border-style: dashed; }
 button.fd-tt-cell.fd-tt-now, button.fd-tt-cell.fd-tt-now:hover, .fd-tt-cell.fd-tt-now, .fd-tt-now {
-    border-color: #594aca;
+    border-color: @fd_ring;
     border-width: 2px;
     border-style: solid;
 }
 """
+APP_CSS = _palette_css(False) + _RULES
+_style_provider = None
+
+
+def install_style():
+    """Follow GTK's actual theme, including named dark themes and live switches."""
+    global _style_provider
+    if _style_provider is not None:
+        return
+    settings = Gtk.Settings.get_default()
+    _style_provider = Gtk.CssProvider()
+
+    def refresh(*_):
+        # Query GTK's own base, independent of the app's surface colors.
+        known, bg = Gtk.Label().get_style_context().lookup_color('theme_bg_color')
+        dark = settings.get_property('gtk-application-prefer-dark-theme')
+        if known:
+            dark = dark or (bg.red * .21 + bg.green * .72 + bg.blue * .07 < .5)
+        _style_provider.load_from_data(_palette_css(True) + _RULES if dark else APP_CSS)
+
+    refresh()
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), _style_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    settings.connect('notify::gtk-theme-name', refresh)
+    settings.connect('notify::gtk-application-prefer-dark-theme', refresh)
+
+
+def _paint(widget, cr, role):
+    _, color = widget.get_style_context().lookup_color('fd_' + role)
+    cr.set_source_rgb(color.red, color.green, color.blue)
 
 
 def styled(widget, name):
@@ -240,10 +319,12 @@ def landscape():
         cr.line_to(w, h)
         cr.line_to(0, h)
         cr.clip()
-        cr.set_source_rgb(.937, .933, 1)
+        _paint(widget, cr, 'sky')
         cr.paint()
         cr.translate(w, 0)
         cr.scale(min(1.15, w / 760), h / 100)
+        # Keep the hills subdued behind the heading in a dark theme.
+        cr.push_group()
         cr.set_source_rgb(1, .737, .473)
         cr.arc(-134, 52, 28, 0, math.tau)
         cr.fill()
@@ -278,6 +359,10 @@ def landscape():
                 cr.line_to(x+spread, top+height*.48)
                 cr.fill()
 
+        cr.pop_group_to_source()
+        _, sky_color = widget.get_style_context().lookup_color('fd_sky')
+        cr.paint_with_alpha(.56 if sky_color.red < .5 else 1)
+
     sky.connect('draw', draw)
     return sky
 
@@ -304,11 +389,11 @@ class Countdown(Gtk.Overlay):
         radius = min(w, h) / 2 - 7
         cr.set_line_width(7)
         cr.set_line_cap(1)
-        cr.set_source_rgb(.91, .91, .97)
+        _paint(widget, cr, 'track')
         cr.arc(0, 0, radius, 0, math.tau)
         cr.stroke()
         if self.fraction < 1:
-            cr.set_source_rgb(.365, .306, .793)
+            _paint(widget, cr, 'ring')
             cr.arc(0, 0, radius, -math.pi / 2, math.tau * (.75 - self.fraction))
             cr.stroke()
 
@@ -4457,9 +4542,9 @@ class DashboardWindow(Gtk.Window):
     @staticmethod
     def _draw_day_bar(widget, cr, fraction):
         width = widget.get_allocated_width()
-        cr.set_source_rgb(.91, .91, .97)
+        _paint(widget, cr, 'track')
         cr.paint()
-        cr.set_source_rgb(.365, .306, .793)
+        _paint(widget, cr, 'ring')
         cr.rectangle(0, 0, width * fraction, widget.get_allocated_height())
         cr.fill()
 

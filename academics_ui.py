@@ -1287,12 +1287,14 @@ class CoursesPage(Gtk.ScrolledWindow):
                 return
             clashes = academics.slot_clashes(self.db, code, exclude_course_id=cid)
             if clashes:
+                slot_preview.get_style_context().add_class('fd-badge-warn')
                 warn = f"Clashes with: {', '.join(clashes)}"
                 slot_preview.set_markup(
                     f"{GLib.markup_escape_text(summary)}\n"
-                    f"<span foreground=\"#904809\" weight=\"600\">{GLib.markup_escape_text(warn)}</span>"
+                    f"<span weight=\"600\">{GLib.markup_escape_text(warn)}</span>"
                 )
             else:
+                slot_preview.get_style_context().remove_class('fd-badge-warn')
                 slot_preview.set_text(summary)
             slot_preview.set_visible(True)
 

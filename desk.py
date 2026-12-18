@@ -51,11 +51,11 @@ from core import (
 from cosmic import Desktop
 
 gi = Gtk = Gdk = GLib = cairo = None
-APP_CSS = DashboardWindow = overlay = dismiss_popup = None
+install_style = DashboardWindow = overlay = dismiss_popup = None
 
 
 def _ensure_gui():
-    global gi, Gtk, Gdk, GLib, cairo, APP_CSS, DashboardWindow, overlay, dismiss_popup
+    global gi, Gtk, Gdk, GLib, cairo, install_style, DashboardWindow, overlay, dismiss_popup
     if Gtk is not None:
         return
     import cairo as _cairo
@@ -64,12 +64,12 @@ def _ensure_gui():
     _gi.require_version('Gtk', '3.0')
     _gi.require_version('Gdk', '3.0')
     from gi.repository import Gtk as _Gtk, Gdk as _Gdk, GLib as _GLib
-    from ui import APP_CSS as _APP_CSS, DashboardWindow as _DashboardWindow, overlay as _overlay, dismiss_popup as _dismiss_popup
+    from ui import install_style as _install_style, DashboardWindow as _DashboardWindow, overlay as _overlay, dismiss_popup as _dismiss_popup
 
     gi = _gi
     cairo = _cairo
     Gtk, Gdk, GLib = _Gtk, _Gdk, _GLib
-    APP_CSS, DashboardWindow, overlay, dismiss_popup = _APP_CSS, _DashboardWindow, _overlay, _dismiss_popup
+    install_style, DashboardWindow, overlay, dismiss_popup = _install_style, _DashboardWindow, _overlay, _dismiss_popup
 
 
 class App:
@@ -361,11 +361,7 @@ class App:
         if Gdk.Screen.get_default() is None:
             return
         Gtk.Window.set_default_icon_from_file(str(version.ICON))
-        css = Gtk.CssProvider()
-        css.load_from_data(APP_CSS)
-        Gtk.StyleContext.add_provider_for_screen(
-            Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
+        install_style()
 
     def panel(self):
         gi.require_version('AyatanaAppIndicator3', '0.1')
