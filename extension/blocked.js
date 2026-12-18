@@ -37,6 +37,7 @@ function render() {
   byId('goal').textContent = goalText;
   byId('step').textContent = live || paused ? step : 'Ready when you are';
   byId('back').hidden = !live;
+  byId('draft').hidden = live;
   byId('previous').hidden = live || !state.connected;
   const canSave = (live || paused) && state.connected && state.daemon_alive !== false;
   const thought = byId('thought');
@@ -79,6 +80,9 @@ byId('back').onclick = () => send('return', {}, result => {
 });
 byId('smaller').onclick = () => send('smaller', {}, result => {
   byId('status').textContent = result?.ok ? 'Edit your next action in Focusdesk.' : 'Open Focusdesk to edit the next action.';
+});
+byId('draft').onclick = () => send('openDraft', {}, result => {
+  if (!result?.ok) byId('status').textContent = 'Open the Companion toolbar button in your original window.';
 });
 byId('previous').onclick = () => navigate('previousPage', {}, result => {
   if (!result?.ok) byId('status').textContent = 'Unable to go back. Check your focus timer or browser history.';

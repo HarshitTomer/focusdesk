@@ -4,7 +4,23 @@
 
 **Finished after five minutes?** Click **Finish** or let a short timer run out. Under ten active minutes, Focusdesk saves your time and returns to Focus. Logging a result and **Take a break** are optional. After ten active minutes, use **End break** in Focus, the timer popup, the panel, the floating timer or **Ctrl+K**. The panel also offers **Finish and take a break** at any time.
 
-**Changing tasks?** Use **Switch task** during focus or while paused. You can also find an available task with **Ctrl+K**. During focus it opens the switch dialog with that task selected. During a break it saves your notes and starts the chosen task immediately. Choose an existing task or enter a new one. Keep the remaining seconds or turn off **Keep remaining time** and set a new duration. The previous task stays unfinished. Editing a selected title on Focus keeps the same task and its history when you start it or set a reminder. Click **New task** for a separate result.
+**Changing tasks?** Use **Switch task** during focus or while paused. Search by course, task, step, mode or #ID. Check the next step, mode and deadline before confirming. You can also find an available task with **Ctrl+K**. During focus it opens the switch dialog with that task selected. During a break it saves your notes and starts the chosen task immediately. Choose an existing task or enter a new one. Keep the remaining seconds or turn off **Keep remaining time** and set a new duration. The previous task stays unfinished. Editing a selected title on Focus keeps the same task and its history when you start it or set a reminder. Click **New task** for a separate result.
+
+## Plan a day
+
+Press **Alt+0** or open **Day**. The first line shows timer minutes already logged, scheduled focus and usable gaps left between 08:00 and 22:00. Use the arrows for another date. **Today** follows the clock through midnight. Expand **Earlier today** for past entries. **Review → Timeline** still shows your activity history.
+
+| Example | Set it up once |
+| --- | --- |
+| 09:30 algorithms lecture | Enter it in **Classes** for attendance. Day includes the lecture, room and ten minutes to get there. |
+| 11:00 CP practice | Choose **+ Plan time → Focus task**, type the name, choose 45 minutes and **Every day**. Select **Research** or **Closed work**. A reminder lets you decide when to start. |
+| Afternoon assignment | Choose **+ Plan** in a gap. Choose an existing task from **New task**, leave **Once** selected and save. Tasks with a pending reminder can be rescheduled from their existing entry. |
+| 16:00 study group | Choose **Fixed commitment** and **Choose weekdays**. Fixed time and breaks reserve space in Next Up and Study plan. Focus reminders that fall inside them go to the log. |
+| 17:00 snacks | Check the existing meal first. Change lunch or snacks in **Settings → Rules & schedule**. Use **Break** for another quiet interval. |
+
+Gaps start at the next five-minute mark and must have room for at least ten minutes. **+ Plan time** also accepts earlier or later hours. End by midnight. The planner checks the first week for clashes, including class travel. Adjust the time or save again to keep the overlap. A recurring focus task whose time has passed starts on the next matching day.
+
+Choose **••• → Edit this day only** to move one occurrence. **Skip this day** leaves future days in place. **Edit from this day** and **End from this day** keep earlier dates intact. **Delete History** removes Day plans and drafts. Timetable slots and recurring schedules saved in Settings stay in place.
 
 If you need another session, write the next step (“Finish the proof for Q3”) and continue the same task later. Each timer adds time to that task. Only Done counts as a finished result.
 
@@ -24,7 +40,7 @@ A **deadline** is when something is due. **Set reminder** is when you want to st
 
 If a task feels too large, choose **Stuck? → Make it smaller**. Edit the suggestion, then press **Enter** or **Set action**. **Escape** discards it. **Undo** restores your previous step.
 
-**Today’s log** keeps reminders that collided with class or another prompt. For simultaneous reminders choose **View all** to see the pending items first. **Start now** on the popup applies to the named task. Choose a timed **Start** or **Skip** on a pending reminder. Skip dismisses this reminder. Your task stays open. On a new installation the weekday 09:30 slot only reminds you. Existing automatic schedules keep their settings. To set up the next morning, choose **Tomorrow** on unfinished work and confirm the reminder time.
+**Today’s log** keeps reminders that collided with class or another prompt. When reminders arrive together or a reminder-only task follows within 45 seconds, choose **View all** to see the pending items first. **Start now** on the popup applies to the named task. Choose a timed **Start** or **Skip** on a pending reminder. Skip dismisses this reminder. Your task stays open. On a new installation the weekday 09:30 slot only reminds you. Existing automatic schedules keep their settings. To set up the next morning, choose **Tomorrow** on unfinished work and confirm the reminder time.
 
 **Starting early?** Starting a task manually clears its upcoming personal reminder. When the dashboard is loaded, choose **Restore reminder** to keep the later follow-up, or **Restore auto-start** to restore automatic protection at the original time. Your current timer keeps running. A newer booking takes priority. If the time has already passed, the restored reminder stays in Today’s log.
 
@@ -54,9 +70,9 @@ Select **Open workspace on manual start** to launch them in your default apps af
 
 ## After a restart or a long sleep
 
-Focusdesk keeps one local draft of an unfinished Focus title and first step, including the selected duration, mode and goal. Use **Restore** or **Discard** on the draft banner. A newer draft replaces the previous draft. If the linked task changed while you were away, the draft opens separately. Drafts expire after seven days and **Delete History** clears them.
+Focusdesk keeps multiple local drafts of unfinished Focus titles and first steps, including duration, mode and goal. Choose **New task** or switch tasks to set a draft aside. Select one in the draft list and choose **Restore** or **Discard**. Starting or scheduling the current form leaves the other drafts intact. If the linked task changed while you were away, the draft opens separately. Drafts expire after seven days and **Delete History** clears them.
 
-Save unsent browser work before starting. After protection ends or while paused, **Back to previous page** on a blocked tab asks the browser to navigate back. Save or clear any thought on the blocked page first. The browser may be unable to recover unsent changes.
+Save unsent browser work before starting. If a form has no save option, copy the text and click the Companion toolbar icon. Paste it into **Temporary draft** and keep that tab open. In the same window, click the icon again or use **Open temporary draft** on the paused or finished block page. Copy the text back, then clear it. Closing, discarding or reloading the tab can lose the text. Focusdesk cannot automatically recover form fields, uploads or sensitive inputs. After protection ends or while paused, **Back to previous page** on a blocked tab asks the browser to navigate back. Save or clear any thought on the blocked page first. The browser may be unable to recover unsent changes.
 
 A paused session stays paused with the same time remaining. A matching live system timer continues. If the timer was interrupted, Focusdesk uses the last recorded activity or heartbeat to close the attempt and offers the same task and next step. **Resume** starts a new timer. **Dismiss** leaves the history and task intact. No result is filled in for you.
 

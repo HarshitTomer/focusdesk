@@ -4,6 +4,8 @@ Plan one result, protect time for it, and record what changed. Focusdesk connect
 
 **[Daily guide — what to create and when](docs/daily-use.md)** · On **Focus**, press **Ctrl+N**, type a result and press **Enter**. Start it with **Ctrl+Enter** or choose **Set reminder**. The dashboard footer also has a **Quick guide**.
 
+Open **Day** with **Alt+0** to see classes, meals, commitments, reminders and recorded focus in time order. Choose **+ Plan** in a gap to schedule a task, or **+ Plan time** for a custom time. Daily CP practice can remind you to start. Fixed commitments and breaks quietly reserve time. Use **•••** on a routine to change one day, skip it or adjust future days.
+
 Earlier layout previews include the [start screen](docs/previews/ready.png), [active timer](docs/previews/focus.png), [long-term goals](docs/previews/goals.png), [app controls](docs/previews/rules.png), [reminder](docs/previews/popup.png) and [blocked tab](docs/previews/blocked.png) with sample data.
 
 **Upgrading** — End active timers first. Run `bash install.sh` from this branch, then reload the extension in each browser. Existing settings and session history are retained. The first launch adds work records to the local database. Past sessions stay in session history without assigning them guessed results.
@@ -65,7 +67,7 @@ The centered start card shows your task, next step, duration and mode. Click its
 
 **Switch task** saves the elapsed time and lets you pick or create another task. Keep the remaining time or choose a new duration. Editing a selected title on Focus renames that same task when you start or schedule it. Choose **New task** to start a separate one.
 
-Focusdesk saves one unfinished Focus draft locally. Reopen the dashboard to restore or discard it. The app removes drafts older than seven days when the dashboard opens. **Tasks → ••• → Archive** removes a task from suggestions and cancels its reminders. Search **Tasks → Archived** to restore it without scheduling another start.
+Focusdesk saves unfinished Focus drafts locally when you type. Switch tasks or choose **New task** to set one aside. Choose a draft to restore or discard it. Drafts older than seven days are removed when the draft list refreshes. **Tasks → ••• → Archive** removes a task from suggestions and cancels its reminders. Search **Tasks → Archived** to restore it without scheduling another start.
 
 Use **Undo** or **Ctrl+Z** outside text fields to reverse the latest supported edit, including task completion, attendance and reminder removal. The undo is available in the current dashboard session. **Delete History** is permanent.
 
@@ -81,7 +83,7 @@ In **Closed work**, switching to a restricted app pauses focus and opens a promp
 
 Use **Settings → Rules & schedule** or edit `~/.config/focusdesk/settings.json`. Settings reload automatically.
 
-At focus entry, Focusdesk minimizes restricted COSMIC windows and redirects blocked browser tabs, including background tabs. Save unsent work in those tabs before starting. The entry sweep does not count as a detour. After focus ends or while paused, **Back to previous page** uses browser history on request. The companion stores no original URL or form content. Browser history and site behavior determine whether edits survive.
+At focus entry, Focusdesk minimizes restricted COSMIC windows and redirects blocked browser tabs, including background tabs. Save unsent work in those tabs before starting. For text you cannot save on the site, click the Companion toolbar icon and paste a copy into **Temporary draft**. Keep that tab open in the same window. Closing, reloading or discarding it can lose the copy. The entry sweep does not count as a detour. After focus ends or while paused, **Back to previous page** uses browser history on request. The companion never reads form fields or saves the original URL. Only text you paste into the draft is held on that page. Browser history and site behavior determine whether edits survive.
 
 - **Research** applies the system hostnames in `/etc/focusdesk/domains` (initially YouTube-related names, editable via `sudoedit /etc/focusdesk/domains`), redirects browser-level `blocked_sites` and minimizes `blocked_apps`.
 - In **Open apps**, click **Block in Research** beside the app you want to minimize. Clicking the highlighted button removes that rule. For a tray-only app, open its window first or add its app ID under **Research Blocked Apps**. Rules take effect during a focus timer.

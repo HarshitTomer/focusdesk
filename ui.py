@@ -17,6 +17,8 @@ import goals
 import goal_ui
 import academics
 import academics_ui
+import agenda
+import agenda_ui
 from date_time_ui import DatePicker, TimePicker
 
 from core import (
@@ -112,6 +114,10 @@ button.fd-options:hover, button.fd-options:checked { background: #e9e6fc; border
 .fd-hero-break button:disabled { background: transparent; color: #626982; border-color: transparent; }
 .fd-error { color: #a22c43; font-size: 13px; }
 .fd-goal-line { color: #484675; font-weight: 500; }
+.fd-day-item { background: #fff; border: 1px solid #e3e3ee; border-left: 4px solid #aca5db;
+               border-radius: 10px; padding: 10px 12px; }
+.fd-day-current { background: #edf8f3; border-left-color: #20836c; }
+.fd-day-gap { border: 1px dashed #cdccde; border-radius: 10px; padding: 6px 12px; }
 .fd-day { background: #f3f3f9; border-radius: 8px; padding: 7px 1px; }
 .fd-day label { color: #575d77; font-size: 13px; }
 .fd-day-met { background: #dcf5ed; }
@@ -641,9 +647,10 @@ PALETTE_TABS = (
     (3, 'Timeline', 'Activity log and daily timeline'),
     (1, 'Rules', 'Blocked/allowed sites, apps, and behavior'),
     (4, 'Setup', 'Build info, Wayland, guard, and browser status'),
+    (9, 'Day', 'Plan your day, repeating routines and open time'),
 )
 
-NAV_TAB_ORDER = tuple(page for page, _, _ in PALETTE_TABS)
+NAV_TAB_ORDER = tuple(page for page, _, _ in PALETTE_TABS if page != 9)
 
 
 def _palette_match_score(item, q, tokens):
@@ -886,6 +893,7 @@ class DashboardWindow(Gtk.Window):
         self._keep_draft = False
         self._draft_timeout = None
         self._draft_pending = None
+        self._draft_id = None
         self._filling_form = False
         self._day = dt.date.today()
         self._display_minute = int(time.time() // 60)
@@ -922,7 +930,8 @@ class DashboardWindow(Gtk.Window):
         self.timetable_page = academics_ui.TimetablePage(self)
         self.courses_page = academics_ui.CoursesPage(self)
         self.tasks_page = academics_ui.TasksPage(self)
-        for page_widget in (self.timetable_page, self.courses_page, self.tasks_page):
+        self.day_page = agenda_ui.DayPage(self)
+        for page_widget in (self.timetable_page, self.courses_page, self.tasks_page, self.day_page):
             self.notebook.append_page(page_widget, None)
         self._build_footer(root)
         self.connect('delete-event', lambda *_: self.save_pending_break_notes())
@@ -951,9 +960,9 @@ class DashboardWindow(Gtk.Window):
 
         nav = styled(Gtk.Box(spacing=2), 'fd-nav')
         self.nav_buttons = {}
-        for page, title in ((0, 'Focus'), (8, 'Tasks'), (6, 'Classes'), (5, 'Goals'), (2, 'Review'), (1, 'Settings')):
+        for page, title in ((0, 'Focus'), (9, 'Day'), (8, 'Tasks'), (6, 'Classes'), (5, 'Goals'), (2, 'Review'), (1, 'Settings')):
             button = make_button(title, lambda p=page: self.notebook.set_current_page(p), 'fd-nav-item')
-            shortcut = NAV_TAB_ORDER.index(page) + 1
+            shortcut = 0 if page == 9 else NAV_TAB_ORDER.index(page) + 1
             button.set_tooltip_text(f'{title} · Alt+{shortcut}')
             nav.pack_start(button, False, False, 0)
             self.nav_buttons[page] = button
@@ -1109,6 +1118,7 @@ class DashboardWindow(Gtk.Window):
         area.set_border_width(20)
         for title, description in (
             ('Task  ·  Ctrl+N', 'Name one result and press Enter. On Focus, the new task is ready to start or schedule.'),
+            ('Day  ·  Alt+0', 'Pick an open gap to plan focus, a fixed commitment or a break. Choose Once or set repeat days.'),
             ('Reminder', 'Choose Set reminder, then pick a preset or set a date and time. Open it again to reschedule or clear it.'),
             ('Focus  ·  Ctrl+Enter', 'Start the selected task. Choose Research or Closed work on the card. Under Timer, set 1–360 minutes of focus, 1–120 minutes of break, and a linked goal.'),
             ('Next Up  ·  Ctrl+Shift+Enter', 'Drag the handles to reorder ready items. With a handle focused, use Alt+Up or Alt+Down. The first item starts, and its timer can shorten to fit a daily target or the gap before class.'),
@@ -1136,7 +1146,7 @@ class DashboardWindow(Gtk.Window):
             else:
                 ctx.remove_class('fd-current')
         clear_children(self.subnav)
-        if section in (0, 5, 8):
+        if section in (0, 5, 8, 9):
             self.subnav.hide()
             return
         if section == 6:
@@ -1305,7 +1315,7 @@ class DashboardWindow(Gtk.Window):
         form.pack_start(start_row, False, False, 0)
         if not self.app.settings.get('dismissed_tab_tip'):
             tip = Gtk.Box(spacing=4)
-            tip.pack_start(goal_ui.label('Save edits in blocked tabs before starting. Focusdesk redirects those pages.'),
+            tip.pack_start(goal_ui.label('Blocked tabs redirect when focus starts. Save edits or paste text into the Companion toolbar draft first.'),
                            True, True, 0)
             def dismiss_tip():
                 self.app.settings['dismissed_tab_tip'] = True
@@ -1800,7 +1810,7 @@ class DashboardWindow(Gtk.Window):
     def _on_tab_switch(self, _notebook, _page, page_num):
         self.inline.hide()
         self._select_nav(page_num)
-        if page_num in self._dirty_pages:
+        if page_num == 9 or page_num in self._dirty_pages:
             self._refresh_page(page_num)
         elif page_num == 0:
             self._refresh_hero_dynamic()
@@ -1816,7 +1826,7 @@ class DashboardWindow(Gtk.Window):
         else:
             refresh = (self._refresh_rules, self._refresh_insights, self._refresh_timeline,
                        self._refresh_setup, self.goals_page.refresh, self.timetable_page.refresh,
-                       self.courses_page.refresh, self.tasks_page.refresh)
+                       self.courses_page.refresh, self.tasks_page.refresh, self.day_page.refresh)
             refresh[page - 1]()
         self._dirty_pages.discard(page)
 
@@ -1830,7 +1840,7 @@ class DashboardWindow(Gtk.Window):
         if int(now // 60) != self._display_minute:
             self._display_minute = int(now // 60)
             self._dirty_pages.update((0, 2, 3, 5, 6, 7, 8))
-            if page in (2, 3, 6, 8) or (page == 0 and self.app.state.get('phase') == 'break'):
+            if page in (2, 3, 6, 8, 9) or (page == 0 and self.app.state.get('phase') == 'break'):
                 self._refresh_page(page)
             elif page == 0 and not self.app.state:
                 self._refresh_today_card()
@@ -2083,32 +2093,50 @@ class DashboardWindow(Gtk.Window):
     def _offer_draft(self):
         with self.app.db:
             self.app.db.execute('DELETE FROM focus_draft WHERE saved < ?', (int(time.time()) - 7 * 86400,))
-        rows = worklog.rows(self.app.db, 'SELECT * FROM focus_draft')
+        if not hasattr(self, 'draft_choice'):
+            self.draft_choice = Gtk.ComboBoxText()
+            self.draft_choice.get_accessible().set_name('Unfinished drafts')
+            cell = self.draft_choice.get_cells()[0]
+            cell.set_property('ellipsize', Pango.EllipsizeMode.END)
+            cell.set_property('max-width-chars', 40)
+            self.draft_row.pack_start(self.draft_choice, True, True, 0)
+            self.draft_row.add(make_button('Restore', self._restore_draft, 'fd-mini'))
+            self.draft_row.add(make_button('Discard', self._discard_choice, 'fd-mini'))
+            for child in self.draft_row.get_children():
+                child.show_all()
+        rows = worklog.rows(self.app.db, 'SELECT * FROM focus_draft WHERE id IS NOT ? ORDER BY saved DESC,id DESC',
+                            (self._draft_id,))
+        self.draft_choice.remove_all()
+        for draft in rows:
+            caption = ' · '.join(filter(None, (draft['title'], draft['action'])))
+            self.draft_choice.append(str(draft['id']), f"Draft {draft['id']} · {caption}")
+        self.draft_choice.set_active(0)
+        self.draft_row.set_visible(bool(rows))
+
+    def _discard_choice(self):
+        with self.app.db:
+            self.app.db.execute('DELETE FROM focus_draft WHERE id=?', (self.draft_choice.get_active_id(),))
+        self._offer_draft()
+
+    def _restore_draft(self):
+        rows = worklog.rows(self.app.db, 'SELECT * FROM focus_draft WHERE id=?', (self.draft_choice.get_active_id(),))
         if not rows:
+            self._offer_draft()
             return
         draft = rows[0]
-        caption = draft['title'] or draft['action']
-        self.draft_row.pack_start(Gtk.Label(label=f'Unsaved draft · {caption}', xalign=0,
-                                           ellipsize=Pango.EllipsizeMode.END), True, True, 0)
-        self.draft_row.add(make_button('Restore', lambda: self._restore_draft(draft), 'fd-mini'))
-        self.draft_row.add(make_button('Discard', self._discard_draft, 'fd-mini'))
-        for child in self.draft_row.get_children():
-            child.show_all()
-        self.draft_row.show()
-
-    def _restore_draft(self, draft):
         item = worklog.get(self.app.db, draft['work_id']) if draft['work_id'] else None
         if draft['work_id'] and (not item or item['archived'] or item['waiting_on'] or item['outcome'] == 'Done'
                                  or item['task'] != draft['original_title'] or item['action'] != draft['original_action']):
             self.feedback('Original task changed', 'Draft restored separately to keep the latest task intact.')
             item = None
-        self.draft_row.hide()
-        self._select_work(item)
+        self._select_work(item, draft_id=draft['id'])
+        self._filling_form = True
         self.goal_entry.set_text(draft['title'])
         self.first_entry.set_text(draft['action'])
         self._set_duration(draft['minutes'])
         self._set_profile(draft['profile'])
         goal_ui.choices(self.goal_choice, self.app.db, draft['goal_id'])
+        self._filling_form = False
         self._queue_draft()
         self.goal_entry.grab_focus()
 
@@ -2116,11 +2144,10 @@ class DashboardWindow(Gtk.Window):
         if self._filling_form or self.app.state or not hasattr(self, '_original_action'):
             return
         title, action = self.goal_entry.get_text(), self.first_entry.get_text()
+        self.new_result.set_visible(bool(self.selected_work or title or action))
         if not (title.strip() or action.strip()) or (title, action) == self._original_form:
-            if not self.draft_row.get_visible():
-                self._discard_draft()
+            self._discard_draft()
             return
-        self.draft_row.hide()
         self._draft_pending = (int(time.time()), self.selected_work, title, action, self.selected_minutes,
                                self.selected_profile, goal_ui.goal_id(self.goal_choice),
                                self._selected_title, self._original_action)
@@ -2132,8 +2159,9 @@ class DashboardWindow(Gtk.Window):
         self._draft_timeout = None
         if self._draft_pending:
             with self.app.db:
-                self.app.db.execute('INSERT OR REPLACE INTO focus_draft VALUES(1,?,?,?,?,?,?,?,?,?)',
-                                    self._draft_pending)
+                self._draft_id = self.app.db.execute(
+                    'INSERT OR REPLACE INTO focus_draft VALUES(?,?,?,?,?,?,?,?,?,?)',
+                    (self._draft_id, *self._draft_pending)).lastrowid
             self._draft_pending = None
         return False
 
@@ -2145,12 +2173,12 @@ class DashboardWindow(Gtk.Window):
     def _discard_draft(self):
         self._draft_pending = None
         self._flush_draft()
-        self.draft_row.hide()
-        with self.app.db:
-            self.app.db.execute('DELETE FROM focus_draft')
+        if self._draft_id is not None:
+            with self.app.db:
+                self.app.db.execute('DELETE FROM focus_draft WHERE id=?', (self._draft_id,))
+            self._draft_id = None
 
     def _new_result(self):
-        self._discard_draft()
         self._select_work_keeping_duration(None)
         self.goal_entry.grab_focus()
 
@@ -2160,7 +2188,7 @@ class DashboardWindow(Gtk.Window):
         self._sync_ready_pills()
 
     def preserve_ready_form(self, submitted):
-        if submitted and not self.draft_row.get_visible():
+        if submitted:
             self._discard_draft()
         else:
             self._flush_draft()
@@ -2197,7 +2225,10 @@ class DashboardWindow(Gtk.Window):
         self.finish_row.add(close)
         self.finish_row.show_all()
 
-    def _select_work(self, item):
+    def _select_work(self, item, draft_id=None):
+        self._flush_draft()
+        self._draft_id = draft_id
+        self._offer_draft()
         self._filling_form = True
         self.selected_minutes = self.app.cfg['minutes']
         self.selected_profile = item['profile'] if item else self.app.cfg['profile']
@@ -2246,7 +2277,7 @@ class DashboardWindow(Gtk.Window):
 
     def _sync_ready_pills(self):
         self._sync_suggestion_buttons()
-        self.new_result.set_visible(bool(self.selected_work))
+        self.new_result.set_visible(bool(self.selected_work or self.goal_entry.get_text() or self.first_entry.get_text()))
         changed = self.selected_work and self.goal_entry.get_text().strip() != self._selected_title
         self.ready_heading.set_text('Rename this task' if changed else
                                     'Continue your task' if self.selected_work else 'What will you finish?')
@@ -2591,6 +2622,9 @@ class DashboardWindow(Gtk.Window):
         if ctrl and keyval == Gdk.KEY_p:
             self._focus_park_entry()
             return True
+        if alt and keyval == Gdk.KEY_0:
+            self.notebook.set_current_page(9)
+            return True
         if alt and Gdk.KEY_1 <= keyval <= Gdk.KEY_9:
             self.notebook.set_current_page(NAV_TAB_ORDER[keyval - Gdk.KEY_1])
             return True
@@ -2891,23 +2925,56 @@ class DashboardWindow(Gtk.Window):
         area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
         dialog.get_content_area().add(area)
         area.add(Gtk.Label(label='Save elapsed time and continue without a break.', xalign=0))
+        search = Gtk.SearchEntry(placeholder_text='Find by task, course, next step, mode or #ID')
+        area.add(search)
         select = Gtk.ComboBoxText()
-        select.append('0', 'New task…')
+        area.add(select)
+        details = goal_ui.label('')
+        details.set_max_width_chars(50)
+        area.add(details)
+        entry = Gtk.Entry(placeholder_text='New task name', activates_default=True)
+        area.add(entry)
+        catalog = {}
+        assessments = {row['work_id']: row for row in academics.list_assessments(self.app.db)}
         for item in choices:
-            parts = [item['course_code'] or item['course_name'], item['task'], item['action']]
-            if item['profile'] != self.app.state.get('profile'):
-                parts.insert(0, 'Closed work' if item['profile'] == 'closed' else 'Research')
-            select.append(str(item['id']), ' · '.join(p for p in parts if p)[:64] + f"  #{item['id']}")
-        if selected_id is None:
-            select.set_active(1 if choices else 0)
-        elif not select.set_active_id(str(selected_id)):
+            course = item['course_code'] or item['course_name']
+            mode = 'Closed work' if item['profile'] == 'closed' else 'Research'
+            deadline = academics.effective_deadline(item, assessments.get(item['id']))
+            due = academics_ui.due_text(deadline) if deadline else ''
+            key = str(item['id'])
+            tag = f'#{key}'
+            title = ' · '.join(filter(None, (course, item['task'])))
+            detail = ' · '.join(filter(None, (mode, due, item['action'] or 'No next step')))
+            words = ' '.join(filter(None, (title, item['course_name'], tag, detail))).casefold()
+            catalog[key] = (f'{tag}   {title[:48]}', title + '\n' + detail, words)
+
+        def describe(*_):
+            key = select.get_active_id()
+            entry.set_visible(key == '0')
+            details.set_visible(key != '0')
+            details.set_text(catalog[key][1] if key in catalog else 'No match. Try a shorter search.')
+            dialog.set_response_sensitive(Gtk.ResponseType.OK, key is not None)
+
+        def filter_choices(*_):
+            previous = select.get_active_id()
+            terms = search.get_text().casefold().split()
+            select.remove_all()
+            if not terms:
+                select.append('0', 'New task…')
+            for key, (caption, _, words) in catalog.items():
+                if all(term in words for term in terms):
+                    select.append(key, caption)
+            if not previous or not select.set_active_id(previous):
+                select.set_active(0 if terms or not catalog else 1)
+            describe()
+
+        select.connect('changed', describe)
+        search.connect('changed', filter_choices)
+        filter_choices()
+        if selected_id is not None and not select.set_active_id(str(selected_id)):
             dialog.destroy()
             self.feedback('Task unavailable', 'Choose another task.')
             return
-        area.add(select)
-        entry = Gtk.Entry(placeholder_text='New task name', activates_default=True)
-        area.add(entry)
-        select.connect('changed', lambda *_: entry.set_visible(select.get_active_id() == '0'))
         carry = Gtk.CheckButton(label='Keep remaining time', active=True)
         area.add(carry)
         duration = Gtk.SpinButton.new_with_range(1, core.MAX_FOCUS_MINUTES, 1)
@@ -2922,13 +2989,16 @@ class DashboardWindow(Gtk.Window):
         error = styled(Gtk.Label(xalign=0), 'fd-error')
         area.add(error)
         dialog.show_all()
-        entry.set_visible(not choices)
+        describe()
+        (search if choices else entry).grab_focus()
         try:
             while dialog.run() == Gtk.ResponseType.OK:
                 if (self.app.state.get('start') != start or
                         self.app.state.get('phase') not in ('focus', 'paused')):
                     self.feedback('Timer changed', 'Switch cancelled.')
                     return
+                if select.get_active_id() is None:
+                    continue
                 wid = int(select.get_active_id())
                 if not wid:
                     if not entry.get_text().strip():
@@ -3285,8 +3355,7 @@ class DashboardWindow(Gtk.Window):
                     worklog.book(self.app.db, wid, planned, automatic.get_active(),
                                  minutes=duration.get_value_as_int())
                     if from_focus and not self.app.state:
-                        if not self.draft_row.get_visible():
-                            self._discard_draft()
+                        self._discard_draft()
                         self._select_work_keeping_duration(worklog.get(self.app.db, wid))
                     break
                 except (ValueError, OSError) as exc:
@@ -3815,7 +3884,7 @@ class DashboardWindow(Gtk.Window):
         self._render_work(self.today_slot_box, items)
         now = dt.datetime.now()
         upcoming = []
-        for slot in self.app.cfg['schedule']:
+        for slot in self.app.cfg['schedule'] + agenda.focus_slots(self.app.db, now.date()):
             if not slot.get('enabled', True) or now.weekday() not in slot['days']:
                 continue
             key = self.app.slot_key(now.date(), slot)
@@ -4722,7 +4791,7 @@ class DashboardWindow(Gtk.Window):
             buttons=Gtk.ButtonsType.NONE,
             text='Delete saved local activity and session history?',
         )
-        dlg.format_secondary_text('This clears goals and their reminders, activity, plans, results, attendance logs, assessments, study comparisons, events, steps and saved thoughts. Other recurring schedules, rules and your class timetable are preserved.')
+        dlg.format_secondary_text('This clears Day plans and routines, Focus drafts, goals and reminders, activity, results, attendance logs, assessments, study comparisons, events, steps and saved thoughts. Schedules in Settings, rules and your class timetable are preserved.')
         dlg.add_buttons('Keep History', Gtk.ResponseType.CANCEL, 'Delete History', Gtk.ResponseType.OK)
         if dlg.run() == Gtk.ResponseType.OK:
             if self.app.state or self.app.starting:

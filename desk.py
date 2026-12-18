@@ -15,6 +15,7 @@ import worklog
 import planning
 import goals
 import academics
+import agenda
 import version
 
 from core import (
@@ -715,7 +716,8 @@ class App:
 
     def _can_prompt(self, now):
         return (self._available() and now >= self._reminder_until
-                and not academics.in_class_at(self.db, dt.datetime.fromtimestamp(now)))
+                and not academics.in_class_at(self.db, dt.datetime.fromtimestamp(now))
+                and not agenda.quiet_at(self.db, dt.datetime.fromtimestamp(now)))
 
     def start_next(self, now=None, *, minutes=None, candidate=None):
         """Explicit shortcut. Leave the regular start/resume path unchanged."""
@@ -1562,7 +1564,9 @@ class App:
             return False
         if '/' not in key:
             return True
-        _, ident = key.split('/', 1)
+        date, ident = key.split('/', 1)
+        if ident.startswith('day-'):
+            return any(slot_identifier(s) == ident for s in agenda.focus_slots(self.db, dt.date.fromisoformat(date)))
         slots = (goals.reminder_slots(self.db, dt.datetime.now()) if ident.startswith('goal-')
                  else self.cfg['schedule'])
         return any(slot.get('enabled', True) and slot_identifier(slot) == ident
@@ -1651,7 +1655,10 @@ class App:
         self.previous_minute = minute
         slots = self.cfg['schedule']
         if changed_minute:
-            slots = slots + goals.reminder_slots(self.db, now)
+            slots = slots + goals.reminder_slots(self.db, now) + agenda.focus_slots(self.db, now.date())
+            ahead = (now + dt.timedelta(minutes=2)).date()
+            if ahead != now.date():
+                slots += agenda.focus_slots(self.db, ahead)
             for slot in slots:
                 if not slot.get('enabled', True):
                     continue
@@ -1689,11 +1696,14 @@ class App:
             return
         if not changed_minute and all(a['due'] > stamp for a in pending):
             return
+        # A snooze may cross midnight. Validate against the original occurrence date.
+        day_slots = {}
         if not changed_minute and any('/goal-' in a['key'] for a in pending):
             slots = slots + goals.reminder_slots(self.db, now)
         changed = False
         heads_up = []
         offers = []
+        reserved = agenda.quiet_at(self.db, now)
         for appt in pending:
             key = appt['key']
             item = worklog.get(self.db, appt['work_id'])
@@ -1706,8 +1716,11 @@ class App:
                 changed = True
                 continue
             if '/' in key:
-                slot = next((s for s in slots if slot_identifier(s) == key.split('/')[1]
-                             and s.get('enabled', True)), None)
+                date, ident = key.split('/', 1)
+                if ident.startswith('day-') and date not in day_slots:
+                    day_slots[date] = agenda.focus_slots(self.db, dt.date.fromisoformat(date))
+                slot = next((s for s in (day_slots[date] if ident.startswith('day-') else slots)
+                             if slot_identifier(s) == ident and s.get('enabled', True)), None)
                 if not slot or ('/goal-' in key and key.split('/')[0] < now.date().isoformat()):
                     worklog.decide(self.db, key, 'cancelled')
                     changed = True
@@ -1718,9 +1731,20 @@ class App:
                         self.db.execute('UPDATE appointments SET automatic=? WHERE key=?', (appt['automatic'], key))
             delta = appt['due'] - stamp
             if delta > 0:
+                # Combine adjacent reminder-only prompts. Never advance an automatic start.
+                if (offers and delta <= 45 and not appt['automatic']
+                        and dt.date.fromtimestamp(appt['due']) == now.date()
+                        and not agenda.quiet_at(self.db, dt.datetime.fromtimestamp(appt['due']))
+                        and not academics.in_class_at(self.db, dt.datetime.fromtimestamp(appt['due']))):
+                    offers.append(appt)
+                    changed = True
+                    continue
                 if (
                     changed_minute
+                    and not reserved
+                    and '/day-' not in key
                     and 61 <= delta <= 120
+                    and not agenda.quiet_at(self.db, dt.datetime.fromtimestamp(appt['due']))
                     and available
                     and stamp >= self._reminder_until
                     and not busy
@@ -1739,7 +1763,7 @@ class App:
             # after a class, a long sleep or several overlapping start times.
             due_at = dt.datetime.fromtimestamp(appt['due'])
             avoid_class = pause_classes or not appt['automatic']
-            if (delta < -3600 or due_at.date() != now.date()
+            if (reserved or agenda.quiet_at(self.db, due_at) or delta < -3600 or due_at.date() != now.date()
                     or (meal and (delta < -15 or appt['decision'] in ('snoozed', 'missed')))
                     or (avoid_class and (in_class_now or academics.in_class_at(self.db, due_at)))):
                 worklog.decide(self.db, key, 'held')

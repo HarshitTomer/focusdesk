@@ -1,0 +1,174 @@
+"""A day's commitments, quiet routines, free time and actual focus history."""
+import datetime as dt
+
+import academics
+import goals
+import worklog
+from core import slot_identifier
+
+
+def at(day, clock):
+    return dt.datetime.combine(day, dt.time.fromisoformat(clock).replace(tzinfo=None))
+
+
+def blocks_on(db, day):
+    return worklog.rows(db, """SELECT b.* FROM day_blocks b
+        WHERE first_day<=? AND (until_day IS NULL OR until_day>?)
+        AND ((weekdays='' AND first_day=?) OR instr(weekdays,?)>0)
+        AND NOT EXISTS (SELECT 1 FROM day_skips WHERE block_id=b.id AND day=?)
+        ORDER BY clock,id""", (day.isoformat(),) * 3 + (str(day.weekday()), day.isoformat()))
+
+
+def save_block(db, day, title, clock, minutes, kind, weekdays=(), profile='research'):
+    """A series edit applies from the selected date forward, preserving earlier days."""
+    title = title.strip()
+    if not title or kind not in ('fixed', 'break', 'focus') or profile not in ('research', 'closed'):
+        raise ValueError('Choose a name, type and protection mode.')
+    if any(type(d) is not int or not 0 <= d <= 6 for d in weekdays):
+        raise ValueError('Choose the days to repeat.')
+    start = at(day, clock)
+    if type(minutes) is not int or not 1 <= minutes <= (360 if kind == 'focus' else 1440):
+        raise ValueError('Check the duration. Focus timers can last up to 360 minutes.')
+    if start + dt.timedelta(minutes=minutes) > at(day + dt.timedelta(days=1), '00:00'):
+        raise ValueError('End by midnight or split this across two days.')
+    days = ''.join(map(str, sorted(set(weekdays))))
+    with db:
+        return db.execute("""INSERT INTO day_blocks(first_day,weekdays,clock,minutes,title,kind,profile)
+                       VALUES(?,?,?,?,?,?,?)""",
+                          (day.isoformat(), days, start.strftime('%H:%M'), minutes, title, kind, profile)).lastrowid
+
+
+def remove_block(db, block_id, day, *, series=False):
+    """Called inside the caller's transaction, including cancellation of a pending prompt."""
+    if series:
+        db.execute('UPDATE day_blocks SET until_day=? WHERE id=?', (day.isoformat(), block_id))
+    else:
+        db.execute('INSERT OR IGNORE INTO day_skips VALUES(?,?)', (block_id, day.isoformat()))
+    condition = '>=' if series else '='
+    db.execute(f"""UPDATE appointments SET decision='cancelled' WHERE key LIKE ?
+                   AND substr(key,1,10){condition}? AND decision IN {worklog.PENDING_SQL}""",
+               (f'%/day-{block_id}', day.isoformat(), *worklog.PENDING_DECISIONS))
+
+
+def focus_slots(db, day):
+    return [dict(block_id=b['id'], days=[day.weekday()], time=b['clock'], minutes=b['minutes'],
+                 task=b['title'], automatic=False, profile=b['profile'])
+            for b in blocks_on(db, day) if b['kind'] == 'focus']
+
+
+def quiet_blocks(db, day):
+    for b in blocks_on(db, day):
+        if b['kind'] != 'focus':
+            start = at(day, b['clock'])
+            yield start, start + dt.timedelta(minutes=b['minutes']), b
+
+
+def quiet_at(db, when):
+    return next((b for start, end, b in quiet_blocks(db, when.date()) if start <= when < end), None)
+
+
+def day_events(db, day, cfg, now=None, state=None):
+    """Local wall-clock times. Never materialize a reminder just by viewing a day."""
+    now = now or dt.datetime.now()
+    midnight = at(day, '00:00')
+    tomorrow = midnight + dt.timedelta(days=1)
+    events = []
+
+    def add(kind, title, start, end, **extra):
+        events.append(dict(kind=kind, title=title, start=max(midnight, start), end=min(tomorrow, end),
+                           conflict=False, **extra))
+
+    for occ in academics.day_classes(db, day, now=now, include_cancelled=False):
+        add('class', occ['label'], at(day, occ['start_time']), at(day, occ['end_time']), occurrence=occ)
+    for name, start, end in academics.meal_windows(cfg.get('meals')):
+        add('meal', name, dt.datetime.combine(day, start), dt.datetime.combine(day, end))
+    for start, end, block in quiet_blocks(db, day):
+        add(block['kind'], block['title'], start, end, block=block)
+    records = worklog.rows(db, f"""SELECT a.*,w.task,w.profile FROM appointments a
+        JOIN work_items w ON a.work_id=w.id LEFT JOIN courses c ON c.id=w.course_id
+        WHERE a.decision IN {worklog.PENDING_SQL} AND a.due>=? AND a.due<?
+        AND w.archived=0 AND w.outcome!='Done' AND w.waiting_on='' AND coalesce(c.archived,0)=0""",
+        (*worklog.PENDING_DECISIONS, midnight.timestamp(), tomorrow.timestamp()))
+    blocks = {b['id']: b for b in blocks_on(db, day)}
+    for appt in records:
+        start = dt.datetime.fromtimestamp(appt['due'])
+        minutes = appt['minutes'] or (10 if '/goal-' in appt['key'] else cfg['minutes'])
+        suffix = appt['key'].partition('/day-')[2]
+        add('focus', appt['task'], start, start + dt.timedelta(minutes=minutes), appointment=appt,
+            block=blocks.get(int(suffix)) if suffix.isdigit() and appt['key'].startswith(f'{day}/') else None)
+    seen = {r[0] for r in db.execute('SELECT key FROM appointments WHERE key LIKE ? UNION SELECT key FROM slots WHERE key LIKE ?',
+                                     (f'{day}/%', f'{day}/%'))}
+    reference = now if now.date() == day else at(day, '08:00')
+    slots = cfg['schedule'] + goals.reminder_slots(db, reference) + focus_slots(db, day)
+    for slot in slots:
+        key = f'{day}/{slot_identifier(slot)}'
+        if key in seen or day.weekday() not in slot['days'] or not slot.get('enabled', True):
+            continue
+        start = at(day, slot['time'])
+        minutes = 10 if slot.get('goal_id') else slot.get('minutes') or cfg['minutes']
+        add('focus', slot.get('task') or cfg['task'], start, start + dt.timedelta(minutes=minutes),
+            slot=slot, key=key, block=blocks.get(slot.get('block_id')))
+        seen.add(key)
+    if state and state.get('phase') in ('focus', 'break'):
+        end = dt.datetime.fromtimestamp(state['end'])
+        if now < tomorrow and end > max(now, midnight):
+            title = state['task'] if state['phase'] == 'focus' else 'Current break'
+            add('live', title, now, end, phase=state['phase'])
+    events.sort(key=lambda e: e['start'])
+    latest = None
+    for event in events:
+        if event['kind'] == 'class':
+            event['reserve_from'] = event['start'] - dt.timedelta(minutes=academics.CLASS_BUFFER_MINUTES)
+        if latest and event.get('reserve_from', event['start']) < latest['end']:
+            event['conflict'] = latest['conflict'] = True
+        if not latest or event['end'] > latest['end']:
+            latest = event
+
+    # Show actual work separately from bookings. Keep pauses and breaks out of totals.
+    for start, finish, task, status, paused, resumed in db.execute("""
+        SELECT start,finish,task,status,paused,resumed FROM sessions LEFT JOIN timer_breaks ON session=start
+        WHERE start<? AND finish>? AND coalesce(outcome,'')!=? """,
+        (tomorrow.timestamp(), midnight.timestamp(), "Didn't start")):
+        for a, b in worklog.timer_intervals(db, start, finish, paused, resumed,
+                                             midnight.timestamp(), min(tomorrow.timestamp(), now.timestamp())):
+            add('logged', task, dt.datetime.fromtimestamp(a), dt.datetime.fromtimestamp(b), status=status)
+    return sorted(events, key=lambda e: e['start'])
+
+
+def first_conflict(db, cfg, state, when, minutes, weekdays, ignore=None, single_day=None):
+    """Check the first week of a routine, including travel before classes."""
+    for offset in range(7 if weekdays else 1):
+        start = when + dt.timedelta(days=offset)
+        if weekdays and start.weekday() not in weekdays:
+            continue
+        end = start + dt.timedelta(minutes=minutes)
+        for event in day_events(db, start.date(), cfg, state=state):
+            if event['kind'] == 'logged':
+                continue
+            same_block = ignore and (event.get('block') or {}).get('id') == ignore
+            if same_block and (not single_day or start.date() == single_day):
+                continue
+            if event.get('reserve_from', event['start']) < end and event['end'] > start:
+                return event
+    return None
+
+
+def open_times(day, events, now):
+    """Offer usable gaps in the study day. Users can still add earlier or later blocks."""
+    cursor = at(day, '08:00')
+    if day == now.date():
+        cursor = max(cursor, now.replace(second=0, microsecond=0) + dt.timedelta(minutes=5 - now.minute % 5))
+    limit = at(day, '22:00')
+    if day < now.date():
+        return []
+    spans = []
+    for event in events:
+        spans.append((event.get('reserve_from', event['start']), event['end']))
+    gaps = []
+    for start, end in sorted(spans) + [(limit, limit)]:
+        if min(start, limit) - cursor >= dt.timedelta(minutes=10):
+            gaps.append((cursor, min(start, limit)))
+        cursor = max(cursor, end)
+        if cursor >= limit:
+            break
+    return gaps

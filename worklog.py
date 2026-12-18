@@ -37,8 +37,16 @@ def _active_intervals(start, finish, paused, resumed, lower, upper, gaps):
 
 def migrate(db):
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS day_blocks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, first_day TEXT NOT NULL, until_day TEXT,
+            weekdays TEXT NOT NULL, clock TEXT NOT NULL, minutes INTEGER NOT NULL,
+            title TEXT NOT NULL, kind TEXT NOT NULL, profile TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS day_skips (
+            block_id INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY(block_id,day)
+        );
         CREATE TABLE IF NOT EXISTS focus_draft (
-            id INTEGER PRIMARY KEY CHECK(id=1), saved INTEGER NOT NULL, work_id INTEGER,
+            id INTEGER PRIMARY KEY, saved INTEGER NOT NULL, work_id INTEGER,
             title TEXT NOT NULL, action TEXT NOT NULL, minutes INTEGER NOT NULL, profile TEXT NOT NULL,
             goal_id INTEGER, original_title TEXT, original_action TEXT
         );
@@ -81,6 +89,15 @@ def migrate(db):
         CREATE INDEX IF NOT EXISTS appointment_due ON appointments(decision, due);
         CREATE INDEX IF NOT EXISTS appointment_work ON appointments(work_id);
     """)
+    # Upgrade the previous single-slot draft without changing its identity.
+    draft_schema = db.execute("SELECT sql FROM sqlite_master WHERE name='focus_draft'").fetchone()[0]
+    if 'CHECK(id=1)' in draft_schema:
+        with db:
+            db.execute('BEGIN')
+            db.execute('ALTER TABLE focus_draft RENAME TO old_focus_draft')
+            db.execute(draft_schema.replace('CHECK(id=1)', ''))
+            db.execute('INSERT INTO focus_draft SELECT * FROM old_focus_draft')
+            db.execute('DROP TABLE old_focus_draft')
     study.migrate(db)
     for table, column, spec in (
         ('appointments', 'minutes', 'INTEGER'),
@@ -459,7 +476,7 @@ def smaller_step(task):
 
 def erase(db):
     with db:
-        for table in ('focus_draft', 'study_days', 'timer_breaks', 'focus_pauses', 'sessions', 'activity', 'events', 'appointments',
+        for table in ('day_skips', 'day_blocks', 'focus_draft', 'study_days', 'timer_breaks', 'focus_pauses', 'sessions', 'activity', 'events', 'appointments',
                       'work_items', 'goals', 'subtasks', 'parking_lot', 'next_up_pin', 'next_up_order'):
             db.execute(f'DELETE FROM {table}')
         for table in ('attendance_log', 'class_overrides', 'assessments'):

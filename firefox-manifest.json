@@ -2,13 +2,14 @@
   "manifest_version": 2,
   "name": "Focusdesk Companion",
   "description": "Apply local focus rules and report the active domain to your laptop.",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "icons": {
     "16": "icon-16.png",
     "32": "icon-32.png",
     "48": "icon-48.png",
     "128": "icon-128.png"
   },
+  "browser_action": { "default_title": "Focusdesk · Temporary draft" },
   "permissions": [
     "tabs",
     "nativeMessaging",

@@ -253,6 +253,8 @@ def due(slot, now, offset):
 
 
 def slot_identifier(slot):
+    if slot.get('block_id'):
+        return f"day-{slot['block_id']}"
     if slot.get('goal_id'):
         return f"goal-{slot['goal_id']}-{slot['time']}"
     payload = json.dumps(
@@ -698,6 +700,8 @@ def export_history(db, dest_path):
         'focus_pauses': worklog.rows(db, 'SELECT * FROM focus_pauses ORDER BY session, paused'),
         'timer_breaks': worklog.rows(db, 'SELECT * FROM timer_breaks ORDER BY session'),
         'work_items': worklog.list_work(db),
+        'day_blocks': worklog.rows(db, 'SELECT * FROM day_blocks ORDER BY first_day,clock'),
+        'day_skips': worklog.rows(db, 'SELECT * FROM day_skips ORDER BY day'),
         'study_days': worklog.rows(db, 'SELECT * FROM study_days ORDER BY planned'),
         'appointments': worklog.rows(db, 'SELECT * FROM appointments ORDER BY planned'),
         'events': worklog.rows(db, 'SELECT * FROM events ORDER BY stamp'),

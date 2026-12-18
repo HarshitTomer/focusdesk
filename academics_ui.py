@@ -1417,40 +1417,44 @@ class TasksPage(Gtk.ScrolledWindow):
         for item in items:
             item['step_counts'] = counts.get(item['id'], (0, 0))
         # Skip unchanged minute ticks without losing keyboard focus, scroll or an open menu.
-        deadlines = [(due_text(i['effective_due'], now), i['effective_due'] <= soon)
-                     for i in items if i['effective_due']]
-        snapshot = (query, self.filter_status, self.filter_course, self.win.selected_minutes, self.win.selected_profile,
-                    bool(self.app.state), courses, items, deadlines)
+        deadlines = {i['id']: (due_text(i['effective_due'], now), i['effective_due'] <= soon)
+                     for i in items if i['effective_due']}
+        controls = (self.filter_status, self.filter_course, courses)
+        mode = (self.win.selected_minutes, self.win.selected_profile, bool(self.app.state),
+                self.app.state.get('work_id'))
+        snapshot = (controls, query, mode, items, deadlines)
         if snapshot == getattr(self, '_rendered_tasks', None):
             return
-        self._rendered_tasks = snapshot
-
         focus = self.win.get_focus()
         focused = getattr(focus, '_task_control', None)
         replacement = None
-        for child in self.box.get_children():
-            child.destroy()
-        top = Gtk.Box(spacing=8)
-        top.pack_start(label('Tasks', 'fd-title'), True, True, 0)
-        for key, caption in (('open', 'Open'), ('done', 'Done'), ('all', 'All'), ('archived', 'Archived')):
-            btn = button(caption, lambda s=key: self._set_status(s), 'fd-pill')
-            if self.filter_status == key:
-                btn.get_style_context().add_class('fd-pill-active')
-            top.pack_start(btn, False, False, 0)
-        top.pack_end(button('+ New task', lambda: self._task_dialog(), 'suggested-action'), False, False, 0)
-        self.box.pack_start(top, False, False, 0)
+        if not items or not getattr(self, '_task_cards', {}) or self._rendered_tasks[0] != controls:
+            self._task_cards = {}
+            self._task_rows = {}
+            for child in self.box.get_children():
+                child.destroy()
+            top = Gtk.Box(spacing=8)
+            top.pack_start(label('Tasks', 'fd-title'), True, True, 0)
+            for key, caption in (('open', 'Open'), ('done', 'Done'), ('all', 'All'), ('archived', 'Archived')):
+                btn = button(caption, lambda s=key: self._set_status(s), 'fd-pill')
+                if self.filter_status == key:
+                    btn.get_style_context().add_class('fd-pill-active')
+                top.pack_start(btn, False, False, 0)
+            top.pack_end(button('+ New task', lambda: self._task_dialog(), 'suggested-action'), False, False, 0)
+            self.box.pack_start(top, False, False, 0)
 
-        if courses:
-            course_filter = Gtk.ComboBoxText()
-            course_filter.append('0', 'All courses')
-            for course in courses:
-                caption = academics.course_label(course)
-                course_filter.append(str(course['id']), caption if len(caption) <= 30 else caption[:29] + '…')
-            course_filter.set_active_id(str(self.filter_course or 0))
-            course_filter.get_accessible().set_name('Filter tasks by course')
-            course_filter.connect('changed', lambda combo: self._set_course(selected_course_id(combo)))
-            self.box.pack_start(course_filter, False, False, 0)
+            if courses:
+                course_filter = Gtk.ComboBoxText()
+                course_filter.append('0', 'All courses')
+                for course in courses:
+                    caption = academics.course_label(course)
+                    course_filter.append(str(course['id']), caption if len(caption) <= 30 else caption[:29] + '…')
+                course_filter.set_active_id(str(self.filter_course or 0))
+                course_filter.get_accessible().set_name('Filter tasks by course')
+                course_filter.connect('changed', lambda combo: self._set_course(selected_course_id(combo)))
+                self.box.pack_start(course_filter, False, False, 0)
 
+        self._rendered_tasks = snapshot
         if not items:
             empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             empty.get_style_context().add_class('fd-card')
@@ -1477,21 +1481,49 @@ class TasksPage(Gtk.ScrolledWindow):
             ('Backlog', [i for i in items if i['outcome'] != 'Done' and not i['effective_due']]),
             ('Completed', [i for i in items if i['outcome'] == 'Done']),
         ]
+        # Reuse unaffected rows, including when an edit changes the sort order.
+        previous, self._task_rows = self._task_rows, {}
         for heading, group in groups:
             if not group:
+                if heading in self._task_cards:
+                    self._task_cards.pop(heading)[0].destroy()
                 continue
-            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            card.get_style_context().add_class('fd-card')
-            card.add(label(f'{heading} · {len(group)}', 'fd-section'))
+            if heading not in self._task_cards:
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                card.get_style_context().add_class('fd-card')
+                caption = label('', 'fd-section')
+                card.add(caption)
+                self.box.pack_start(card, False, False, 0)
+                self._task_cards[heading] = (card, caption)
+            card, caption = self._task_cards[heading]
+            self.box.reorder_child(card, -1)
+            caption.set_text(f'{heading} · {len(group)}')
             for item in group:
+                wid = item['id']
+                signature = (heading, mode, item, deadlines.get(wid))
+                if wid in previous and previous[wid][0] == signature:
+                    self._task_rows[wid] = previous.pop(wid)
+                    continue
                 row = self._task_row(item, now)
                 for control in row.get_children():
                     if isinstance(control, Gtk.Button):
-                        control._task_control = (item['id'], control.get_label())
+                        control._task_control = (wid, control.get_label())
                         if control._task_control == focused:
                             replacement = control
                 card.pack_start(row, False, False, 0)
-            self.box.pack_start(card, False, False, 0)
+                self._task_rows[wid] = (signature, row)
+        for _, row in previous.values():
+            row.destroy()
+        for heading, group in groups:
+            if not group:
+                continue
+            card = self._task_cards[heading][0]
+            actual = card.get_children()
+            for index, item in enumerate(group, 1):
+                row = self._task_rows[item['id']][1]
+                if actual[index] != row:
+                    card.reorder_child(row, index)
+                    actual.insert(index, actual.pop(actual.index(row)))
         self.box.show_all()
         if replacement:
             replacement.grab_focus()

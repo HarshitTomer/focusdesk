@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import academics
+import agenda
 import core
 import desk
 import goals
@@ -603,3 +604,119 @@ class DailyWorkflows(unittest.TestCase):
         win.complete_task(wid)
         self.app.update_work(wid, outcome='')
         self.assertFalse(worklog.get(self.db, wid)['waiting_on'])
+
+    def test_phase3_day_plan_uses_class_buffers_and_skip_dates(self):
+        day = self.now.date()
+        tomorrow = day + dt.timedelta(days=1)
+        cid = academics.save_course(self.db, 'Algorithms', code='CS 218')
+        academics.save_slot(self.db, cid, day.weekday(), '09:30', '10:45')
+        routine = agenda.save_block(self.db, day, 'CP', '11:00', 45, 'focus', range(7))
+        agenda.save_block(self.db, day, 'Tea', '11:30', 10, 'break', range(7))
+        events = agenda.day_events(self.db, day, self.app.cfg, self.now)
+        self.assertTrue(any(e['kind'] == 'meal' for e in events))
+        self.assertEqual({e['title'] for e in events if e['conflict']}, {'CP', 'Tea'})
+        gaps = agenda.open_times(day, events, self.now)
+        self.assertEqual(gaps[0][1], self.now + dt.timedelta(minutes=30-academics.CLASS_BUFFER_MINUTES))
+        self.assertFalse(self.db.execute('SELECT * FROM appointments').fetchone())
+        conflict = agenda.first_conflict(self.db, self.app.cfg, {}, self.now + dt.timedelta(days=1, minutes=15),
+                                         15, range(7))
+        self.assertEqual(conflict['title'], 'CS 218')
+        with self.db:
+            agenda.remove_block(self.db, routine, day)
+        self.assertFalse(agenda.focus_slots(self.db, day))
+        self.assertEqual(agenda.focus_slots(self.db, tomorrow)[0]['minutes'], 45)
+        with self.db:
+            agenda.remove_block(self.db, routine, tomorrow, series=True)
+        self.assertFalse(agenda.focus_slots(self.db, tomorrow))
+
+    def test_phase3_day_reminder_and_quiet_block(self):
+        day = self.now.date()
+        agenda.save_block(self.db, day, 'CP', '09:00', 35, 'focus', [day.weekday()])
+        self.app.schedule(self.now, 1)
+        self.popup.assert_called_once()
+        events = agenda.day_events(self.db, day, self.app.cfg, self.now)
+        cp, = [e for e in events if e['title'] == 'CP']
+        self.assertEqual(cp['appointment']['minutes'], 35)
+        win = self.window()
+        win.day_page.act(cp, 'skipped')
+        self.assertEqual(worklog.appointment(self.db, cp['appointment']['key'])['decision'], 'skipped')
+        agenda.save_block(self.db, day, 'Lab meeting', '09:15', 30, 'fixed')
+        self.assertEqual(planning.suggestion_window(self.db, self.now)['available_minutes'], 15)
+        key = worklog.book(self.db, self.task(), self.stamp + 1200, True)
+        self.clock.return_value += 1200
+        self.app.schedule(self.now + dt.timedelta(minutes=20), 1)
+        self.assertEqual(worklog.appointment(self.db, key)['decision'], 'held')
+        self.assertFalse(self.app.state)
+
+    def test_phase3_multiple_drafts(self):
+        w = self.window()
+        wid = self.task()
+        w._select_work(worklog.get(self.db, wid))
+        w.first_entry.set_text('First draft')
+        w._new_result()
+        w.goal_entry.set_text('Another task')
+        w._new_result()
+        self.assertEqual(len(w.draft_choice.get_model()), 2)
+        w.draft_choice.set_active(1)
+        w._restore_draft()
+        self.assertEqual(w.selected_work, wid)
+        self.assertEqual(w.first_entry.get_text(), 'First draft')
+        w.preserve_ready_form(True)
+        w._restore_draft()
+        self.assertIsNone(w.selected_work)
+        self.assertEqual(w.goal_entry.get_text(), 'Another task')
+
+    def test_phase3_switch_and_list_edit(self):
+        from test_ui_smoke import _find_widgets
+        w = self.window()
+        a = self.task(action='Read data')
+        b = self.task(action='Run tests')
+        page = w.tasks_page
+        page.refresh()
+        row = page._task_rows[a][1]
+        worklog.update(self.db, b, action='Plot results')
+        page.refresh()
+        self.assertIs(row, page._task_rows[a][1])
+        self.launch(self.task('Other'))
+        self.clock.return_value += 90
+
+        def choose(dialog):
+            _find_widgets(dialog, desk.Gtk.SearchEntry)[0].set_text('lab plot')
+            select = _find_widgets(dialog, desk.Gtk.ComboBoxText)[0]
+            self.assertEqual(select.get_active_id(), str(b))
+            return desk.Gtk.ResponseType.OK
+
+        with patch.object(desk.Gtk.Dialog, 'run', choose):
+            w._switch_task()
+        self.flush()
+        self.assertEqual(self.app.state['work_id'], b)
+
+    def test_phase3_nearby_reminders(self):
+        for seconds in (0, 30):
+            worklog.book(self.db, self.task(), self.stamp + seconds, False)
+        auto = worklog.book(self.db, self.task(), self.stamp + 35, True)
+        self.app.schedule(self.now, 1)
+        self.assertIn('View all 2', dict(self.popup.call_args.args[2]))
+        self.assertEqual(worklog.appointment(self.db, auto)['decision'], 'planned')
+
+    def test_phase3_move_one_day_without_moving_series(self):
+        from test_ui_smoke import _find_widgets
+        from date_time_ui import TimePicker
+        win = self.window()
+        win.nav_buttons[9].clicked()
+        page = win.day_page
+        page.navigate(1)
+        day = page.day
+        agenda.save_block(self.db, day, 'Practice', '10:00', 30, 'focus', range(7))
+        block, = agenda.blocks_on(self.db, day)
+
+        def move(dialog):
+            _find_widgets(dialog, TimePicker)[0].set_text('11:00')
+            return desk.Gtk.ResponseType.OK
+
+        with patch.object(desk.Gtk.Dialog, 'run', move):
+            page.edit(block=block, single=True)
+        events = agenda.day_events(self.db, day, self.app.cfg)
+        event, = [e for e in events if e['kind'] == 'focus']
+        self.assertEqual(event['start'].hour, 11)
+        self.assertEqual(agenda.focus_slots(self.db, day + dt.timedelta(days=1))[0]['time'], '10:00')

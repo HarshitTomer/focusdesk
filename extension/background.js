@@ -223,6 +223,9 @@ function handleMessage(msg, sender, sendResponse) {
       daemon_alive: policy.daemon_alive !== false,
       repeated: detours > 1,
     });
+  } else if (msg.type === 'openDraft') {
+    openDraft(tab).then(() => sendResponse({ok: true}), () => sendResponse({ok: false}));
+    return true;
   } else if (msg.type === 'previousPage') {
     // Only a deliberate click on our own blocked page may use browser history.
     // No URL, page content or form data needs to leave the tab.
@@ -315,3 +318,14 @@ api.alarms.create('reconnect', {periodInMinutes: 1});
 if (!readyDone) ready = restoreState().finally(() => { readyDone = true; });
 connect();
 setInterval(sample, 2000);
+
+// Reuse a temporary text pad in the same window and browsing context.
+async function openDraft(tab) {
+  const url = api.runtime.getURL('draft.html');
+  const tabs = await api.tabs.query({windowId: tab.windowId});
+  const existing = tabs.find(t => t.url === url && t.incognito === tab.incognito);
+  if (existing) await api.tabs.update(existing.id, {active: true});
+  else await api.tabs.create({windowId: tab.windowId, url, active: true});
+}
+const toolbar = api.action || api.browserAction;
+if (toolbar) toolbar.onClicked.addListener(tab => openDraft(tab).catch(() => {}));

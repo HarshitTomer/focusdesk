@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Temporary draft · Focusdesk</title>
+<link rel="icon" href="icon-32.png">
+<style>
+  :root { font: 17px/1.5 system-ui,sans-serif; background:#f6f6fb; color:#212342 }
+  main { max-width:42rem; margin:6vh auto; padding:1.5rem }
+  header,footer { display:flex; align-items:center; gap:.8rem }
+  h1 { font-size:1.5rem }
+  textarea { display:block; width:100%; box-sizing:border-box; border:1px solid #bbbcd6;
+             border-radius:.8rem; padding:1rem; resize:vertical; font:inherit; color:inherit }
+  button { font:inherit; cursor:pointer; padding:.5rem 1rem; border:1px solid #cecfe2;
+           background:white; color:inherit; border-radius:.6rem }
+  #copy { background:#5547ce; color:white }
+  footer { margin-top:1rem; flex-wrap:wrap }
+  small { display:block; margin-top:1rem }
+</style>
+<main>
+  <header><img alt="" width="36" src="icon-128.png"><h1>Temporary draft</h1></header>
+  <p>Before starting focus, paste unfinished text here. Open the Companion again to return and copy it back.</p>
+  <textarea id="draft" aria-label="Unsent text" placeholder="Paste text here…" rows="10" autofocus
+            spellcheck="false" autocomplete="off"></textarea>
+  <footer><button id="copy">Copy text</button><button id="clear">Clear</button><output id="status" role="status"></output></footer>
+  <small>Keep this tab open. Reloading or closing it can lose your draft. Focusdesk never reads the original form or sends this text to the desktop. Avoid passwords and sensitive details.</small>
+</main>
+<script src="draft.js"></script>
+</html>

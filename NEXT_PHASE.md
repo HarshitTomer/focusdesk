@@ -44,14 +44,21 @@ Implementation commit `d026e40` on top of main at `6608b92`. The [daily guide](d
 - Waiting on accepts a return step. A failed release leaves the task active. Make it smaller keeps the original action until confirmation. Both changes offer Undo.
 - Research and Closed work share a selector. The active choice is marked and missing Closed work prerequisites link to setup.
 
+## Phase 3 · version 1.8.0
+
+- **Day** combines class travel, meals, quiet commitments, focus reminders, actual timer intervals and usable gaps. The editor checks the first week for conflicts. Change one occurrence or future repeats. A day routine prompts once at its start. Existing scheduled automation keeps its separate controls.
+- The Focus form keeps independent drafts for seven days. Switch task can search similar names, next steps, courses, modes and IDs. Nearby reminders share a prompt. Later automatic starts stay at their scheduled time.
+- Editing one task in the 300-task virtual GTK fixture took about 15 ms for the update and refresh. The test changes a first step and reuses unchanged rows. It excludes screen painting and initial widget creation.
+- **Temporary draft** in the browser toolbar holds a manual copy of text in a separate tab. There are no extra permissions or automatic form reads.
+- Lightweight verification covered the planner, draft switching, reminder timing, task edits, installer file list and browser logic. Native COSMIC, panel behavior and browser navigation on real forms still need verification.
+
 ## Next work in priority order
 
-1. **Verify the real desktop first.** Run the device matrix below. In particular, switch from Research to Closed work with a missing browser, lock during a pending reminder and try End break with the dashboard hidden. Record actual panel behavior. Verify the native drawing and browser dependencies separately from the virtual GTK tests.
-2. **Switching drafts.** The current design keeps one draft. Selecting another task while editing can leave recovery dependent on restart. Explore a keep or discard action when replacing a draft. Test a goal archived between edits.
-3. **Explain schedule conflicts.** Cover reminders a few seconds apart, cross-midnight snoozes and a weekly goal met midweek. Grouping currently covers a single scheduler pass. Extend follow-up recovery to panel and CLI starts before the dashboard loads.
-4. **Keep long lists responsive on edits.** Measure first render and minute rollover. The unchanged refresh is fast, but one changed row still rebuilds the entire list.
-5. **Recover browser work.** Try partially filled forms in Firefox and Chromium, including a page that disables back navigation. Document where the browser loses state. Avoid storing form data or browsing history.
-6. **Reduce accidental task switches.** Try same-name tasks and long action text in the switch dropdown. Check whether a search field would help and whether the mode is clear before committing.
+1. **Make unexpected changes easier to recover from.** A class moved after planning can leave a clash. Later weeks show overlap flags only when viewed. Offer a nearby open time and keep the original booking until the user accepts a move.
+2. **Make the day fit late schedules.** Gaps currently use 08:00–22:00 and entries must finish by midnight. Let students set their preferred planning hours and define how an overnight session appears across dates.
+3. **Connect practice to goals.** An independent CP routine and a CP goal with its own reminder can duplicate prompts. Offer to use an existing goal, count the timer toward it and suppress its redundant reminder once met.
+4. **Keep large lists and long days easy to navigate.** Initial task rendering still creates every visible row. Measure cold starts. Preserve keyboard position when Day refreshes and add a jump to a specific date.
+5. **Check the real desktop and browser.** Validate lock, sleep, unavailable guard, panel starts and browser reloads on a disposable COSMIC profile. Check temporary drafts during tab discard and blocked pages with disabled history. Avoid collecting form contents or browsing history.
 
 Use the sections below as acceptance checks, including regression checks for work that is already implemented.
 

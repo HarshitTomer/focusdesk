@@ -55,6 +55,17 @@ class ExtensionTests(unittest.TestCase):
             receive(current)
         """)
 
+    def test_draft_reuses_separate_tab_without_navigating_blocked_page(self):
+        self.js('''
+            let opened, selected;
+            browser.tabs.create = async data => { opened = data; };
+            browser.tabs.update = async (id, data) => { selected = [id, data]; };
+            ask('openDraft');
+        ''')
+        self.assertEqual(self.js('opened.url'), 'draft.html')
+        self.js("browser.tabs.query = async () => [{...opened, id: 42}]; ask('openDraft');")
+        self.assertEqual(self.js('JSON.stringify(selected)'), '[42,{"active":true}]')
+
     def test_previous_page_requires_inactive_protection_and_current_session(self):
         self.js("let backs = []; browser.tabs.goBack = async id => backs.push(id); ask('previousPage')")
         self.assertEqual(self.js('backs.length'), '0')

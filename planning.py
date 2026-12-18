@@ -3,6 +3,7 @@ from collections import defaultdict
 import datetime as dt
 
 import academics
+import agenda
 import goals
 from core import MAX_FOCUS_MINUTES, slot_identifier
 import worklog
@@ -104,7 +105,7 @@ def _upcoming_slots(db, day, schedule):
     seen = {row[0] for row in db.execute(
         "SELECT key FROM appointments WHERE key LIKE ? UNION SELECT key FROM slots WHERE key LIKE ?",
         (f'{day}/%', f'{day}/%'))}
-    for slot in schedule or ():
+    for slot in list(schedule or ()) + agenda.focus_slots(db, day):
         if (slot.get('enabled', True) and day.weekday() in slot.get('days', ())
                 and slot.get('time') and f'{day}/{slot_identifier(slot)}' not in seen):
             yield dt.datetime.combine(day, dt.time.fromisoformat(slot['time'])), slot
@@ -119,6 +120,14 @@ def suggestion_window(db, now, schedule=(), meals=None):
     day = now.date()
     slots = list(schedule) + goals.reminder_slots(db, now)
     upcoming = [start for start, _ in _upcoming_slots(db, day, slots) if start > now]
+    names = {}
+    for start, end, block in agenda.quiet_blocks(db, day):
+        if start <= now < end:
+            return dict(in_class=False, in_meal=True, label=block['title'], ends_at=end.strftime('%H:%M'),
+                        available_minutes=0, suggested_minutes=0)
+        if start > now:
+            upcoming.append(start)
+            names[start] = block['title']
     appointments = _pending_appointments_by_day(db, day, day, 1)
     upcoming.extend(start for start, _ in appointments[day] if start > now)
     if not upcoming:
@@ -127,7 +136,7 @@ def suggestion_window(db, now, schedule=(), meals=None):
     gap = int((next_time - now).total_seconds() // 60)
     if window and window['available_minutes'] <= gap:
         return window
-    return dict(in_class=False, next_time=next_time.strftime('%H:%M'), next_label='Reminder',
+    return dict(in_class=False, next_time=next_time.strftime('%H:%M'), next_label=names.get(next_time, 'Reminder'),
                 boundary='reminder', gap_minutes=gap, available_minutes=gap,
                 suggested_minutes=min(gap, MAX_FOCUS_MINUTES) if gap >= 10 else 0)
 
@@ -141,6 +150,7 @@ def _day_free_intervals(db, day, now_dt, block_minutes, schedule, appts_by_day, 
         return []
 
     blocked = list(appts_by_day.get(day, ()))
+    blocked.extend((start, end) for start, end, _ in agenda.quiet_blocks(db, day))
     for _, meal_start, meal_end in academics.meal_windows(meals):
         blocked.append((dt.datetime.combine(day, meal_start), dt.datetime.combine(day, meal_end)))
 
