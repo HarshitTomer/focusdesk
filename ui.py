@@ -1802,16 +1802,18 @@ class DashboardWindow(Gtk.Window):
             self.continue_btn.set_label(f'Continue · {minutes} min')
             candidates = worklog.next_up(self.app.db, now=now, limit=1, ready_only=True)
             next_item = candidates[0] if candidates else None
+            next_minutes = (worklog.suggestion_minutes(next_item, window, self.selected_minutes)
+                            if next_item else 0)
             show_next = bool(next_item and (not can_continue or next_item['work_id'] != item['id']))
             self.break_next_btn.set_visible(show_next)
             self._break_candidate = next_item
-            self.break_next_btn.set_sensitive(bool(minutes))
+            self.break_next_btn.set_sensitive(bool(next_minutes))
             if show_next:
-                caption = f'Start {minutes} min' if minutes else 'Next'
+                caption = f'Start {next_minutes} min' if next_minutes else 'Next'
                 self.break_next_btn.set_label(f"{caption} · {next_item['title']}")
                 self.break_next_btn.set_tooltip_text(next_item['title'] + '  ·  Ctrl+Shift+Enter')
                 style = self.break_next_btn.get_style_context()
-                if can_continue or not minutes:
+                if can_continue or not next_minutes:
                     style.remove_class('suggested-action')
                 else:
                     style.add_class('suggested-action')
@@ -1897,6 +1899,11 @@ class DashboardWindow(Gtk.Window):
         self.first_entry.set_text(item['action'] if item else '')
         self._refresh_steps()
         self._sync_ready_pills()
+
+    def _select_work_keeping_duration(self, item):
+        minutes = self.selected_minutes
+        self._select_work(item)
+        self._set_duration(minutes)
 
     def _sync_suggestion_buttons(self):
         if not getattr(self, '_suggestion_buttons', None):
@@ -2193,9 +2200,7 @@ class DashboardWindow(Gtk.Window):
     def _capture_task(self):
         wid = self.tasks_page._task_dialog()
         if wid and not self.app.state and self.notebook.get_current_page() == 0:
-            minutes = self.selected_minutes
-            self._select_work(worklog.get(self.app.db, wid))
-            self._set_duration(minutes)
+            self._select_work_keeping_duration(worklog.get(self.app.db, wid))
             self.start_btn.grab_focus()
 
     def _on_key_press(self, _widget, event):
@@ -2701,7 +2706,7 @@ class DashboardWindow(Gtk.Window):
                                        goal_id=goal_ui.goal_id(self.goal_choice), profile=self.selected_profile)
                     worklog.book(self.app.db, wid, planned, automatic.get_active())
                     if not item and not self.app.state:
-                        self._select_work(worklog.get(self.app.db, wid))
+                        self._select_work_keeping_duration(worklog.get(self.app.db, wid))
                     break
                 except (ValueError, OSError) as exc:
                     error.set_text(str(exc))

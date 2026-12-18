@@ -1091,7 +1091,9 @@ class App:
         if self._viewing_focus() or now < self._reminder_until:
             return
         when = dt.datetime.fromtimestamp(now)
-        minutes = academics.fit_focus_minutes(academics.suggestion_window(self.db, when), self.cfg['minutes'])
+        window = academics.suggestion_window(self.db, when)
+        requested = self.cfg['minutes']
+        minutes = academics.fit_focus_minutes(window, requested)
         if not minutes:
             return
         item = self._continuable(self.resume_id, now)
@@ -1101,8 +1103,10 @@ class App:
             actions.append((f'Continue · {minutes} min',
                             lambda: self.start_after_break(work_id=item['id'], minutes=minutes)))
         if candidates and (not item or candidates[0]['work_id'] != item['id']):
-            actions.append((f'Start next · {minutes} min',
-                            lambda: self.start_next(candidate=candidates[0], minutes=minutes)))
+            next_minutes = worklog.suggestion_minutes(candidates[0], window, requested)
+            if next_minutes:
+                actions.append((f'Start next · {next_minutes} min',
+                                lambda: self.start_next(candidate=candidates[0], minutes=requested)))
         if actions:
             message = (item['action'] or item['task']) if item else candidates[0]['title']
             self._reminder_until = now + 15
