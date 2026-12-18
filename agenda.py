@@ -188,20 +188,66 @@ def first_conflict(db, cfg, state, when, minutes, weekdays, ignore=None, single_
                 slot = event.get('slot') or {}
                 if goal_id and slot.get('goal_id') == goal_id and not slot.get('block_id'):
                     continue
-                same_block = ignore and (event.get('block') or {}).get('id') == ignore
-                if same_block and (not single_day or start.date() == single_day):
-                    continue
+                if ignore:
+                    key = event_key(event)
+                    if single_day:
+                        event_day = event['start'].date() - (routines.DAY if event['continued'] else dt.timedelta(0))
+                        if key == f'{single_day}/day-{ignore}' or (
+                                not key and (event.get('block') or {}).get('id') == ignore and event_day == single_day):
+                            continue
+                    elif (event.get('block') or {}).get('id') == ignore:
+                        continue
                 if event.get('reserve_from', event['start']) < end and event['end'] > start:
                     return event
     return None
 
 
-def nearby_gap(event, gaps):
+def event_key(event):
+    appt = event.get('appointment')
+    return appt['key'] if appt else event.get('key')
+
+
+def _ceil_minute(when):
+    if when.second or when.microsecond:
+        return when.replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
+    return when
+
+
+def move_options(db, cfg, state, event, now=None, *, days=7, limit=5):
+    """Return distinct full-duration starts on the first usable date within days."""
+    now = now or dt.datetime.now()
     start = event['start']
     duration = event['until'] - start
-    options = [max(a, min(start, b-duration)) for a, b in gaps if b-a >= duration]
-    options = [time for time in options if time != start]
-    return min(options, key=lambda t: abs(t-start), default=None)
+    if duration <= dt.timedelta(0):
+        return []
+    origin = max(start.date(), now.date())
+    preferred = _ceil_minute(start)
+    original_key = event_key(event)
+    routine = cfg.get('routine')
+    step_minutes = 30 if duration < dt.timedelta(minutes=60) else 60
+    step = dt.timedelta(minutes=step_minutes)
+    for offset in range(days + 1):
+        day = origin + dt.timedelta(days=offset)
+        events = day_events(db, day, cfg, now, state)
+        others = [e for e in events if e['kind'] != 'logged'
+                  and not (e['kind'] == 'focus' and original_key and event_key(e) == original_key)]
+        options = set()
+        for a, b in open_times(day, others, now, routine):
+            a = _ceil_minute(a)
+            latest = (b - duration).replace(second=0, microsecond=0)
+            if latest < a:
+                continue
+            options.update((a, latest, max(a, min(preferred, latest))))
+            first = a.replace(minute=(a.minute // step_minutes) * step_minutes)
+            if first < a:
+                first += step
+            while first <= latest:
+                options.add(first)
+                first += step
+        options.discard(start)
+        if options:
+            return sorted(options, key=lambda t: (abs(t - start), t))[:limit]
+    return []
 
 
 def open_times(day, events, now, routine=None):

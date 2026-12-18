@@ -722,6 +722,16 @@ class DailyWorkflows(unittest.TestCase):
         event, = [e for e in events if e['kind'] == 'focus']
         self.assertEqual(event['start'].hour, 11)
         self.assertEqual(agenda.focus_slots(self.db, day + dt.timedelta(days=1))[0]['time'], '10:00')
+        wid = self.task('Personal')
+        due = dt.datetime.combine(day, dt.time(10, 0))
+        key = worklog.book(self.db, wid, int(due.timestamp()), False, minutes=30)
+        reminder, = [e for e in agenda.day_events(self.db, day, self.app.cfg)
+                     if (e.get('appointment') or {}).get('key') == key]
+        expected = agenda.move_options(self.db, self.app.cfg, self.app.state, reminder)
+        self.assertGreater(len(expected), 1)
+        with patch.object(desk.Gtk.Dialog, 'run', side_effect=[2, desk.Gtk.ResponseType.OK]):
+            page.move(reminder)
+        self.assertEqual(dt.datetime.fromtimestamp(worklog.pending_for(self.db, wid)['due']), expected[1])
 
     def test_phase4_sleep_meals_and_overrides(self):
         day = self.now.date()
@@ -766,11 +776,36 @@ class DailyWorkflows(unittest.TestCase):
         self.assertEqual(proof['end'].time(), dt.time(0, 45))
         events = agenda.day_events(self.db, day, cfg, self.now)
         task, = [e for e in events if e['title'] == 'Proof']
-        other = [e for e in events if e != task]
-        alt = agenda.nearby_gap(task, agenda.open_times(day, other, self.now, settings))
         self.assertTrue(task['conflict'])
-        self.assertEqual(alt.time(), dt.time(23))
         self.assertEqual(agenda.blocks_on(self.db, day)[0]['clock'], '23:45')
+        opts = agenda.move_options(self.db, cfg, {}, task, self.now)
+        self.assertEqual(opts[0].time(), dt.time(23))
+        self.assertGreater(len(opts), 1)
+        self.assertEqual(len(opts), len(set(opts)))
+        self.assertTrue(all(o.date() == day for o in opts))
+        # Full day rolls to tomorrow while excluding only the original spill.
+        settings[str(day)] = dict(wake='07:30', bed='02:00', breaks={})
+        agenda.save_block(self.db, day, 'Busy', '09:00', 15 * 60, 'fixed')
+        rolled = agenda.move_options(self.db, cfg, {}, task, self.now)
+        self.assertEqual(rolled[0], dt.datetime.combine(tomorrow, dt.time()))
+        self.assertTrue(all(o.date() == tomorrow for o in rolled))
+        live = {'phase': 'focus', 'task': 'Late', 'end': int(dt.datetime.combine(tomorrow, dt.time(0, 30)).timestamp())}
+        cid = academics.save_course(self.db, 'Math')
+        academics.save_slot(self.db, cid, tomorrow.weekday(), '01:30', '02:00')
+        agenda.save_block(self.db, tomorrow, 'Drill', '07:30', 60, 'focus', range(7))
+        agenda.save_block(self.db, day, 'Daily', '08:30', 60, 'focus', range(7))
+        daily, = [e for e in agenda.day_events(self.db, day, cfg, when) if e['title'] == 'Daily']
+        nxt = agenda.move_options(self.db, cfg, live, daily, when)
+        self.assertEqual(nxt[0], dt.datetime.combine(tomorrow, dt.time(9, 30)))
+        sub = dict(live, end=live['end'] + 15)
+        short = dict(task, until=task['start'] + dt.timedelta(minutes=30))
+        rounded = agenda.move_options(self.db, cfg, sub, short, when)
+        self.assertEqual(rounded[0], dt.datetime.combine(tomorrow, dt.time(0, 31)))
+        self.assertTrue(all(t.second == 0 and t.microsecond == 0 for t in rounded))
+        self.assertIsNone(agenda.first_conflict(
+            self.db, cfg, {}, dt.datetime.combine(tomorrow, dt.time(0, 0)), 60, [], task['block']['id'], day))
+        self.assertEqual(agenda.first_conflict(
+            self.db, cfg, {}, dt.datetime.combine(tomorrow, dt.time(8, 30)), 60, [], daily['block']['id'], day)['title'], 'Daily')
 
     def test_phase4_goal_link_replaces_prompt_and_counts_minutes(self):
         day = self.now.date()

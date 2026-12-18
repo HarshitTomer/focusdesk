@@ -103,7 +103,6 @@ class DayPage(Gtk.Box):
         now, day = dt.datetime.now(), self.day
         events = agenda.day_events(self.db, day, self.app.cfg, now, self.app.state)
         routine = self.app.cfg.get('routine')
-        self.bookings = events.copy()
         self.gaps = agenda.open_times(day, events, now, routine)
         hours = '08:00–22:00'
         if routine:
@@ -233,21 +232,15 @@ class DayPage(Gtk.Box):
         if event['continued'] and kind in ('focus', 'fixed', 'break'):
             row.add(button('Previous day', lambda: self.navigate(-1), 'fd-mini'))
         if start.date() >= now.date() and not event['continued']:
-            if event['conflict'] and kind == 'focus' and (block or (appt and '/' not in appt['key'])):
-                # Free the original slot while finding a replacement.
-                others = [e for e in self.bookings if e is not event]
-                alternate = agenda.nearby_gap(event, agenda.open_times(self.day, others, now, self.app.cfg.get('routine')))
-                if alternate:
-                    def move():
-                        if block:
-                            self.edit(block=block, single=True, start=alternate)
-                        else:
-                            self.win._reminder_dialog(worklog.get(self.db, appt['work_id']), suggested=alternate)
-                    row.add(button(f'Move to {alternate:%H:%M}…', move, 'fd-mini'))
+            movable = kind == 'focus' and (block or (appt and '/' not in appt['key']))
+            if movable and event['conflict']:
+                row.add(button('Move…', lambda: self.move(event), 'fd-mini'))
             if block:
                 repeating = bool(block['weekdays'])
                 if repeating:
                     actions.append(('Edit this day only', lambda: self.edit(block=block, single=True)))
+                if movable and not event['conflict']:
+                    actions.append(('Move…', lambda: self.move(event)))
                 actions.append(('Edit from this day' if repeating else 'Edit', lambda: self.edit(block=block)))
                 if repeating:
                     actions.append(('Skip this day', lambda: self.remove(block, start.date(), False)))
@@ -256,10 +249,97 @@ class DayPage(Gtk.Box):
             elif kind == 'focus':
                 if appt and '/' not in appt['key']:
                     actions.append(('Reschedule', lambda: self.win._reminder_dialog(worklog.get(self.db, appt['work_id']))))
+                    if movable and not event['conflict']:
+                        actions.append(('Move…', lambda: self.move(event)))
                 actions.append(('Skip occurrence', lambda: self.act(event, 'skipped')))
         if actions:
             row.add(action_menu('•••', actions, description=f"Options for {event['title']}"))
         return row
+
+    def _stale(self):
+        self.refresh()
+        self.win.feedback('Plan changed', 'Check the updated times before continuing.')
+
+    def _live_event(self, event, now):
+        day = event['start'].date()
+        if day != self.day:
+            return None
+        key = agenda.event_key(event)
+        events = agenda.day_events(self.db, day, self.app.cfg, now, self.app.state)
+        live = next((e for e in events if e['kind'] == 'focus' and not e['continued']
+                     and key and agenda.event_key(e) == key), None)
+        if not live:
+            return None
+        appt, block = event.get('appointment'), event.get('block')
+        if live.get('appointment') != appt or live.get('block') != block:
+            return None
+        if block:
+            return live
+        pending = appt and '/' not in appt['key'] and worklog.pending_for(self.db, appt['work_id'])
+        if pending and pending['key'] == appt['key']:
+            return live
+        return None
+
+    def move(self, event):
+        now = dt.datetime.now()
+        live = self._live_event(event, now)
+        if not live:
+            self._stale()
+            return
+        options = agenda.move_options(self.db, self.app.cfg, self.app.state, live, now)
+        duration = live['until'] - live['start']
+        minutes = int(duration.total_seconds() // 60)
+        origin = live['start'].date()
+        dlg = Gtk.Dialog(title='Move time', transient_for=self.win, modal=True)
+        dlg.set_default_size(400, -1)
+        dlg.add_button('Cancel', Gtk.ResponseType.CANCEL)
+        manual = dlg.add_button('Choose manually…', Gtk.ResponseType.APPLY)
+        area = stack(8)
+        area.set_border_width(16)
+        wrap_dialog_content(dlg, area)
+        area.add(label(f"{live['title']} · {short_minutes(minutes)}", 'fd-goal-line'))
+        if options and options[0].date() > origin:
+            prompt = f'No {short_minutes(minutes)} opening on {origin:%a %d %b}. Choose a time on {options[0]:%a %d %b}:'
+        elif options:
+            prompt = f'Choose a {short_minutes(minutes)} opening on {origin:%a %d %b}:'
+        else:
+            prompt = f'No {short_minutes(minutes)} opening in the next 7 days. Choose a time manually or cancel.'
+        area.add(label(prompt))
+        first = None
+        for index, choice in enumerate(options):
+            end = choice + duration
+            end_text = '24:00' if end.date() > choice.date() else f'{end:%H:%M}'
+            btn = button(f'{choice:%a %d %b · %H:%M}–{end_text}', lambda i=index + 1: dlg.response(i),
+                         'fd-pill-active' if index == 0 else 'fd-pill')
+            btn.get_child().set_xalign(0)
+            area.add(btn)
+            if first is None:
+                first = btn
+        dlg.show_all()
+        (first or manual).grab_focus()
+        try:
+            response = dlg.run()
+        finally:
+            dlg.destroy()
+        if 1 <= response <= len(options):
+            suggested = options[response - 1]
+        elif response == Gtk.ResponseType.APPLY:
+            suggested = None
+        else:
+            return
+        # Recheck live state after the chooser closes before opening an editor.
+        live = self._live_event(live, dt.datetime.now())
+        if not live:
+            self._stale()
+            return
+        if live.get('block'):
+            self.edit(block=live['block'], single=True, start=suggested, moving=live)
+        else:
+            item = worklog.get(self.db, live['appointment']['work_id'])
+            if not item:
+                self._stale()
+                return
+            self.win._reminder_dialog(item, suggested=suggested)
 
     def show_classes(self, day):
         today = dt.date.today()
@@ -278,8 +358,7 @@ class DayPage(Gtk.Box):
             valid = not current and any(e.get('key') == key and e.get('slot') == event['slot']
                                         for e in agenda.day_events(self.db, event['start'].date(), self.app.cfg))
         if not valid:
-            self.refresh()
-            self.win.feedback('Plan changed', 'Check the updated times before continuing.')
+            self._stale()
             return
         self.app.schedule_action(key, decision, event.get('slot'))
 
@@ -289,7 +368,7 @@ class DayPage(Gtk.Box):
                 agenda.remove_block(self.db, block['id'], day, series=series)
         self.win.reversible('Plan updated', ('day_blocks', 'day_skips', 'appointments'), apply)
 
-    def edit(self, *, start=None, size=None, block=None, single=False):
+    def edit(self, *, start=None, size=None, block=None, single=False, moving=None):
         now, original = dt.datetime.now(), self.day
         if block:
             start = start or agenda.at(self.day, block['clock'])
@@ -441,6 +520,9 @@ class DayPage(Gtk.Box):
                             error.set_text(f"Overlaps {conflict['title']} on {conflict['start']:%a %d %b}. "
                                            f'{note}Adjust the time or save again to keep both.')
                             continue
+                    if moving and not self._live_event(moving, dt.datetime.now()):
+                        self._stale()
+                        return
                     with self.db:
                         if block:
                             agenda.remove_block(self.db, block['id'], original, series=not single)
