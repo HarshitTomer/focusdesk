@@ -684,7 +684,9 @@ def palette_items(db, query='', phase=None, extended=False):
     prep_by_id = {a['work_id']: a for a in assessments if a.get('work_id')}
     listed_work = set()
     for w in worklog.list_work(db):
-        if w.get('outcome') == 'Done':
+        if w.get('outcome') == 'Done' or worklog.dismissed_occurrence(w):
+            continue
+        if w['course_id'] and w['course_id'] not in courses_by_id:
             continue
         if w.get('routine') and (w['routine'] == 'Usual routine' or w['study_date'] > today_str):
             continue
@@ -699,8 +701,9 @@ def palette_items(db, query='', phase=None, extended=False):
         goal_name = w.get('goal_name') or ''
         label = ' · '.join(p for p in (course_tag, goal_name) if p and p != w['task'])
         sub_parts = []
-        if w.get('due_at'):
-            sub_parts.append(academics_ui.due_text(w['due_at']))
+        deadline = academics.effective_deadline(w, prep_by_id.get(w['id']))
+        if deadline:
+            sub_parts.append(academics_ui.due_text(deadline))
         for p in (
             course_tag,
             goal_name if goal_name != w['task'] else '',
@@ -851,6 +854,10 @@ def palette_items(db, query='', phase=None, extended=False):
             'page': page_idx,
         })
 
+    return _filter_palette(items, query)
+
+
+def _filter_palette(items, query):
     q = (query or '').strip().casefold()
     tokens = q.split()
     if not tokens:
@@ -960,7 +967,8 @@ class DashboardWindow(Gtk.Window):
         self.undo_row.set_no_show_all(True)
         self.undo_text = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.undo_row.pack_start(self.undo_text, True, True, 0)
-        self.undo_row.add(make_button('Undo', self.undo_edit, 'fd-pill-active'))
+        self.undo_button = make_button('Undo', self.undo_edit, 'fd-pill-active')
+        self.undo_row.add(self.undo_button)
         self.undo_row.add(make_button('Dismiss', self._forget_undo, 'fd-mini'))
         for child in self.undo_row.get_children():
             child.show_all()
@@ -973,11 +981,33 @@ class DashboardWindow(Gtk.Window):
         self._undo = None
         self.undo_row.hide()
 
-    def offer_undo(self, caption, undo):
+    def offer_follow_up(self, appointment):
+        wid = appointment['work_id']
+        key = appointment['key']
+
+        def restore():
+            item = worklog.get(self.app.db, wid)
+            if not item or item['outcome'] == 'Done' or item['waiting_on']:
+                return False
+            # Never displace a later booking, even if it was subsequently cleared.
+            latest = self.app.db.execute('SELECT key FROM appointments WHERE work_id=? ORDER BY rowid DESC LIMIT 1',
+                                         (wid,)).fetchone()
+            if latest != (key,) or worklog.appointment(self.app.db, key) != dict(appointment, decision='protected'):
+                return False
+            decision = appointment['decision'] if appointment['due'] > time.time() else 'held'
+            worklog.decide(self.app.db, key, decision)
+            return True
+
+        clock = dt.datetime.fromtimestamp(appointment['due']).strftime('%a %d %b, %H:%M')
+        mode = 'auto-start' if appointment['automatic'] else 'reminder'
+        self.offer_undo(f'Started early · {clock} {mode} cleared', restore, button=f'Restore {mode}')
+
+    def offer_undo(self, caption, undo, *, button='Undo'):
         if undo:
             self.timetable_page._undo_mark = None
             self._undo = undo
             self.undo_text.set_text(caption)
+            self.undo_button.set_label(button)
             self.undo_row.show()
 
     def reversible(self, caption, tables, action):
@@ -2258,7 +2288,7 @@ class DashboardWindow(Gtk.Window):
                                   'work_id': self.selected_work, 'goal_id': gid, 'from_form': True})
 
     def start_goal(self, goal, minutes=10, profile=None):
-        if self.app.state or self.app.starting:
+        if self.app.state.get('phase') in ('focus', 'paused') or self.app.starting:
             return
         self.notebook.set_current_page(0)
         mins = self.selected_minutes if minutes is None else minutes
@@ -2303,7 +2333,7 @@ class DashboardWindow(Gtk.Window):
             self.feedback('Could not open resource', str(exc))
 
     def _start_next_up(self, item, *, manual=False):
-        if self.app.state or self.app.starting:
+        if self.app.state.get('phase') in ('focus', 'paused') or self.app.starting:
             return
         self.notebook.set_current_page(0)
         window = None if manual else planning.suggestion_window(self.app.db, None, self.app.cfg.get('schedule', ()))
@@ -2443,14 +2473,26 @@ class DashboardWindow(Gtk.Window):
         area.pack_start(hint, False, False, 0)
 
         rendered_items = []
+        matches = []
+        catalog = []
+        revision = None
+
+        def current_revision():
+            state = self.app.state
+            return (state.get('phase', 'ready'), bool(state.get('extended')), state.get('start'),
+                    self.app.db.total_changes, int(time.time() // 60))
 
         def populate():
-            clear_children(listbox)
+            nonlocal catalog, revision
+            matches.clear()
             rendered_items.clear()
-            phase = self.app.state.get('phase', 'ready')
-            extended = bool(self.app.state.get('extended', False))
-            items = palette_items(self.app.db, search_entry.get_text(), phase=phase, extended=extended)
-            if not items:
+            clear_children(listbox)
+            scroll.get_vadjustment().set_value(0)
+            if current_revision() != revision:
+                revision = current_revision()
+                catalog = palette_items(self.app.db, phase=revision[0], extended=revision[1])
+            matches.extend(_filter_palette(catalog, search_entry.get_text()))
+            if not matches:
                 row = Gtk.ListBoxRow()
                 row.set_selectable(False)
                 row.set_activatable(False)
@@ -2463,7 +2505,13 @@ class DashboardWindow(Gtk.Window):
                 listbox.add(row)
                 listbox.show_all()
                 return
-            for item in items:
+            render_more()
+            listbox.select_row(listbox.get_row_at_index(0))
+
+        def render_more():
+            # Search the complete catalog, but build GTK rows only as needed.
+            offset = len(rendered_items)
+            for item in matches[offset:offset + 40]:
                 row = Gtk.ListBoxRow()
                 row.set_can_focus(False)
                 row.get_style_context().add_class('fd-palette-row')
@@ -2488,9 +2536,13 @@ class DashboardWindow(Gtk.Window):
                 listbox.add(row)
                 rendered_items.append(item)
             listbox.show_all()
-            first = listbox.get_row_at_index(0)
-            if first is not None:
-                listbox.select_row(first)
+
+        def on_scroll(adjustment):
+            if (len(rendered_items) < len(matches)
+                    and adjustment.get_value() + adjustment.get_page_size() >= adjustment.get_upper() - 100):
+                render_more()
+
+        scroll.get_vadjustment().connect('value-changed', on_scroll)
 
         def selected_index():
             row = listbox.get_selected_row()
@@ -2501,6 +2553,8 @@ class DashboardWindow(Gtk.Window):
         def move_selection(delta):
             if not rendered_items:
                 return
+            if selected_index() + delta >= len(rendered_items) and len(rendered_items) < len(matches):
+                render_more()
             idx = max(0, min(len(rendered_items) - 1, selected_index() + delta))
             row = listbox.get_row_at_index(idx)
             if row is not None:
@@ -2515,11 +2569,21 @@ class DashboardWindow(Gtk.Window):
                     elif alloc.y + alloc.height > top + page:
                         vadj.set_value(alloc.y + alloc.height - page)
 
-        def run_selected(open_resource=False):
-            idx = selected_index()
+        def run_selected(open_resource=False, idx=None):
+            if idx is None:
+                idx = selected_index()
             if idx < 0 or idx >= len(rendered_items):
                 return
             item = rendered_items[idx]
+            if current_revision() != revision:
+                latest = current_revision()
+                candidates = palette_items(self.app.db, phase=latest[0], extended=latest[1])
+                # A timer may have changed under the open dialog. Never apply an
+                # old command to a new attempt or launch a different search hit.
+                if revision[:3] != latest[:3] or item not in candidates:
+                    populate()
+                    hint.set_text('Results changed. Check the selection and press Enter again.')
+                    return
             if open_resource:
                 raw = (item.get('resource') or '').strip()
                 if raw:
@@ -2529,11 +2593,7 @@ class DashboardWindow(Gtk.Window):
             self._execute_palette_item(item)
 
         def on_row_activated(_lb, row):
-            idx = row.get_index()
-            if 0 <= idx < len(rendered_items):
-                item = rendered_items[idx]
-                dlg.destroy()
-                self._execute_palette_item(item)
+            run_selected(idx=row.get_index())
 
         def on_key(_widget, event):
             keyval = event.keyval
@@ -2566,8 +2626,16 @@ class DashboardWindow(Gtk.Window):
     def _execute_palette_item(self, item):
         kind = item.get('kind')
         if kind in ('work', 'assessment', 'goal'):
-            if self.app.state or self.app.starting:
-                self.feedback('Session active', 'Use Switch task to save elapsed time and continue.')
+            if self.app.starting:
+                self.feedback('Timer starting', 'Wait for the current start to finish.')
+                return
+            if self.app.state.get('phase') in ('focus', 'paused'):
+                if kind == 'work' and item['work_id'] == self.app.state.get('work_id'):
+                    self.notebook.set_current_page(0)
+                elif kind == 'work' and self.app._eligible_work(item['work_id']):
+                    self._switch_task(selected_id=item['work_id'])
+                else:
+                    self.feedback('Focus in progress', 'Choose an available task to switch, or finish first.')
                 return
             if kind == 'work':
                 work = worklog.get(self.app.db, item['work_id'])
@@ -2619,12 +2687,15 @@ class DashboardWindow(Gtk.Window):
             elif cmd == 'switch_tab':
                 self.notebook.set_current_page(item['page'])
 
-    def _switch_task(self):
+    def _switch_task(self, selected_id=None):
         start = self.app.state.get('start')
         if self.app.state.get('phase') not in ('focus', 'paused'):
             return
+        courses = {c['id'] for c in academics.all_courses(self.app.db, include_archived=False)}
         choices = [w for w in worklog.list_work(self.app.db)
-                   if w['id'] != self.app.state['work_id'] and self.app._eligible_work(w['id'])]
+                   if w['id'] != self.app.state['work_id'] and not w['routine'] and w['source'] != 'study'
+                   and (not w['course_id'] or w['course_id'] in courses)
+                   and w['outcome'] != 'Done' and not w['waiting_on'] and not worklog.dismissed_occurrence(w)]
         dialog = Gtk.Dialog(title='Switch task', transient_for=self, modal=True)
         dialog.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Switch task', Gtk.ResponseType.OK)
         dialog.set_default_response(Gtk.ResponseType.OK)
@@ -2636,7 +2707,12 @@ class DashboardWindow(Gtk.Window):
         for item in choices:
             parts = [item['course_code'] or item['course_name'], item['task'], item['action']]
             select.append(str(item['id']), ' · '.join(p for p in parts if p)[:64] + f"  #{item['id']}")
-        select.set_active(1 if choices else 0)
+        if selected_id is None:
+            select.set_active(1 if choices else 0)
+        elif not select.set_active_id(str(selected_id)):
+            dialog.destroy()
+            self.feedback('Task unavailable', 'Choose another task.')
+            return
         area.add(select)
         entry = Gtk.Entry(placeholder_text='New task name', activates_default=True)
         area.add(entry)

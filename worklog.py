@@ -19,6 +19,10 @@ CANDIDATE_KINDS = ('work', 'assessment', 'goal')
 def timer_intervals(db, start, finish, paused, resumed, lower, upper):
     """Clip work to a reporting window, excluding every pause and pre-extension break."""
     gaps = db.execute('SELECT paused, resumed FROM focus_pauses WHERE session=?', (start,)).fetchall()
+    yield from _active_intervals(start, finish, paused, resumed, lower, upper, gaps)
+
+
+def _active_intervals(start, finish, paused, resumed, lower, upper, gaps):
     if paused is not None:
         gaps.append((paused, resumed))
     cursor, end = max(start, lower), min(finish or upper, upper)
@@ -282,6 +286,12 @@ def validate_log(day, minutes):
         raise ValueError('Enter up to 1440 minutes.')
 
 
+def dismissed_occurrence(item):
+    return (item['source'] in ('schedule', 'goal reminder')
+            and not item['timers'] and not item['outcome']
+            and item['decision'] in ('skipped', 'cancelled', 'cleared', 'replaced'))
+
+
 def list_work(db, since=0, today=None, goal_id=None, course_id=None):
     now = int(time.time())
     has_courses = _has_table(db, 'courses')
@@ -319,12 +329,20 @@ def list_work(db, since=0, today=None, goal_id=None, course_id=None):
     for offset in range(0, len(ids), 500):
         group = ids[offset:offset + 500]
         places = ','.join('?' for _ in group)
+        # Load all the pauses for this batch, including open pauses. Reading
+        # them per session makes even a text search scale with timer history.
+        gaps = {}
+        for session, begin, end in db.execute(f'''SELECT p.session,p.paused,p.resumed
+                FROM focus_pauses p JOIN sessions s ON s.start=p.session
+                WHERE s.work_id IN ({places})''', group):
+            gaps.setdefault(session, []).append((begin, end))
         timers = db.execute(f"""SELECT work_id,start,finish,paused,resumed FROM sessions
                                 LEFT JOIN timer_breaks ON session=start
                                 WHERE work_id IN ({places}) AND coalesce(outcome,'')!=?""",
                             (*group, "Didn't start"))
         for wid, start, finish, paused, resumed in timers:
-            totals[wid] += sum(b - a for a, b in timer_intervals(db, start, finish, paused, resumed, start, now))
+            intervals = _active_intervals(start, finish, paused, resumed, start, now, gaps.get(start, []))
+            totals[wid] += sum(b - a for a, b in intervals)
     for item in items:
         item['timer_seconds'] = totals.get(item['id'], 0)
     return items
@@ -656,8 +674,7 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True, plan
         linked_a = assessment_by_work.get(w['id'])
         due_at = academics.effective_deadline(w, linked_a) if has_assessments else w['due_at']
         future = w['decision'] in ('planned', 'snoozed') and w['reminder_due'] > now_ts
-        generated = w['source'] in ('schedule', 'goal reminder') and not w['timers'] and not w['outcome']
-        if ready_only and ((generated and w['decision'] in ('skipped', 'cancelled'))
+        if ready_only and (dismissed_occurrence(w)
                            or (future and not (planning and due_at))
                            or (linked_a and linked_a.get('score') is not None)):
             open_work_ids.add(w['id'])

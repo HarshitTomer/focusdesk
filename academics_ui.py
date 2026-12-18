@@ -1391,13 +1391,35 @@ class TasksPage(Gtk.ScrolledWindow):
         self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
     def refresh(self):
-        # A minute tick rebuilds the rows. Keep keyboard focus on the same task.
+        courses = academics.all_courses(self.db, include_archived=False)
+        if self.filter_course not in {course['id'] for course in courses}:
+            self.filter_course = None
+        items = academics.list_tasks(self.db, course_id=self.filter_course, include_done=True)
+        if self.filter_status == 'open':
+            items = [i for i in items if i['outcome'] != 'Done']
+        elif self.filter_status == 'done':
+            items = [i for i in items if i['outcome'] == 'Done']
+
+        now = int(time.time())
+        soon = now + 48 * 3600
+        counts = {wid: (done, total) for wid, done, total in self.db.execute(
+            'SELECT work_id,sum(done),count(*) FROM subtasks WHERE work_id IS NOT NULL GROUP BY work_id')}
+        for item in items:
+            item['step_counts'] = counts.get(item['id'], (0, 0))
+        # Skip unchanged minute ticks without losing keyboard focus, scroll or an open menu.
+        deadlines = [(due_text(i['effective_due'], now), i['effective_due'] <= soon)
+                     for i in items if i['effective_due']]
+        snapshot = (self.filter_status, self.filter_course, self.win.selected_minutes,
+                    bool(self.app.state), courses, items, deadlines)
+        if snapshot == getattr(self, '_rendered_tasks', None):
+            return
+        self._rendered_tasks = snapshot
+
         focus = self.win.get_focus()
         focused = getattr(focus, '_task_control', None)
         replacement = None
         for child in self.box.get_children():
             child.destroy()
-        courses = academics.all_courses(self.db, include_archived=False)
         top = Gtk.Box(spacing=8)
         top.pack_start(label('Tasks', 'fd-title'), True, True, 0)
         for key, caption in (('open', 'Open'), ('done', 'Done'), ('all', 'All')):
@@ -1408,8 +1430,6 @@ class TasksPage(Gtk.ScrolledWindow):
         top.pack_end(button('+ New task', lambda: self._task_dialog(), 'suggested-action'), False, False, 0)
         self.box.pack_start(top, False, False, 0)
 
-        if self.filter_course not in {course['id'] for course in courses}:
-            self.filter_course = None
         if courses:
             course_filter = Gtk.ComboBoxText()
             course_filter.append('0', 'All courses')
@@ -1420,12 +1440,6 @@ class TasksPage(Gtk.ScrolledWindow):
             course_filter.get_accessible().set_name('Filter tasks by course')
             course_filter.connect('changed', lambda combo: self._set_course(selected_course_id(combo)))
             top.pack_start(course_filter, False, False, 0)
-
-        items = academics.list_tasks(self.db, course_id=self.filter_course, include_done=True)
-        if self.filter_status == 'open':
-            items = [i for i in items if i['outcome'] != 'Done']
-        elif self.filter_status == 'done':
-            items = [i for i in items if i['outcome'] == 'Done']
 
         if not items:
             empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -1443,8 +1457,6 @@ class TasksPage(Gtk.ScrolledWindow):
             self.box.show_all()
             return
 
-        now = int(time.time())
-        soon = now + 48 * 3600
         groups = [
             ('Overdue & due within 48h', [i for i in items if i['outcome'] != 'Done' and i['effective_due'] and i['effective_due'] <= soon]),
             ('Upcoming', [i for i in items if i['outcome'] != 'Done' and i['effective_due'] and i['effective_due'] > soon]),
@@ -1494,8 +1506,7 @@ class TasksPage(Gtk.ScrolledWindow):
         kind_tag = KIND_LABELS.get(kind_code, '') if kind_code else ''
         title_line = ' · '.join(part for part in (course_tag, kind_tag, item['task']) if part)
         txt.pack_start(label(title_line, 'fd-goal-line'), False, False, 0)
-        steps = core.list_subtasks(self.db, item['task'], only_open=False, work_id=item['id'])
-        done_steps = sum(s['done'] for s in steps)
+        done_steps, step_count = item.get('step_counts', (0, 0))
         meta = []
         if item.get('effective_due'):
             meta.append(due_text(item['effective_due'], now=now))
@@ -1505,8 +1516,8 @@ class TasksPage(Gtk.ScrolledWindow):
             meta.append(f'{mode} {reminder:%a %d %b, %H:%M}')
         if item.get('estimate_minutes'):
             meta.append(f"Est {item['estimate_minutes']}m")
-        if steps:
-            meta.append(f'Steps {done_steps}/{len(steps)}')
+        if step_count:
+            meta.append(f'Steps {done_steps}/{step_count}')
         if item['timer_seconds']:
             meta.append(f"{format_duration(item['timer_seconds'])} on timer")
         if item['manual_minutes']:

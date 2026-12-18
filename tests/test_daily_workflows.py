@@ -383,3 +383,84 @@ class DailyWorkflows(unittest.TestCase):
         self.app._offer(worklog.appointment(self.db, key), 'Ready?', duration=30)
         self.assertIn('120 min', self.popup.call_args.kwargs['detail'])
         self.assertEqual(self.popup.call_args.args[3], 30)
+
+    def test_restore_early_reminder_keeps_timer_and_respects_rebooking(self):
+        win = self.window()
+        wid = self.task()
+        key = worklog.book(self.db, wid, self.stamp + 3600, True, minutes=40)
+        self.app.start(overrides={'work_id': wid})
+        self.flush()
+        self.assertIsNone(worklog.pending_for(self.db, wid))
+        self.assertEqual(win.undo_button.get_label(), 'Restore auto-start')
+        win.undo_button.clicked()
+        restored = worklog.pending_for(self.db, wid)
+        self.assertEqual((restored['key'], restored['automatic'], restored['minutes']), (key, 1, 40))
+        self.assertEqual(self.app.state['phase'], 'focus')
+        self.app.stop()
+        self.app.start(overrides={'work_id': wid})
+        self.flush()
+        other = worklog.book(self.db, wid, self.stamp + 7200, False)
+        win.undo_edit()
+        self.assertEqual(worklog.pending_for(self.db, wid)['key'], other)
+
+    def test_obsolete_offer_cannot_open_resource_or_change_reminder(self):
+        slot = dict(days=[self.now.weekday()], time='09:02', task='Lab', automatic=False,
+                    resource='https://example.org')
+        self.app.cfg['schedule'] = [slot]
+        key = self.app.slot_key(self.now.date(), slot)
+        appt = self.app.prepare_slot(key, slot)
+        self.app._offer(appt, 'Ready?')
+        actions = dict(self.popup.call_args.args[2])
+        slot['enabled'] = False
+        with patch.object(self.app, 'open_resource') as launch:
+            actions['Open work']()
+            launch.assert_not_called()
+        self.assertFalse(self.app.starting)
+        slot['enabled'] = True
+        self.app.schedule_action(key, 'snoozed')
+        actions['Skip']()
+        self.assertEqual(worklog.appointment(self.db, key)['decision'], 'snoozed')
+
+    def test_launcher_filters_skipped_occurrences_and_switches_by_id(self):
+        import ui
+        win = self.window()
+        first = self.task('Lab')
+        second = self.task('Lab')
+        generated = worklog.create(self.db, 'Lab', 'research', source='schedule')
+        key = worklog.book(self.db, generated, self.stamp, False)
+        self.app.schedule_action(key, 'skipped')
+        items = ui.palette_items(self.db, 'Lab')
+        self.assertNotIn(generated, [i['work_id'] for i in items])
+        target = next(i for i in items if i['work_id'] == second)
+        self.launch(first)
+        with patch.object(win, '_switch_task') as switch:
+            win._execute_palette_item(target)
+            switch.assert_called_once_with(selected_id=second)
+        self.app.finish_early(take_break=True)
+        win.break_note.set_text('Resume proof')
+        win._execute_palette_item(target)
+        self.flush()
+        self.assertEqual(self.app.state['work_id'], second)
+        self.assertEqual(worklog.get(self.db, first)['action'], 'Resume proof')
+
+    def test_launcher_searches_beyond_initial_page_without_reloading_catalog(self):
+        import ui
+        from test_ui_smoke import _find_widgets
+        win = self.window()
+        for i in range(55):
+            self.task(f'Report {i}')
+        with patch.object(ui, 'palette_items', wraps=ui.palette_items) as collect:
+            win.open_palette()
+            dialog = win._palette_dialog
+            try:
+                entry = _find_widgets(dialog, desk.Gtk.Entry)[0]
+                rows = _find_widgets(dialog, desk.Gtk.ListBox)[0]
+                self.assertLess(len(rows.get_children()), 55)
+                entry.set_text('Report')
+                entry.set_text('Report 0')
+                self.assertEqual(collect.call_count, 1)
+                # Report 10, 20 etc. also match. The exact title must win.
+                selected = rows.get_selected_row()
+                self.assertIn('Report 0', [label.get_text() for label in _find_widgets(selected, desk.Gtk.Label)])
+            finally:
+                dialog.destroy()

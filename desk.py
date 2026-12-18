@@ -899,6 +899,10 @@ class App:
                     worklog.decide(self.db, requested, 'protected')
                 elif work and pending and worklog.pending_for(self.db, work_id) == pending:
                     worklog.decide(self.db, pending['key'], 'protected')
+                    if (manual and self.window and pending['due'] > now
+                            and pending['decision'] in ('planned', 'snoozed') and '/' not in pending['key']
+                            and work['source'] != 'study'):
+                        self.window.offer_follow_up(pending)
                 self.guard_ok = True
                 self.save()
                 self._enter_focus(planned, automatic=not manual, notify=not sync, launch=manual,
@@ -1534,6 +1538,23 @@ class App:
                 request['minutes'] = appt['minutes'] or 10
             self.start(request)
 
+    def _offer_is_current(self, shown, item):
+        # A popup can outlive an edit, a snooze or a disabled recurring slot.
+        key = shown['key']
+        if worklog.appointment(self.db, key) != shown or shown['decision'] not in worklog.PENDING_DECISIONS:
+            return False
+        if self.state or self.starting or worklog.get(self.db, item['id']) != item:
+            return False
+        if item['course_id'] and (academics.get_course(self.db, item['course_id']) or {}).get('archived'):
+            return False
+        if '/' not in key:
+            return True
+        _, ident = key.split('/', 1)
+        slots = (goals.reminder_slots(self.db, dt.datetime.now()) if ident.startswith('goal-')
+                 else self.cfg['schedule'])
+        return any(slot.get('enabled', True) and slot_identifier(slot) == ident
+                   and slot.get('automatic', True) == shown['automatic'] for slot in slots)
+
     def _offer(self, appt, title, duration=45):
         key = appt['key']
         item = worklog.get(self.db, appt['work_id'])
@@ -1548,15 +1569,23 @@ class App:
         profile = 'Closed work' if item['profile'] == 'closed' else 'Research'
         focus_minutes = appt['minutes'] or (10 if '/goal-' in key else self.cfg['minutes'])
         profile += f'  ·  {focus_minutes} min'
-        actions = [('Start now', lambda: self.schedule_action(key, 'requested'))]
-        if (item.get('resource') or '').strip():
-            def open_and_start():
+        # The scheduler may have marked the appointment offered since reading it.
+        shown = worklog.appointment(self.db, key)
+
+        def act(decision, *, open_work=False):
+            if not shown or not self._offer_is_current(shown, item):
+                self._confirmation('Reminder changed', 'Check the current task in Today’s log.')
+                return
+            if open_work:
                 self.open_resource(item['id'])
-                self.schedule_action(key, 'requested')
-            actions.append(('Open work', open_and_start))
+            self.schedule_action(key, decision)
+
+        actions = [('Start now', lambda: act('requested'))]
+        if (item.get('resource') or '').strip():
+            actions.append(('Open work', lambda: act('requested', open_work=True)))
         actions.extend([
-            ('Auto-start in 10 min' if appt['automatic'] else 'Snooze 10 min', lambda: self.schedule_action(key, 'snoozed')),
-            ('Skip', lambda: self.schedule_action(key, 'skipped')),
+            ('Auto-start in 10 min' if appt['automatic'] else 'Snooze 10 min', lambda: act('snoozed')),
+            ('Skip', lambda: act('skipped')),
         ])
         task, _, step = message.partition('\n')
         overlay(title, task, actions, duration, detail=f'{profile}  ·  {mode}',

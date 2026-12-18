@@ -4,7 +4,7 @@
 
 **Finished after five minutes?** Click **Finish**. Your time is saved and you can start something else immediately. For a manually finished session under ten active minutes, logging a result or taking a break is optional. For longer sessions or a timer that reaches zero, use **End break** in Focus, the timer popup, the panel, the floating timer or **Ctrl+K**. The panel also offers **Finish and take a break** at any time.
 
-**Changing tasks?** Use **Switch task** during focus or while paused. Choose an existing task or enter a new one. Keep the remaining seconds or turn off **Keep remaining time** and set a new duration. The previous task stays unfinished. Editing a selected title on Focus keeps the same task and its history when you start it or set a reminder. Click **New task** for a separate result.
+**Changing tasks?** Use **Switch task** during focus or while paused. You can also find an available task with **Ctrl+K**. During focus it opens the switch dialog with that task selected. During a break it saves your notes and starts the chosen task immediately. Choose an existing task or enter a new one. Keep the remaining seconds or turn off **Keep remaining time** and set a new duration. The previous task stays unfinished. Editing a selected title on Focus keeps the same task and its history when you start it or set a reminder. Click **New task** for a separate result.
 
 If you need another session, write the next step (“Finish the proof for Q3”) and continue the same task later. Each timer adds time to that task. Only Done counts as a finished result.
 
@@ -23,6 +23,8 @@ If you need another session, write the next step (“Finish the proof for Q3”)
 A **deadline** is when something is due. **Set reminder** is when you want to start. Choose a preset like **In 30 min** or **Tomorrow morning**, or select a date and time and save. Open **Set reminder** again to reschedule or clear it. Check the timer length in the reminder dialog. The saved duration applies to that reminder. Enable **Start focus automatically** if you want protection to begin at that time. Optional dates and times can be left empty or cleared from their pickers. If you’re waiting for someone, choose **Blocked → Waiting on…** during the break. Write what you need and press **Enter**. When you get a reply, use **Focus → Waiting on → Unblock & select**, then **Ctrl+Enter** to continue the same task. Choosing **Blocked** alone keeps the task available.
 
 **Today’s log** keeps reminders that collided with class or another prompt. Choose **Continue** or **Skip** there. Skip dismisses this reminder. Your task stays open. On a new installation the weekday 09:30 slot only reminds you. Existing automatic schedules keep their settings. To set up the next morning, choose **Tomorrow** on unfinished work and confirm the reminder time.
+
+**Starting early?** Starting a task manually clears its upcoming personal reminder. When the dashboard is loaded, choose **Restore reminder** to keep the later follow-up, or **Restore auto-start** to restore automatic protection at the original time. Your current timer keeps running. A newer booking takes priority. If the time has already passed, the restored reminder stays in Today’s log.
 
 ## Choosing what to do now
 
