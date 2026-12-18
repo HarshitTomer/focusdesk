@@ -122,6 +122,8 @@ def edit(win, day=None, *, just_day=False):
                         section.bed.set_text(source.bed.get_text())
                         for original, target in zip(source.rows, section.rows):
                             target[0].set_active(original[0].get_active())
+                            if original[1] and target[1]:
+                                target[1].set_text(original[1].get_text())
                             for i in (2, 3):
                                 target[i].set_text(original[i].get_text())
                         for check, title, a, b in source.rows[len(section.rows):]:
@@ -133,6 +135,7 @@ def edit(win, day=None, *, just_day=False):
     error = label('', 'fd-badge-warn')
     dialog.get_content_area().add(error)
     dialog.show_all()
+    error.hide()
     for page in pages.values():
         if page.enabled:
             page.content.set_visible(page.enabled.get_active())
@@ -141,6 +144,7 @@ def edit(win, day=None, *, just_day=False):
         pages[date].enabled.set_active(True)
     elif day.weekday() >= 5 and 'weekend' in saved:
         book.set_current_page(1)
+    keys = list(pages)
     try:
         while dialog.run() == Gtk.ResponseType.OK:
             try:
@@ -153,13 +157,19 @@ def edit(win, day=None, *, just_day=False):
                     routines.validate({'usual': result[key]})
                 routines.validate(result)
             except ValueError as exc:
-                book.set_current_page(i)
+                tab = i
+                if isinstance(exc, routines.RoutineConflictError):
+                    tab = keys.index(next((k for k in (date, 'weekend', 'usual')
+                                          if k in exc.keys and k in result), 'usual'))
+                book.set_current_page(tab)
                 error.set_text(str(exc))
+                error.show()
                 continue
             if win.app.update_config(lambda data: data.update(routine=result)):
                 win.refresh_all()
                 win.feedback('Routine saved', 'See your available time in Day.')
                 return
             error.set_text('Could not save the routine. Check your settings.')
+            error.show()
     finally:
         dialog.destroy()

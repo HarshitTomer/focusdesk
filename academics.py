@@ -968,7 +968,10 @@ def free_focus_window(db, now=None, buffer_minutes=CLASS_BUFFER_MINUTES, *, rese
 
     is_lunch = False
     boundary = 'class'
-    for label, start, end in meal_windows(meals) if reserve_meals else MEAL_WINDOWS[:1]:
+    windows = meal_windows(meals)
+    if not reserve_meals:
+        windows = [span for span in windows if span[0] == 'Lunch']
+    for label, start, end in windows:
         if reserve_meals and start <= now_dt.time() < end:
             return {'in_class': False, 'in_meal': True, 'label': label, 'ends_at': end.strftime('%H:%M'),
                     'available_minutes': 0, 'suggested_minutes': 0}

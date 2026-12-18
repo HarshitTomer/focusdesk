@@ -146,6 +146,30 @@ class TimePicker(_Picker):
                          'Optional' if optional else 'HH:MM',
                          'preferences-system-time-symbolic', 6)
         self.entry.set_tooltip_text('Type a 24-hour time, e.g. 09:30')
+        self.hour = Gtk.SpinButton.new_with_range(0, 23, 1)
+        self.minute = Gtk.SpinButton.new_with_range(0, 59, 1)
+        for spin, label, tip in (
+            (self.hour, f'{name} hour', 'Hour (0–23)'),
+            (self.minute, f'{name} minute', 'Minute (0–59)'),
+        ):
+            spin.set_numeric(True)
+            spin.set_wrap(True)
+            spin.set_width_chars(2)
+            spin.set_tooltip_text(tip)
+            spin.get_accessible().set_name(label)
+            spin.connect('output', self._pad_spin)
+            spin.connect('activate', lambda *_: self._use_time())
+            self._pad_spin(spin)
+        spin_row = Gtk.Box(spacing=4)
+        spin_row.pack_start(self.hour, True, True, 0)
+        spin_row.pack_start(Gtk.Label(label=':'), False, False, 0)
+        spin_row.pack_start(self.minute, True, True, 0)
+        self.content.pack_start(spin_row, False, False, 0)
+        choose = Gtk.Button(label='Use selected time')
+        choose.connect('clicked', lambda *_: self._use_time())
+        self.content.pack_start(choose, False, False, 0)
+        self.popover.connect('show', lambda *_: self._sync_time())
+        self._sync_time(focus=False)
         for clocks in (('08:00', '09:30', '12:00'), ('14:00', '17:00', '20:00')):
             self._shortcuts([(clock, lambda value=clock: value) for clock in clocks])
         if optional:
@@ -155,3 +179,23 @@ class TimePicker(_Picker):
     @staticmethod
     def _canonical(text):
         return dt.datetime.strptime(text, '%H:%M').strftime('%H:%M')
+
+    @staticmethod
+    def _pad_spin(spin):
+        spin.set_text(f'{spin.get_value_as_int():02d}')
+        return True
+
+    def _sync_time(self, *, focus=True):
+        try:
+            parsed = dt.datetime.strptime(self.get_text(), '%H:%M').time()
+        except ValueError:
+            parsed = dt.datetime.now().time()
+        self.hour.set_value(parsed.hour)
+        self.minute.set_value(parsed.minute)
+        if focus:
+            self.hour.grab_focus()
+
+    def _use_time(self):
+        self.hour.update()
+        self.minute.update()
+        self._select(f'{self.hour.get_value_as_int():02d}:{self.minute.get_value_as_int():02d}')

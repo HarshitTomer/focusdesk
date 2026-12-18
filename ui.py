@@ -3307,16 +3307,19 @@ class DashboardWindow(Gtk.Window):
             ('Later today', later_today),
             ('Tomorrow morning', tomorrow_morning),
         )
+        confirmed_quiet = None
         for index, (caption, resolve) in enumerate(shortcuts):
             def pick(resolve_time=resolve):
+                nonlocal confirmed_quiet
+                confirmed_quiet = None
                 clicked_at = dt.datetime.now()
                 value = resolve_time(clicked_at).replace(second=0, microsecond=0)
                 if value <= clicked_at:
                     error.set_text('Today is almost over. Choose tomorrow morning or set a date and time.')
                     return
+                error.set_text('')
                 date.set_text(value.date().isoformat())
                 clock.set_text(value.strftime('%H:%M'))
-                dlg.response(Gtk.ResponseType.OK)
 
             button = make_button(caption, pick, 'fd-pill')
             presets.attach(button, index % 2, index // 2, 1, 1)
@@ -3333,7 +3336,6 @@ class DashboardWindow(Gtk.Window):
         area.add(error)
         dlg.show_all()
         (date if name else title).grab_focus()
-        confirmed_quiet = None
         try:
             while True:
                 response = dlg.run()

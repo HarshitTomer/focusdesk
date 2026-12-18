@@ -2,6 +2,7 @@ import datetime as dt
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import academics
 import core
@@ -339,3 +340,14 @@ class PlanningTests(unittest.TestCase):
             for t in ('work_items', 'appointments', 'sessions', 'assessments', 'course_topics')
         }
         self.assertEqual(counts_after, counts_before)
+
+    def test_reminder_reservation_ignores_missing_deadline(self):
+        now = dt.datetime.combine(self.monday, dt.time(10, 0))
+        rem_dt = dt.datetime.combine(self.monday, dt.time(15, 0))
+        rem_ts = int(rem_dt.timestamp())
+        wid = worklog.create(self.db, 'Undated', 'research', estimate_minutes=45, now=int(now.timestamp()))
+        item = worklog.next_up(self.db, now=now, ready_only=True, planning=True)[0]
+        worklog.book(self.db, wid, rem_ts, False, minutes=30)
+        with patch('worklog.next_up', return_value=[dict(item, not_before=rem_ts)]):
+            blocks = planning.build_plan(self.db, now=now)['blocks']
+        self.assertEqual((blocks[0]['start'], blocks[0]['end'], blocks[0]['minutes']), (rem_dt, rem_dt + dt.timedelta(minutes=30), 30))

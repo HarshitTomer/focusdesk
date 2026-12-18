@@ -36,25 +36,26 @@ def _active_intervals(start, finish, paused, resumed, lower, upper, gaps):
 
 
 def migrate(db):
-    db.executescript("""
-        CREATE TABLE IF NOT EXISTS day_blocks (
+    in_transaction = db.in_transaction
+    for statement in (
+        """CREATE TABLE IF NOT EXISTS day_blocks (
             id INTEGER PRIMARY KEY AUTOINCREMENT, first_day TEXT NOT NULL, until_day TEXT,
             weekdays TEXT NOT NULL, clock TEXT NOT NULL, minutes INTEGER NOT NULL,
             title TEXT NOT NULL, kind TEXT NOT NULL, profile TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS day_skips (
+        )""",
+        """CREATE TABLE IF NOT EXISTS day_skips (
             block_id INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY(block_id,day)
-        );
-        CREATE TABLE IF NOT EXISTS focus_draft (
+        )""",
+        """CREATE TABLE IF NOT EXISTS focus_draft (
             id INTEGER PRIMARY KEY, saved INTEGER NOT NULL, work_id INTEGER,
             title TEXT NOT NULL, action TEXT NOT NULL, minutes INTEGER NOT NULL, profile TEXT NOT NULL,
             goal_id INTEGER, original_title TEXT, original_action TEXT
-        );
-        CREATE TABLE IF NOT EXISTS focus_pauses (
+        )""",
+        """CREATE TABLE IF NOT EXISTS focus_pauses (
             session INTEGER NOT NULL, paused INTEGER NOT NULL, resumed INTEGER,
             PRIMARY KEY (session, paused)
-        );
-        CREATE TABLE IF NOT EXISTS work_items (
+        )""",
+        """CREATE TABLE IF NOT EXISTS work_items (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             task TEXT NOT NULL,
             profile TEXT NOT NULL,
@@ -66,38 +67,44 @@ def migrate(db):
             result TEXT NOT NULL DEFAULT '',
             first_work INTEGER,
             source TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS appointments (
+        )""",
+        """CREATE TABLE IF NOT EXISTS appointments (
             key TEXT PRIMARY KEY,
             work_id INTEGER NOT NULL,
             planned INTEGER NOT NULL,
             due INTEGER NOT NULL,
             automatic INTEGER NOT NULL,
             decision TEXT NOT NULL DEFAULT 'planned'
-        );
-        CREATE TABLE IF NOT EXISTS next_up_pin (
+        )""",
+        """CREATE TABLE IF NOT EXISTS next_up_pin (
             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
             kind TEXT NOT NULL,
             item_id INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS next_up_order (
+        )""",
+        """CREATE TABLE IF NOT EXISTS next_up_order (
             position INTEGER PRIMARY KEY,
             kind TEXT NOT NULL,
             item_id INTEGER NOT NULL,
             UNIQUE (kind, item_id)
-        );
-        CREATE INDEX IF NOT EXISTS appointment_due ON appointments(decision, due);
-        CREATE INDEX IF NOT EXISTS appointment_work ON appointments(work_id);
-    """)
+        )""",
+        'CREATE INDEX IF NOT EXISTS appointment_due ON appointments(decision, due)',
+        'CREATE INDEX IF NOT EXISTS appointment_work ON appointments(work_id)',
+    ):
+        db.execute(statement)
     # Upgrade the previous single-slot draft without changing its identity.
     draft_schema = db.execute("SELECT sql FROM sqlite_master WHERE name='focus_draft'").fetchone()[0]
     if 'CHECK(id=1)' in draft_schema:
-        with db:
-            db.execute('BEGIN')
+        db.execute('SAVEPOINT focus_draft_upgrade')
+        try:
             db.execute('ALTER TABLE focus_draft RENAME TO old_focus_draft')
             db.execute(draft_schema.replace('CHECK(id=1)', ''))
             db.execute('INSERT INTO focus_draft SELECT * FROM old_focus_draft')
             db.execute('DROP TABLE old_focus_draft')
+        except Exception:
+            db.execute('ROLLBACK TO SAVEPOINT focus_draft_upgrade')
+            db.execute('RELEASE SAVEPOINT focus_draft_upgrade')
+            raise
+        db.execute('RELEASE SAVEPOINT focus_draft_upgrade')
     study.migrate(db)
     for table, column, spec in (
         ('day_blocks', 'goal_id', 'INTEGER'),
@@ -124,7 +131,8 @@ def migrate(db):
     db.execute('CREATE INDEX IF NOT EXISTS work_course ON work_items(course_id)')
     db.execute("""UPDATE work_items SET done_on=date(updated,'unixepoch','localtime')
                   WHERE outcome='Done' AND done_on=''""")
-    db.commit()
+    if not in_transaction:
+        db.commit()
 
 
 def rows(db, query, params=()):

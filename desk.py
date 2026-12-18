@@ -780,7 +780,7 @@ class App:
             return False
         if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= MAX_FOCUS_MINUTES):
             return False
-        if self.state['phase'] == 'focus' and not self.remaining_seconds():
+        if not self.remaining_seconds():
             return False
         return bool(self.start(overrides={'work_id': work_id, 'minutes': minutes or self.cfg['minutes']},
                                switching=expected_start, carry=minutes is None))
@@ -846,7 +846,8 @@ class App:
                     return False
                 if switching is not None:
                     if (self.state.get('start') != switching or not self._eligible_work(work_id)
-                            or self.state.get('phase') not in ('focus', 'paused')):
+                            or self.state.get('phase') not in ('focus', 'paused')
+                            or not self.remaining_seconds()):
                         return False
                     if self.state['phase'] == 'focus' and not self.pause_focus():
                         return False

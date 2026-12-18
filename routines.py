@@ -12,16 +12,29 @@ DEFAULT_BREAKS = {
 }
 
 
+class RoutineConflictError(ValueError):
+    """Cross-day routine validation failure identifying conflicting profile keys."""
+
+    def __init__(self, message, keys):
+        super().__init__(message)
+        self.keys = tuple(keys)
+
+
+def _profile_key(settings, day):
+    if day.isoformat() in settings:
+        return day.isoformat()
+    if day.weekday() >= 5 and 'weekend' in settings:
+        return 'weekend'
+    return 'usual'
+
+
 def initial(meals):
     return {'wake': '07:30', 'bed': '00:00',
             'breaks': {name: span for name, span in meals.items() if span}}
 
 
 def profile(settings, day):
-    base = settings['usual']
-    if day.weekday() >= 5:
-        base = settings.get('weekend', base)
-    return settings.get(day.isoformat(), base)
+    return settings[_profile_key(settings, day)]
 
 
 def clock(day, value):
@@ -69,12 +82,14 @@ def validate(settings):
             if first[1] > second[0]:
                 raise ValueError(f'{first[2]} and {second[2]} overlap. Adjust one of the times.')
         if key in ('usual', 'weekend'):
-            pairs = [(data, settings.get('weekend' if key == 'usual' else 'usual', data))]
+            other = 'weekend' if key == 'usual' else 'usual'
+            pairs = [(key, other if other in settings else key)]
         else:
-            pairs = [(profile(settings, day-DAY), data), (data, profile(settings, day+DAY))]
-        for current, following in pairs:
-            if awake(day, current)[1] >= clock(day+DAY, following['wake']):
-                raise ValueError('Bedtime must come before the following wake-up.')
+            pairs = [(_profile_key(settings, day - DAY), key), (key, _profile_key(settings, day + DAY))]
+        for current_key, following_key in pairs:
+            if awake(day, settings[current_key])[1] >= clock(day+DAY, settings[following_key]['wake']):
+                raise RoutineConflictError('Bedtime must come before the following wake-up.',
+                                           (current_key, following_key))
 
 
 def windows(settings, day):

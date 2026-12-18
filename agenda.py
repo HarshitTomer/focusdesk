@@ -84,7 +84,8 @@ def quiet_blocks(db, day):
 
 
 def quiet_at(db, when, routine=None):
-    return routines.quiet_at(routine, when) or next((b for start, end, b in quiet_blocks(db, when.date()) if start <= when < end), None)
+    return routines.quiet_at(routine, when) or next(
+        (b['title'] for start, end, b in quiet_blocks(db, when.date()) if start <= when < end), None)
 
 
 def day_events(db, day, cfg, now=None, state=None):
@@ -139,11 +140,16 @@ def day_events(db, day, cfg, now=None, state=None):
                 add('focus', slot.get('task') or cfg['task'], start, end, slot=slot, key=key,
                     block=blocks.get(slot.get('block_id')))
             seen.add(key)
-    if state and state.get('phase') in ('focus', 'break'):
-        end = dt.datetime.fromtimestamp(state['end'])
+    phase = state.get('phase') if state else None
+    if phase in ('focus', 'paused', 'break'):
+        if phase == 'paused' and state.get('paused_at') is not None:
+            remaining = max(0, state['end'] - state['paused_at'])
+            end = now + dt.timedelta(seconds=remaining)
+        else:
+            end = dt.datetime.fromtimestamp(state['end'])
         if now < tomorrow and end > max(now, midnight):
-            title = state['task'] if state['phase'] == 'focus' else 'Current break'
-            add('live', title, now, end, phase=state['phase'])
+            title = 'Current break' if phase == 'break' else state['task']
+            add('live', title, now, end, phase=phase)
     events.sort(key=lambda e: e['start'])
     latest = None
     for event in events:

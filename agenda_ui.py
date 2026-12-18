@@ -117,7 +117,7 @@ class DayPage(Gtk.Box):
         self.summary.set_text(f'{short_minutes(int(logged//60))} focused  ·  {short_minutes(int(planned//60))} scheduled focus'
                               f'  ·  {short_minutes(int(free//60))} open  ·  {hours}')
         booked = [e for e in events if e['kind'] != 'logged']
-        active = [e['title'] for e in booked if e['start'] <= now < e['end']]
+        active = [e['title'] for e in booked if e['start'] <= now < e['end'] and e.get('phase') != 'paused']
         if self.app.state.get('phase') == 'paused':
             active.append('Paused · ' + self.app.state['task'])
         if any(e.get('reserve_from', e['start']) <= now < e['start'] for e in booked):
@@ -205,7 +205,7 @@ class DayPage(Gtk.Box):
             row.add(button('Edit', lambda: routine_ui.edit(self.win, target, just_day=bool(self.app.cfg.get('routine'))),
                            'fd-mini'))
         elif kind == 'live':
-            meta.append('Focusing' if event['phase'] == 'focus' else 'On break')
+            meta.append({'focus': 'Focusing', 'paused': 'Paused', 'break': 'On break'}[event['phase']])
             row.add(button('Timer', lambda: self.win.notebook.set_current_page(0), 'fd-mini'))
         elif kind == 'logged':
             meta.append('Focused' if event['status'] != 'active' else 'Focus logged so far')

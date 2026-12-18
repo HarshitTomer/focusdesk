@@ -742,6 +742,16 @@ class AcademicsTests(unittest.TestCase):
         academics.cancel_occurrence(self.db, c_aft, self.monday.isoformat(), '14:00', '15:25')
         self.assertIsNone(academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(11, 40))))
 
+    def test_free_focus_window_custom_and_disabled_lunch(self):
+        c_eve = academics.save_course(self.db, 'RL', code='CS 747', today=self.monday)
+        academics.save_slot(self.db, c_eve, 0, '18:00', '19:00')
+        custom = {'Lunch': ['13:00', '14:00'], 'Snacks': ['17:00', '17:30']}
+        at_1240 = academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(12, 40)), meals=custom)
+        self.assertEqual((at_1240['next_label'], at_1240['next_time'], at_1240['is_lunch'], at_1240['available_minutes']), ('Lunch', '13:00', True, 10))
+        no_lunch = {'Lunch': None, 'Snacks': ['17:00', '17:30']}
+        at_1200 = academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(12, 0)), meals=no_lunch)
+        self.assertEqual((at_1200['next_label'], at_1200['next_time'], at_1200['is_lunch'], at_1200['available_minutes']), ('CS 747', '18:00', False, 350))
+
 
 if __name__ == '__main__':
     unittest.main()

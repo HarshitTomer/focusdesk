@@ -642,6 +642,7 @@ class DailyWorkflows(unittest.TestCase):
         win.day_page.act(cp, 'skipped')
         self.assertEqual(worklog.appointment(self.db, cp['appointment']['key'])['decision'], 'skipped')
         agenda.save_block(self.db, day, 'Lab meeting', '09:15', 30, 'fixed')
+        self.assertEqual(agenda.quiet_at(self.db, self.now + dt.timedelta(minutes=20)), 'Lab meeting')
         self.assertEqual(planning.suggestion_window(self.db, self.now)['available_minutes'], 15)
         key = worklog.book(self.db, self.task(), self.stamp + 1200, True)
         self.clock.return_value += 1200
@@ -844,3 +845,114 @@ class DailyWorkflows(unittest.TestCase):
         self.assertEqual(worklog.appointment(self.db, key)['decision'], 'held')
         self.assertFalse(self.app.state)
         self.popup.assert_not_called()
+
+    def test_paused_live_focus_reserves_remaining_and_day_page(self):
+        from test_ui_smoke import _find_widgets
+        self.launch(self.task('Write proofs'))
+        self.clock.return_value += 300
+        self.assertTrue(self.app.pause_focus())
+        later = self.now.replace(hour=14)
+        self.clock.return_value = int(later.timestamp())
+        events = agenda.day_events(self.db, later.date(), self.app.cfg, later, self.app.state)
+        live, = [e for e in events if e['kind'] == 'live']
+        self.assertEqual((live['title'], live['phase']), ('Write proofs', 'paused'))
+        self.assertEqual((live['start'], live['end']), (later, later + dt.timedelta(minutes=20)))
+
+        class LaterNow(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.combine(later.date(), later.time())
+
+        with patch.object(agenda.dt, 'datetime', LaterNow):
+            conflict = agenda.first_conflict(self.db, self.app.cfg, self.app.state,
+                                             later + dt.timedelta(minutes=10), 15, [])
+            self.assertEqual((conflict['kind'], conflict['phase']), ('live', 'paused'))
+            page = self.window().day_page
+            page.refresh()
+            self.assertEqual(page.now_line.get_text().count('Write proofs'), 1)
+            labels = [w.get_text() for w in _find_widgets(page.flow, desk.Gtk.Label)]
+            self.assertIn('Paused', labels)
+            self.assertNotIn('On break', labels)
+
+    def test_switch_task_rejects_zero_remaining(self):
+        first, second = self.task('First'), self.task('Second')
+        start = self.launch(first)
+        self.clock.return_value = self.app.state['end']
+        self.assertFalse(self.app.switch_task(second, start))
+        self.app.state.update(phase='paused', paused_at=self.app.state['end'])
+        self.assertFalse(self.app.switch_task(second, start))
+        self.assertFalse(self.app.switch_task(second, start, minutes=10))
+
+    def test_reminder_dialog_tomorrow_preset_edits_before_save(self):
+        from date_time_ui import DatePicker, TimePicker
+        from test_ui_smoke import _find_widgets
+        win, wid = self.window(), self.task('Slides')
+        tomorrow = self.now.date() + dt.timedelta(days=1)
+
+        def choose(dialog):
+            next(b for b in _find_widgets(dialog, desk.Gtk.Button) if b.get_label() == 'Tomorrow morning').clicked()
+            self.assertEqual(_find_widgets(dialog, DatePicker)[0].get_text(), tomorrow.isoformat())
+            self.assertEqual(_find_widgets(dialog, TimePicker)[0].get_text(), '09:00')
+            minutes = next(s for s in _find_widgets(dialog, desk.Gtk.SpinButton)
+                           if s.get_accessible().get_name() == 'Reminder focus minutes')
+            minutes.set_value(40)
+            _find_widgets(dialog, desk.Gtk.CheckButton)[0].set_active(True)
+            return desk.Gtk.ResponseType.OK
+
+        with patch.object(desk.Gtk.Dialog, 'run', choose), patch.object(desk.Gtk.Dialog, 'response') as responded:
+            win._reminder_dialog(worklog.get(self.db, wid))
+        responded.assert_not_called()
+        appt = worklog.pending_for(self.db, wid)
+        self.assertEqual(dt.datetime.fromtimestamp(appt['due']), dt.datetime.combine(tomorrow, dt.time(9)))
+        self.assertEqual((appt['minutes'], appt['automatic']), (40, 1))
+
+    def test_time_picker_spins_sync_apply_and_clear(self):
+        from date_time_ui import TimePicker
+        from test_ui_smoke import _find_widgets
+        if not desk.Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        picker = TimePicker('07:45', optional=True)
+        host = desk.Gtk.Window()
+        self.addCleanup(host.destroy)
+        host.add(picker)
+        host.show_all()
+        spins = _find_widgets(picker.popover, desk.Gtk.SpinButton)
+        self.assertEqual([s.get_range() for s in spins], [(0, 23), (0, 59)])
+        self.assertEqual([s.get_accessible().get_name() for s in spins], ['Time hour', 'Time minute'])
+        picker.entry.set_text('13:27')
+        picker.popover.show()
+        self.assertEqual([s.get_value_as_int() for s in spins], [13, 27])
+        spins[0].set_value(21)
+        spins[1].set_value(43)
+        buttons = {b.get_label(): b for b in _find_widgets(picker.popover, desk.Gtk.Button)}
+        buttons['Use selected time'].clicked()
+        self.assertEqual(picker.get_text(), '21:43')
+        buttons['Clear'].clicked()
+        self.assertEqual(picker.get_text(), '')
+
+    def test_routine_weekend_conflict_tab_and_custom_title_copy(self):
+        import routine_ui
+        from test_ui_smoke import _find_widgets
+        win = self.window()
+        self.app.cfg['routine'] = {'usual': {'wake': '08:00', 'bed': '23:00', 'breaks': {'Gym': ['17:00', '18:00']}}}
+        steps = []
+
+        def drive(dialog):
+            usual, weekend, _ = _find_widgets(dialog, routine_ui.Hours)
+            book = _find_widgets(dialog, desk.Gtk.Notebook)[0]
+            warn = next(w for w in _find_widgets(dialog, desk.Gtk.Label) if w.get_style_context().has_class('fd-badge-warn'))
+            steps.append(len(steps))
+            if steps[-1] == 0:
+                self.assertFalse(warn.get_visible())
+                usual.rows[-1][1].set_text('Swimming')
+                weekend.enabled.set_active(True)
+                self.assertEqual(weekend.rows[-1][1].get_text(), 'Swimming')
+                usual.bed.set_text('07:30')
+                weekend.wake.set_text('07:00')
+                return desk.Gtk.ResponseType.OK
+            self.assertEqual((warn.get_visible(), book.get_current_page()), (True, 1))
+            return desk.Gtk.ResponseType.CANCEL
+
+        with patch.object(desk.Gtk.Dialog, 'run', drive):
+            routine_ui.edit(win, self.now.date())
+        self.assertEqual(steps, [0, 1])

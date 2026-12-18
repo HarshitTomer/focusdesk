@@ -347,3 +347,18 @@ class WorkLogTests(unittest.TestCase):
             worklog.smaller_step('Organize desk files'),
             'Spend 5 minutes on the smallest first piece',
         )
+
+    def test_legacy_single_draft_upgrade_respects_caller_transaction(self):
+        schema = self.db.execute("SELECT sql FROM sqlite_master WHERE name='focus_draft'").fetchone()[0]
+        self.db.execute('DROP TABLE focus_draft')
+        self.db.execute(schema.replace('id INTEGER PRIMARY KEY', 'id INTEGER PRIMARY KEY CHECK(id=1)', 1))
+        self.db.execute("INSERT INTO focus_draft VALUES (1, 100, NULL, 'Draft 1', 'Step 1', 25, 'research', NULL, '', '')")
+        self.db.commit()
+        self.db.execute('BEGIN')
+        worklog.migrate(self.db)
+        self.assertTrue(self.db.in_transaction)
+        self.db.execute("INSERT INTO focus_draft VALUES (NULL, 200, NULL, 'Draft 2', '', 15, 'closed', NULL, '', '')")
+        self.assertEqual(self.db.execute('SELECT id, title FROM focus_draft ORDER BY id').fetchall(), [(1, 'Draft 1'), (2, 'Draft 2')])
+        self.db.rollback()
+        self.assertIn('CHECK(id=1)', self.db.execute("SELECT sql FROM sqlite_master WHERE name='focus_draft'").fetchone()[0])
+        self.assertEqual(self.db.execute('SELECT id, title FROM focus_draft').fetchall(), [(1, 'Draft 1')])

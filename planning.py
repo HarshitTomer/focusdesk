@@ -315,7 +315,7 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
             if any(a < earliest < b for a, b in spans):
                 end = earliest
             other = [a for a, b in spans if a > earliest]
-            until = min([end, deadline, *other])
+            until = min(t for t in (end, deadline, *other) if t is not None)
             duration = work_by_id[item['work_id']]['reminder_minutes'] or block_minutes
             size = min(remaining, duration, day_budgets[idx],
                        int((until - earliest).total_seconds() // 60))
