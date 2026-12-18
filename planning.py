@@ -271,6 +271,17 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
     done_today_min = timer_today_sec // 60 + manual_today_min
     day_budgets = [max(0, daily_cap - done_today_min)] + [daily_cap] * (_PLAN_DAYS - 1)
 
+    # A routine can straddle midnight. Match the calendar-day totals in
+    # Goals and explain the early part of today's total without charging it twice.
+    budget = dict(limit=daily_cap, logged=done_today_min, remaining=day_budgets[0])
+    if routine:
+        yesterday = today - routines.DAY
+        _, bedtime = routines.awake(yesterday, routines.profile(routine, yesterday))
+        if bedtime.date() == today and bedtime.time() > dt.time():
+            until = min(now_ts, int(bedtime.timestamp()))
+            early = sum(sec for *_, sec in _elapsed_sessions(db, today_start_ts, until))
+            budget.update(bedtime=bedtime, before_bed=early // 60)
+
     spent_by_work = defaultdict(int)
     for wid, _, _, sec in _elapsed_sessions(db, None, now_ts):
         if wid is not None:
@@ -367,7 +378,7 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
             })
 
     blocks.sort(key=lambda b: (b['start'], b['end']))
-    return {'blocks': blocks, 'shortfalls': shortfalls, 'free_minutes': free_now}
+    return {'blocks': blocks, 'shortfalls': shortfalls, 'free_minutes': free_now, 'budget': budget}
 
 
 def weekly_review(db, now=None):

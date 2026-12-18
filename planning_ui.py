@@ -117,6 +117,17 @@ def render_plan(box, plan, on_start, now=None, *, on_edit=None):
         elif day > today_date:
             future_days.setdefault(day, []).append((block, False))
 
+    budget = plan_data.get('budget')
+    if budget:
+        summary = (f"Today · {short_minutes(budget['logged'])} of {short_minutes(budget['limit'])} logged"
+                   f" · {short_minutes(budget['remaining'])} left · Resets at midnight")
+        box.add(label(summary, 'fd-goal-line'))
+        if budget.get('before_bed'):
+            box.add(label(f"Includes {short_minutes(budget['before_bed'])} on the timer between midnight "
+                          f"and bedtime ({budget['bedtime']:%H:%M})."))
+        elif budget.get('bedtime') and _local_dt(now_dt).time() < budget['bedtime'].time():
+            box.add(label(f"Work before bedtime ({budget['bedtime']:%H:%M}) counts toward today."))
+
     if not today_blocks and not future_days and not shortfalls:
         box.pack_start(label('No study blocks planned yet.', 'fd-muted'), False, False, 0)
         box.show_all()

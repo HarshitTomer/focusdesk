@@ -167,6 +167,11 @@ class PlanningTests(unittest.TestCase):
         tue_blocks = [b for b in plan['blocks'] if b['start'].date() == self.monday + dt.timedelta(days=1)]
         self.assertEqual(len(mon_blocks), 1)
         self.assertEqual(len(tue_blocks), 2)
+        # The previous date's exception ends at 00:30. The pause removes 10 minutes.
+        routine = {'usual': dict(wake='07:30', bed='23:00', breaks={}),
+                   str(self.monday - dt.timedelta(days=1)): dict(wake='08:00', bed='00:30', breaks={})}
+        budget = planning.build_plan(self.db, now, daily_minutes=100, routine=routine)['budget']
+        self.assertEqual((budget['logged'], budget['before_bed'], budget['remaining']), (75, 20, 25))
 
     def test_linked_prep_topics_estimates_spreading_skips_and_shortfalls(self):
         now = dt.datetime.combine(self.monday, dt.time(9, 30))
