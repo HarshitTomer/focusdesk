@@ -968,8 +968,24 @@ class DashboardWindow(Gtk.Window):
             button.set_tooltip_text(f'{title} · Alt+{shortcut}')
             nav.pack_start(button, False, False, 0)
             self.nav_buttons[page] = button
+        secondary = (5, 2, 1)
+        more = academics_ui.action_menu('More', [
+            (self.nav_buttons[p].get_label(), self.nav_buttons[p].clicked) for p in secondary
+        ], description='Goals, Review and Settings')
+        more.get_style_context().add_class('fd-nav-item')
+        nav.add(more)
+
+        def fit_header(_, allocation):
+            compact = allocation.width < 760
+            more.set_visible(compact)
+            for page in secondary:
+                self.nav_buttons[page].set_visible(not compact)
+
+        self.connect('size-allocate', fit_header)
+        self.more_nav = more
         titlebar.set_custom_title(nav)
         self.emergency_btn = make_button('Emergency stop', self.app.stop, 'destructive-action')
+        self.emergency_btn.set_tooltip_text('Alt+E to focus this button · Activate to release protection immediately')
         titlebar.pack_end(self.emergency_btn)
         self.palette_btn = make_button('', self.open_palette, 'fd-version')
         self.palette_btn.set_image(Gtk.Image.new_from_icon_name('system-search-symbolic', Gtk.IconSize.MENU))
@@ -1124,7 +1140,7 @@ class DashboardWindow(Gtk.Window):
             ('Reminder', 'Choose Set reminder, then pick a preset or set a date and time. Open it again to reschedule or clear it.'),
             ('Focus  ·  Ctrl+Enter', 'Start the selected task. Choose Research or Closed work on the card. Under Timer, set 1–360 minutes of focus, 1–120 minutes of break, and a linked goal.'),
             ('Next Up  ·  Ctrl+Shift+Enter', 'Drag the handles to reorder ready items. With a handle focused, use Alt+Up or Alt+Down. The first item starts, and its timer can shorten to fit a daily target or the gap before class.'),
-            ('Pause or resume  ·  Ctrl+Space', 'Use Focusdesk or the floating timer to pause or resume focus and blocking. Pause tracking stops activity recording.'),
+            ('Pause or resume  ·  Ctrl+Space', 'Use Focusdesk or the floating timer to pause or resume focus and blocking. Pause tracking stops activity recording. Alt+E focuses Emergency stop. Press Space to release.'),
             ('Break', 'Choose Done, Progress or Blocked. In the dashboard, 1, 2 or 3 also work when you’re outside a text field. On Wayland, click a transition prompt to interact with it.'),
             ('Classes', 'Save an exam or quiz as an assessment. Start prep to create its linked task once.'),
             ('Study plan', 'Expand this under Next Up for suggested times around classes. Nothing starts automatically.'),
@@ -1147,6 +1163,7 @@ class DashboardWindow(Gtk.Window):
                 ctx.add_class('fd-current')
             else:
                 ctx.remove_class('fd-current')
+        self.more_nav.set_label(self.nav_buttons[section].get_label() if section in (5, 2, 1) else 'More')
         clear_children(self.subnav)
         if section in (0, 5, 8, 9):
             self.subnav.hide()
@@ -1362,6 +1379,7 @@ class DashboardWindow(Gtk.Window):
         note_row = self.note_row
         self.active_note_entry = Gtk.Entry(placeholder_text='Set a smaller next action…')
         note_row.pack_start(self.active_note_entry, True, True, 0)
+        self.active_note_entry.get_accessible().set_name('Smaller next action')
         self.active_note_entry.connect('activate', lambda *_: self._save_active_note())
         note_row.pack_end(make_button('Set action', self._save_active_note), False, False, 0)
         note_row.pack_end(make_button('Cancel', self._cancel_smaller), False, False, 0)
@@ -1441,6 +1459,7 @@ class DashboardWindow(Gtk.Window):
             line.pack_start(label, False, False, 0)
             line.pack_start(entry, True, True, 0)
             ref_card.pack_start(line, False, False, 0)
+            entry.get_accessible().set_name(caption)
             entry.connect('activate', lambda *_: self._save_break_reflection())
         self.break_topics_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         ref_card.pack_start(self.break_topics_box, False, False, 0)
@@ -1904,13 +1923,13 @@ class DashboardWindow(Gtk.Window):
         missing = []
         if not clients:
             missing.append('Browser offline')
-        if not self.app.desktop or not self.app.desktop.can_minimize:
+        if not self.app.desktop or not self.app.desktop.ready or not self.app.desktop.can_minimize:
             missing.append('App control offline')
-        if phase == 'focus' and not self.app.guard_ok:
-            missing.append('Blocking service offline')
+        if phase in ('focus', 'paused') and not self.app.guard_ok:
+            missing.insert(0, 'Check blocking service')
         self.coverage.set_visible(bool(missing))
         if missing:
-            self.coverage.set_label(missing[0] + ('  +' + str(len(missing) - 1) if len(missing) > 1 else '') + '  →')
+            self.coverage.set_label(missing[0] + ('  +' + str(len(missing) - 1) if len(missing) > 1 else '') + '  → Setup')
             self.coverage.set_tooltip_text(' · '.join(missing) + ' · Open Setup')
 
         paused = self.app.settings.get('paused', False)
@@ -1965,8 +1984,18 @@ class DashboardWindow(Gtk.Window):
                 selected = worklog.get(self.app.db, self.selected_work)
                 if not selected or selected['archived'] or selected['outcome'] == 'Done' or selected['waiting_on']:
                     self._select_work(None)
-                elif selected['task'] != self._selected_title and self.goal_entry.get_text() == self._selected_title:
-                    self._select_work_keeping_duration(selected)
+                elif (selected['task'], selected['action']) != self._original_form:
+                    # Merge edits from Tasks one field at a time. Refreshing the
+                    # entire form would discard a draft in the other field.
+                    self._filling_form = True
+                    if selected['task'] != self._selected_title and self.goal_entry.get_text() == self._selected_title:
+                        self.goal_entry.set_text(selected['task'])
+                    if selected['action'] != self._original_action and self.first_entry.get_text() == self._original_action:
+                        self.first_entry.set_text(selected['action'])
+                    self._selected_title, self._original_action = selected['task'], selected['action']
+                    self._original_form = (self._selected_title, self._original_action)
+                    self._filling_form = False
+                    self._queue_draft()
             self._keep_draft = False
             self._sync_ready_pills()
         elif in_session:
@@ -2631,6 +2660,9 @@ class DashboardWindow(Gtk.Window):
             return True
         if ctrl and keyval == Gdk.KEY_p:
             self._focus_park_entry()
+            return True
+        if alt and keyval == Gdk.KEY_e and self.emergency_btn.get_visible():
+            self.emergency_btn.grab_focus()
             return True
         if alt and keyval == Gdk.KEY_0:
             self.notebook.set_current_page(9)
@@ -3756,7 +3788,9 @@ class DashboardWindow(Gtk.Window):
             selected = goals.get(self.app.db, gid)
             if not selected or not goals.current(selected, dt.date.today()):
                 gid = None
+        self._filling_form = True
         goal_ui.choices(self.goal_choice, self.app.db, gid)
+        self._filling_form = False
         focused = self.get_focus()
         previous_controls = getattr(self, '_next_up_controls', {})
         focus_key = next((key for key, button in previous_controls.items() if button == focused), None)

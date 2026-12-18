@@ -246,10 +246,13 @@ class DailyWorkflows(unittest.TestCase):
         wid = self.task(action='Check labels', due_at=self.stamp + 3600)
         win._select_work(worklog.get(self.db, wid))
         win.goal_entry.set_text('Lab report')
+        self.app.update_work(wid, action='Review labels')
+        self.assertEqual(win.goal_entry.get_text(), 'Lab report')
+        self.assertEqual(win.first_entry.get_text(), 'Review labels')
         win.start_btn.clicked()
         self.flush()
         self.assertEqual(self.app.state['work_id'], wid)
-        self.assertEqual(self.app.cue(), 'Check labels')
+        self.assertEqual(self.app.cue(), 'Review labels')
         self.assertEqual(len(worklog.list_work(self.db)), 1)
         self.assertEqual(worklog.get(self.db, wid)['due_at'], self.stamp + 3600)
         win.complete_task(wid)
@@ -835,11 +838,16 @@ class DailyWorkflows(unittest.TestCase):
         day = self.now.date()
 
         def change(dialog):
+            if dialog.get_title() == 'Review break times':
+                self.assertIn('08:00–08:30 → 09:30–10:00',
+                              [w.get_text() for w in _find_widgets(dialog, desk.Gtk.Label)])
+                return desk.Gtk.ResponseType.OK
             usual, weekend, once = _find_widgets(dialog, routine_ui.Hours)
             usual.bed.set_text('00:45')
             usual.rows[1][0].set_active(True)
             weekend.enabled.set_active(True)
             weekend.bed.set_text('01:30')
+            weekend.wake.set_text('09:30')
             once.enabled.set_active(True)
             once.wake.set_text('06:30')
             return desk.Gtk.ResponseType.OK
@@ -849,6 +857,7 @@ class DailyWorkflows(unittest.TestCase):
         saved = core.config(self.case.conf)['routine']
         self.assertEqual(saved['usual']['bed'], '00:45')
         self.assertEqual(saved['weekend']['bed'], '01:30')
+        self.assertEqual(saved['weekend']['breaks']['Breakfast'], ['09:30', '10:00'])
         self.assertEqual(saved[str(day)]['wake'], '06:30')
         self.assertIn('Breakfast', saved[str(day)]['breaks'])
         for i in range(48):
