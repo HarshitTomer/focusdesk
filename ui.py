@@ -2640,30 +2640,37 @@ class DashboardWindow(Gtk.Window):
         area.add(fields)
         presets = Gtk.Grid(column_spacing=6, row_spacing=6, column_homogeneous=True)
         area.add(presets)
-        later = min(now.replace(hour=23, minute=59), max(now.replace(hour=18, minute=0),
-                                                       now + dt.timedelta(hours=2)))
-        morning = dt.datetime.combine(now.date() + dt.timedelta(days=1), dt.time(9))
-        shortcuts = (
-            ('In 30 min', now + dt.timedelta(minutes=30)),
-            ('In 1 hr', now + dt.timedelta(hours=1)),
-            ('Later today', later),
-            ('Tomorrow morning', morning),
-        )
-        for index, (caption, when) in enumerate(shortcuts):
-            when = when.replace(second=0, microsecond=0)
+        error = styled(Gtk.Label(xalign=0, wrap=True, max_width_chars=46), 'fd-error')
 
-            def pick(value=when):
+        def later_today(at):
+            return min(at.replace(hour=23, minute=59),
+                       max(at.replace(hour=18, minute=0), at + dt.timedelta(hours=2)))
+
+        def tomorrow_morning(at):
+            return dt.datetime.combine(at.date() + dt.timedelta(days=1), dt.time(9))
+
+        shortcuts = (
+            ('In 30 min', lambda at: at + dt.timedelta(minutes=30)),
+            ('In 1 hr', lambda at: at + dt.timedelta(hours=1)),
+            ('Later today', later_today),
+            ('Tomorrow morning', tomorrow_morning),
+        )
+        for index, (caption, resolve) in enumerate(shortcuts):
+            def pick(resolve_time=resolve):
+                clicked_at = dt.datetime.now()
+                value = resolve_time(clicked_at).replace(second=0, microsecond=0)
+                if value <= clicked_at:
+                    error.set_text('Today is almost over. Choose tomorrow morning or set a date and time.')
+                    return
                 date.set_text(value.date().isoformat())
                 clock.set_text(value.strftime('%H:%M'))
                 dlg.response(Gtk.ResponseType.OK)
 
             button = make_button(caption, pick, 'fd-pill')
-            button.set_sensitive(when > now)
             presets.attach(button, index % 2, index // 2, 1, 1)
         automatic = Gtk.CheckButton(label='Start focus automatically',
                                     active=bool(current and current['automatic']))
         area.add(automatic)
-        error = styled(Gtk.Label(xalign=0, wrap=True, max_width_chars=46), 'fd-error')
         area.add(error)
         dlg.show_all()
         (date if name else title).grab_focus()
