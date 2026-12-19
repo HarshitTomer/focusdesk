@@ -93,6 +93,74 @@ class ExtensionTests(unittest.TestCase):
         self.js("ask('previousPage')")
         self.assertEqual(self.js('JSON.stringify(backs)'), '[1]')
 
+    def test_previous_page_ignores_stale_or_cleared_session_when_ended(self):
+        self.js("let backs = []; browser.tabs.goBack = async id => backs.push(id);")
+        # Sender and connection safeguards still apply after a session ends.
+        self.js("receive({profile:'off', session:'', end:0, focus_paused:false})")
+        self.js("""
+            answer = null;
+            callbacks.message({type:'previousPage', session:'a'},
+                              {url:'https://example.com/', tab:{id:1, windowId:2}},
+                              response => answer = response);
+        """)
+        self.assertEqual(self.js('answer'), 'null')
+        self.assertEqual(self.js('backs.length'), '0')
+        self.js("port = null; ask('previousPage', {session:'a'})")
+        self.assertEqual(self.js('answer.ok'), 'false')
+        self.assertEqual(self.js('backs.length'), '0')
+        # Restored connection allows goBack with stale session against cleared/empty/ended policy.
+        self.js("port = fakePort; ask('previousPage', {session:'a'})")
+        self.assertEqual(self.js('answer.ok'), 'true')
+        self.assertEqual(self.js('JSON.stringify(backs)'), '[1]')
+        self.js("policy = {}; ask('previousPage', {session:'stale'})")
+        self.assertEqual(self.js('answer.ok'), 'true')
+        self.assertEqual(self.js('JSON.stringify(backs)'), '[1,1]')
+        self.js("receive({...current, end:1, focus_paused:false}); ask('previousPage', {session:'old'})")
+        self.assertEqual(self.js('answer.ok'), 'true')
+        self.assertEqual(self.js('JSON.stringify(backs)'), '[1,1,1]')
+        # Active protection still rejects goBack.
+        self.js("receive(current); ask('previousPage')")
+        self.assertEqual(self.js('answer.ok'), 'false')
+        self.assertEqual(self.js('backs.length'), '3')
+
+    def test_blocked_page_previous_button_respects_history_and_connection(self):
+        self.js("""
+            const elements = {};
+            const sent = [];
+            const window = {history: {length: 1}};
+            const document = {getElementById(id) { return elements[id] ||= {value:'', textContent:''}; }};
+            browser.runtime.onMessage = {addListener() {}};
+            let mockPolicy = {session:'', profile:'off', end:0, connected:true};
+            browser.runtime.sendMessage = async message => {
+                sent.push(message);
+                return message.type === 'getPolicy' ? mockPolicy : {ok: true};
+            };
+        """)
+        blocked_js = Path('extension/blocked.js').read_text()
+        # Single-entry tab: hidden and clicking sends no request.
+        self.js('(() => {\n' + blocked_js + '\n})();')
+        self.assertEqual(self.js('elements.previous.hidden'), 'true')
+        self.js('sent.length = 0; elements.previous.onclick();')
+        self.assertEqual(self.js('sent.length'), '0')
+        self.assertIn('Unable to go back', self.js('elements.status.textContent'))
+
+        # Multi-entry tab while disconnected or live: still hidden.
+        self.js("window.history.length = 2; mockPolicy = {session:'', profile:'off', end:0, connected:false};")
+        self.js('(() => {\n' + blocked_js + '\n})();')
+        self.assertEqual(self.js('elements.previous.hidden'), 'true')
+        self.js("mockPolicy = {...current, connected:true};")
+        self.js('(() => {\n' + blocked_js + '\n})();')
+        self.assertEqual(self.js('elements.previous.hidden'), 'true')
+
+        # Multi-entry tab while ended and connected: visible and sends previousPage.
+        self.js("mockPolicy = {session:'', profile:'off', end:0, connected:true}; elements.status.textContent = '';")
+        self.js('(() => {\n' + blocked_js + '\n})();')
+        self.assertEqual(self.js('elements.previous.hidden'), 'false')
+        self.js('sent.length = 0; elements.previous.onclick();')
+        self.assertEqual(self.js('sent.length'), '1')
+        self.assertEqual(self.js('sent[0].type'), 'previousPage')
+        self.assertEqual(self.js('elements.status.textContent'), '')
+
     def test_closed_exact_host_and_expiry(self):
         self.assertEqual(self.js("blocked('sub.arxiv.org')"), 'false')
         self.assertEqual(self.js("blocked('new.example')"), 'true')

@@ -14,6 +14,9 @@ function send(type, data, callback) {
     });
   }
 }
+function hasPreviousPage() {
+  return Boolean(typeof window !== 'undefined' && window.history && window.history.length > 1);
+}
 function render() {
   const paused = Boolean(state.focus_paused);
   const seconds = paused ? state.remaining_seconds : Math.max(0, Math.ceil((state.end || 0) - Date.now() / 1000));
@@ -39,7 +42,7 @@ function render() {
   byId('step').textContent = live || paused ? step : 'Ready when you are';
   byId('back').hidden = !live;
   byId('draft').hidden = live;
-  byId('previous').hidden = live || !state.connected;
+  byId('previous').hidden = live || !state.connected || !hasPreviousPage();
   const canSave = (live || paused) && state.connected && state.daemon_alive !== false;
   const thought = byId('thought');
   byId('park').hidden = !live && !paused && !thought.value;
@@ -93,9 +96,15 @@ byId('smaller').onclick = () => send('smaller', {}, result => {
 byId('draft').onclick = () => send('openDraft', {}, result => {
   if (!result?.ok) byId('status').textContent = 'Open the Companion toolbar button in your original window.';
 });
-byId('previous').onclick = () => navigate('previousPage', {}, result => {
-  if (!result?.ok) byId('status').textContent = 'Unable to go back. Check your focus timer or browser history.';
-});
+byId('previous').onclick = () => {
+  if (!hasPreviousPage()) {
+    byId('status').textContent = 'Unable to go back. Check your focus timer or browser history.';
+    return;
+  }
+  navigate('previousPage', {}, result => {
+    if (!result?.ok) byId('status').textContent = 'Unable to go back. Check your focus timer or browser history.';
+  });
+};
 function navigate(type, data, callback) {
   // Changing this tab would discard an unsaved thought.
   const input = byId('thought');

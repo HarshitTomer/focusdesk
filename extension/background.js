@@ -229,7 +229,8 @@ function handleMessage(msg, sender, sendResponse) {
   } else if (msg.type === 'previousPage') {
     // Only a deliberate click on our own blocked page may use browser history.
     // No URL, page content or form data needs to leave the tab.
-    if (active() || !port || !api.tabs.goBack || msg.session !== policy.session) {
+    if (active() || !port || !api.tabs.goBack
+        || (policy.focus_paused && policy.session && msg.session !== policy.session)) {
       sendResponse({ok: false});
       return false;
     }
