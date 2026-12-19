@@ -4,7 +4,7 @@
 
 ## Current implementation
 
-Implementation commit `d026e40` on top of main at `6608b92`. The [daily guide](docs/daily-use.md) covers the changed controls. The ten changes below are implemented in the checkout. Native COSMIC verification is still open. Use the scenarios in `tests/test_daily_workflows.py` when changing any of them.
+The [daily guide](docs/daily-use.md) covers the changed controls. The ten changes below are implemented in the checkout. Native COSMIC verification is still open. Use the scenarios in `tests/test_daily_workflows.py` when changing any of them.
 
 | Area | Behavior to preserve |
 | --- | --- |
@@ -60,13 +60,20 @@ Implementation commit `d026e40` on top of main at `6608b92`. The [daily guide](d
 - **Large lists.** In the synthetic 300-task GTK check, initial widget construction took about 44 ms for 40 rows compared with 313 ms for all 300. Search still scans the full list. The measurement excludes painting.
 - **Verification.** Fifteen focused checks passed, including simulated lock, long sleep, unavailable guard and panel icon updates. Sixteen browser logic checks passed using simulated APIs. The cloud Chromium profile blocked loading the unpacked extension. Native COSMIC panel and real-browser reload and discard behavior need device verification.
 
+## Daily planning and desktop improvements · build `00e05a60`
+
+- [x] **Changing sleep patterns.** Review old and proposed break times together before saving. Move only breaks outside the new awake hours, preserving order and duration. Keep times returns to manual editing.
+- [x] **Repeated exceptions.** Daily routine lists dated overrides, their hours and the template each reset will restore. Reset and Clear past can be undone before saving. Bulk cleanup protects yesterday until the next wake-up. Exceptions survive history deletion.
+- [x] **Day changes.** Move… offers up to five full-length openings on the selected date or the first available date in the following week. Confirm in the editor, then follow the saved date. Future repeats stay in place.
+- [x] **Late work.** Keep the calendar-day budget consistent with Goals. Show the daily target, logged minutes, time left and midnight reset. Identify timer minutes between midnight and bedtime within the new date’s total, excluding pauses.
+
+**Workflow fixes.** Midnight goal previews survive the minute before delivery. A ten-minute goal start keeps its promised duration. Old break actions cannot extend a later attempt. Task edits update untouched Focus fields while preserving drafts. Attendance counts extra classes through term end. The Companion clears an old save receipt when a new thought is typed.
+
+**Verification.** At `4bec79e`, 118 targeted checks passed across daily workflows, planning, goals, academics, browser logic and affected app actions. The GTK3 CSS parsing smoke check also passed. The virtual GTK walkthrough covered the routine preview, cleanup and keyboard loop. See section 3 for display coverage.
+
 ## Next work in priority order
 
-1. **Changing sleep patterns.** Setting a later weekend wake time can make an earlier breakfast invalid. Offer to move affected breaks together, with a preview and an option to leave fixed times alone.
-2. **Repeated exceptions.** One-date overrides can be hard to find after several weeks. Add an exception list with a reset action and review retention of past dates. Routine preferences currently survive history deletion.
-3. **Day changes.** Moving a reminder suggests a gap on the current date only. When the day is full, offer the next available day. Allow more than one proposed time before confirmation.
-4. **Late work.** Study plan allocates its daily budget by calendar date. A session after midnight can use the following date’s minutes even before bedtime. Show the split clearly and evaluate a wake-to-sleep budget.
-5. **Desktop verification.** Check real COSMIC panel actions, a lock during reminder delivery, sleep across a timer boundary and the guard going offline. In Chromium and Firefox, test draft memory pressure, cancelling reload, history-disabled forms and restoring a previous tab without recording form data.
+1. **Desktop verification.** Check real COSMIC panel actions, a lock during reminder delivery, sleep across a timer boundary and the guard going offline. In Chromium and Firefox, test draft memory pressure, cancelling reload, history-disabled forms and restoring a previous tab without recording form data.
 
 Use the sections below as acceptance checks, including regression checks for work that is already implemented.
 
@@ -100,10 +107,10 @@ Use the sections below as acceptance checks, including regression checks for wor
 
 ## 3 · P1 — Make the interface easier to scan
 
-- [ ] **Responsive layout.** Capture Ready, Active, Break, Tasks and Timetable at 1366×768, 1024×768 and a 680×720 split-screen target. Check 100% and 150% scaling. At narrow widths collapse secondary navigation first, wrap controls before truncating titles and keep the timer, primary action and emergency release reachable. Allow horizontal scrolling inside a wide timetable only. Keep the list view available.
-- [ ] **Dark appearance.** Follow the GTK theme preference. Define shared colors for surfaces, text, selection, warnings and focus rings in `ui.py:APP_CSS`. Check Cairo drawings, course tiles, overlays, popovers and the blocked page. Pair every important color with text or a symbol. Target 4.5:1 contrast for normal text.
-- [ ] **Protection clarity.** Distinguish browser offline, missing window access, guard failure and paused activity tracking. Show one specific next action in the existing footer or Setup page. A paused tracker must never imply that protection is off.
-- [ ] **Keyboard pass.** Test Tab, Shift+Tab, Enter, Space and Escape across Timer, Stuck?, task menus and dialogs. Check long titles, empty lists and enlarged text. Preserve focus and scroll after a mark or refresh. Keep shortcuts and accessible names discoverable.
+- [ ] **Responsive layout on COSMIC.** Verify 100% and native 150% scaling at 1366×768, 1024×768 and 680×720. Virtual X captures near all three sizes covered Ready, Active, Paused, Break, Tasks, Day and Timetable in both themes at normal scale and with a GTK scaling approximation. Below 760 pixels, More holds secondary navigation. Only the timetable grid scrolls sideways. List wraps long course names.
+- [x] **Dark appearance.** Shared GTK colors cover CSS, Cairo, timetable tiles, overlays, popovers and focus rings. Status text and symbols accompany color. The 27 sampled text/background pairs per theme exceeded 4.5:1. Headless Chrome checks covered the blocked and draft page layouts and contrast in both themes at 680 pixels.
+- [x] **Protection clarity.** Setup distinguishes browser and app control problems and prioritizes blocking service failures. Pausing activity tracking has a separate control.
+- [x] **Keyboard loop.** Tab, Shift+Tab, Enter, Space and Escape covered capture through Continue, Stuck?, task menus and emergency release in both Adwaita themes. Alt+E focuses Emergency stop. Space activates it.
 
 **Acceptance** — Complete capture → start → smaller step → break → save → continue without a mouse. Repeat with a long course name in both themes. Check GTK3 CSS parsing with `test_css_loads_cleanly` and verify the controls in `tests/test_ui_smoke.py`.
 
