@@ -39,6 +39,9 @@ def _active_intervals(start, finish, paused, resumed, lower, upper, gaps):
 def migrate(db):
     in_transaction = db.in_transaction
     for statement in (
+        """CREATE TABLE IF NOT EXISTS routine_proposals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL, status TEXT NOT NULL
+        )""",
         """CREATE TABLE IF NOT EXISTS planner_clients (
             origin TEXT PRIMARY KEY, key_hash TEXT NOT NULL, allow_purge INTEGER NOT NULL
         )""",
@@ -537,7 +540,7 @@ def smaller_step(task):
 
 def erase(db):
     with db:
-        for table in ('planner_clients', 'planner_receipts', 'day_skips', 'day_blocks', 'focus_draft', 'study_days', 'timer_breaks', 'focus_pauses', 'sessions', 'activity', 'events', 'appointments',
+        for table in ('routine_proposals', 'planner_clients', 'planner_receipts', 'day_skips', 'day_blocks', 'focus_draft', 'study_days', 'timer_breaks', 'focus_pauses', 'sessions', 'activity', 'events', 'appointments',
                       'work_items', 'goals', 'subtasks', 'parking_lot', 'next_up_pin', 'next_up_order'):
             db.execute(f'DELETE FROM {table}')
         for table in ('attendance_log', 'class_overrides', 'assessments'):

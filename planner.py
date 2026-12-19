@@ -57,6 +57,7 @@ def pair_rest(db, manage=False):
     origin = REST_WRITE if manage else REST_READ
     key = ('w_' if manage else 'r_') + secrets.token_urlsafe(32)
     with db:
+        db.execute('DELETE FROM routine_proposals')
         db.execute('DELETE FROM planner_clients WHERE origin IN (?,?)', (REST_READ, REST_WRITE))
         db.execute('INSERT INTO planner_clients(origin,key_hash,allow_purge) VALUES(?,?,0)', (origin, _digest(key)))
     return origin, key
@@ -71,11 +72,15 @@ def allow_management(db, scope, enabled):
     if scope not in records.SCOPES:
         raise ValueError('Unknown management permission.')
     with db:
+        if scope == 'daily_access' and not enabled:
+            db.execute('DELETE FROM routine_proposals')
         db.execute(f'UPDATE planner_clients SET {scope}=? WHERE origin=?', (int(enabled), REST_WRITE))
 
 
 def revoke(db, origin):
     with db:
+        if origin == REST_WRITE:
+            db.execute('DELETE FROM routine_proposals')
         db.execute('DELETE FROM planner_clients WHERE origin=?', (origin,))
 
 
@@ -144,6 +149,113 @@ def _day(app, day, now, detailed=False):
                 target_minutes=app.cfg['daily_goal_minutes'], busy=busy, openings=[
                     dict(start=int(a.timestamp()), end=int(b.timestamp()), local=a.isoformat(timespec='minutes'))
                     for a, b in gaps])
+
+
+def routine_revision(cfg):
+    return _digest(cfg.get('routine') or cfg['meals'])
+
+
+def _proposal_changes(cfg, args):
+    """Build and validate a candidate without changing the live configuration."""
+    from copy import deepcopy
+    import academics
+    import routines
+
+    _only(args, ('revision', 'profile', 'changes', 'reason'))
+    if args.get('revision') != routine_revision(cfg):
+        raise ValueError('Routine changed. Refresh daily_routine.')
+    profile = args.get('profile')
+    changes = args.get('changes')
+    reason = args.get('reason')
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 200 or not reason.isprintable():
+        raise ValueError('Give a short reason on one line.')
+    _only(changes, ('wake', 'bed', 'breaks'))
+    saved = deepcopy(cfg.get('routine') or {})
+    if profile in ('usual', 'weekend'):
+        if not saved:
+            raise ValueError('Save a daily routine first or use the meals profile.')
+        base = saved['usual']
+    elif profile == 'meals' and not saved:
+        base = {'breaks': deepcopy(cfg['meals'])}
+    else:
+        day = dt.date.fromisoformat(profile)
+        if not saved or day.isoformat() != profile or day < dt.date.today():
+            raise ValueError('Choose a current or future routine date.')
+        base = routines.profile(saved, day)
+    candidate = saved.setdefault(profile, deepcopy(base))
+    lines = []
+    def clock(value):
+        if not isinstance(value, str) or not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', value):
+            raise ValueError('Use HH:MM.')
+        return value
+
+    for field, title in (('wake', 'Wake'), ('bed', 'Bedtime')):
+        if field in changes:
+            if field not in candidate:
+                raise ValueError('No saved sleep schedule.')
+            value = clock(changes[field])
+            if value != candidate[field]:
+                lines.append(f'{title}   {candidate[field]} → {value}')
+                candidate[field] = value
+    breaks = changes.get('breaks', {})
+    _only(breaks, candidate['breaks'])
+    for name, pair in breaks.items():
+        old = candidate['breaks'][name]
+        if not old or not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError('Provide two times for an enabled break.')
+        span = list(map(clock, pair))
+        if span != old:
+            lines.append(f"{name}   {'–'.join(old)} → {'–'.join(span)}")
+            candidate['breaks'][name] = span
+    if not 1 <= len(lines) <= 4:
+        raise ValueError('Suggest one to four timing changes.')
+    if profile == 'meals':
+        academics.meal_windows(candidate['breaks'])
+        return {'meals': candidate['breaks']}, lines
+    routines.validate(saved)
+    return {'routine': saved}, lines
+
+
+def routine_proposal(db, cfg):
+    row = db.execute('SELECT id, body, status FROM routine_proposals').fetchone()
+    if not row:
+        return None
+    pid, body, status = row
+    args = json.loads(body)
+    if status == 'pending':
+        try:
+            _proposal_changes(cfg, args)
+        except ValueError:
+            status = 'stale'
+    return dict(id=pid, status=status, **args)
+
+
+def _propose(app, args):
+    _proposal_changes(app.cfg, args)
+    current = routine_proposal(app.db, app.cfg)
+    if current and current['status'] == 'pending':
+        raise ValueError('Conflict. Wait for the pending routine decision.')
+    app.db.execute('DELETE FROM routine_proposals')
+    pid = app.db.execute("INSERT INTO routine_proposals(body,status) VALUES(?,'pending')",
+                         (json.dumps(args),)).lastrowid
+    return dict(id=pid, submitted=True)
+
+
+def decide_routine(app, pid, approve):
+    """Only the local Day view can make this decision."""
+    proposal = routine_proposal(app.db, app.cfg)
+    if not proposal or proposal.pop('id') != pid or proposal.pop('status') != 'pending':
+        return False
+    if approve:
+        def apply(data):
+            update, _ = _proposal_changes(data, proposal)
+            data.update(update)
+        if not app.update_config(apply):
+            return False
+    with app.db:
+        app.db.execute('UPDATE routine_proposals SET status=? WHERE id=?',
+                       ('approved' if approve else 'rejected', pid))
+    return True
 
 
 def _daily_routine(cfg, args):
@@ -449,11 +561,11 @@ def handle(app, origin, request):
             return {'ok': False, 'error': 'Access denied.'}, None
         _only(request, ('version', 'key', 'op', 'args', 'request_id'))
         op = request.get('op')
-        if request.get('version') != VERSION or op not in (*READS, *WRITES, *DAY_READS, *BLOCK_WRITES, *records.COMMANDS, 'daily_routine'):
+        if request.get('version') != VERSION or op not in (*READS, *WRITES, *DAY_READS, *BLOCK_WRITES, *records.COMMANDS, 'daily_routine', 'propose_routine'):
             raise ValueError('Unknown operation or version.')
         remote = origin in (REST_READ, REST_WRITE)
         scopes = dict(zip(records.SCOPES, client[3:])) if origin == REST_WRITE else {}
-        if op == 'daily_routine' and not scopes.get('daily_access'):
+        if op in ('daily_routine', 'propose_routine') and not scopes.get('daily_access'):
             return dict(ok=False, error='Permission denied.'), None
         if op in records.COMMANDS and not scopes.get(records.SCOPE[records.COMMANDS[op]]):
             return dict(ok=False, error='Permission denied.'), None
@@ -474,7 +586,7 @@ def handle(app, origin, request):
             _only(args, ())
             result = _context(app, now, client[1])
             if remote:
-                result['guide_version'] = 4
+                result['guide_version'] = 5
                 result['instructions'] = result['instructions'].replace('request_id', 'Idempotency-Key header')
             if origin == REST_READ:
                 result['commands'] = list(READS)
@@ -483,9 +595,10 @@ def handle(app, origin, request):
             result['commands'].extend(cmd for cmd, name in records.COMMANDS.items()
                                       if scopes.get(records.SCOPE[name]))
             if scopes.get('daily_access'):
-                result['commands'].append('daily_routine')
+                result['commands'].extend(('daily_routine', 'propose_routine'))
         elif op == 'daily_routine':
             result = _daily_routine(app.cfg, args)
+            result.update(revision=routine_revision(app.cfg), proposal=routine_proposal(db, app.cfg))
         elif op in records.SCOPE:
             result = records.read(db, op, args, now.date())
         elif op == 'outlook':
@@ -516,7 +629,9 @@ def handle(app, origin, request):
                     if prior[0] != digest:
                         raise ValueError('Request ID already used.')
                     return dict(ok=True, replay=True, **json.loads(prior[1])), None
-                if op in records.WRITES:
+                if op == 'propose_routine':
+                    result = _propose(app, args)
+                elif op in records.WRITES:
                     result = records.change(app, op, args, now)
                 elif op in BLOCK_WRITES:
                     result = _change_block(app, op, args, now)

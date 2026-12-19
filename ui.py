@@ -4950,7 +4950,7 @@ class DashboardWindow(Gtk.Window):
                     'Create and edit goals and reminder times',
                     'Manage courses, class times, assessments and prep tasks',
                     'Plan and revise recurring Day routines',
-                    'Read personal daily routine, meals, sleep and date exceptions',
+                    'Read daily routine and propose timing changes for approval',
                 )):
                     check = Gtk.CheckButton(label=label)
                     check.set_active(bool(enabled))

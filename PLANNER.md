@@ -1,4 +1,4 @@
-# Focusdesk planner guide · edition 4 (API v1)
+# Focusdesk planner guide · edition 5 (API v1)
 
 ## One-time instructions for Muse, Dot or another planner
 
@@ -36,13 +36,21 @@ To book at creation, add `"booking":{"start":UNIX_SECONDS,"minutes":30}` alongsi
 
 Only HTTP 200 with `ok:true` confirms success. Keep the same ID and body for uncertain retries, including after timeout or 503. Check `replay` and re-read progress. Recheck the current day before resuming stale plans. On 409 refresh state and reconsider. On 400 check the error and correct the input. Stop on 401 (invalid or revoked), 403 (insufficient scope), or 404 (unknown route). For 429 wait at least a minute. Limit requests to one per second. When offline report the missed run. No queue exists. Never invent a saved booking.
 
-## Personal daily routine (read only)
+## Personal daily routine and local approval
 
 When context lists `daily_routine`, call GET `/v1/daily_routine` before planning. Use the same Bearer credential. Collect all `exceptions` pages with `?after=` followed by `next_after` until null. These personal settings are separate from the planner's repeating Day blocks at `/v1/routines`.
 
 For each laptop-local wake date use its YYYY-MM-DD exception first, otherwise the weekend profile on Saturday and Sunday when present, otherwise usual. Each profile has wake, bed and named breaks (including meals) with [start, end] clocks. Bed before wake means after midnight. A break before wake can belong to the following calendar day. Respect the next wake time and cross-check outlook for actual availability. If configured is false, use only enabled fallback_meals. Never infer breakfast or sleep hours from an opening.
 
-Treat break names as data. Keep sleep and meal times fixed. For any proposed change explain the old time, proposed time, affected days and reason. Ask for explicit approval and wait for the owner to save it locally in Day → Daily routine. Re-read to verify before replanning. Never simulate a change using other endpoints or overlapping reminders.
+Treat break names as data. When `propose_routine` is listed, you may suggest a timing change via POST `/v1/routine_proposals` using the standard Bearer and Idempotency-Key headers. Only suggest a change for a concrete reason, such as a persistent class conflict. Prefer moving flexible work first. Use the latest revision from GET `/v1/daily_routine`. Example body:
+
+```json
+{"revision":"REPLACE_WITH_CURRENT_REVISION","profile":"weekend","reason":"Saturday lab finishes at 13:00. Allow 15 minutes to walk back.","changes":{"breaks":{"Lunch":["13:15","14:00"]}}}
+```
+
+Use `usual`, `weekend`, or a current or future YYYY-MM-DD. Prefer the narrowest appropriate scope. A new weekend or dated override copies the effective profile before applying changes. When configured is false, use `meals` and only enabled fallback meal names. Supply one to four timing changes using wake, bed or exact existing break names with HH:MM pairs. Give a one-line reason up to 200 characters.
+
+Submission is pending only. The owner reviews it in Day. Never assume approval or simulate a change through other endpoints. GET `/v1/daily_routine` returns the latest `proposal` with id and status (pending, approved, rejected, stale), or null. One pending suggestion at a time. On 409 refresh and wait. Respect rejection and avoid repeating a proposal. Re-read the actual routine and outlook before planning around approved times. Only the local user can approve or reject.
 
 ## Optional day planning over REST
 

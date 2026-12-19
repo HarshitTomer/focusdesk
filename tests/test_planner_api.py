@@ -274,3 +274,40 @@ class API(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 404)
         planner.allow_management(self.db, 'daily_access', False)
         self.assertEqual((await self.client.get(path, headers=headers)).status, 403)
+
+    async def test_routine_decision_is_local(self):
+        _, key = planner.pair_rest(self.db, True)
+        headers = {'Authorization': 'Bearer ' + key}
+        path = '/v1/routine_proposals'
+        self.app.cfg['routine'] = {'usual': dict(wake='07:00', bed='23:00', breaks={'Lunch': ['12:30','13:00']})}
+        async def read():
+            return await (await self.client.get('/v1/daily_routine', headers=headers)).json()
+
+        async def submit(data, status=200):
+            headers['Idempotency-Key'] = uuid.uuid4().hex
+            r = await self.client.post(path, headers=headers, json=data)
+            self.assertEqual(r.status, status, await r.text())
+            return await r.json()
+
+        await submit({}, 403)
+        planner.allow_management(self.db, 'daily_access', True)
+        data = dict(profile='usual', revision=(await read())['revision'], reason='After class',
+                    changes={'breaks': {'Lunch': ['13:00', '13:30']}})
+        await submit(dict(data, changes={'wake':'14:00'}), 400)
+        first = await submit(data)
+        await submit(data, 409)
+        self.assertEqual((await read())['usual']['breaks']['Lunch'][0], '12:30')
+        self.assertEqual((await self.client.post(path+'/approve', headers=headers, json=first)).status, 404)
+        self.assertTrue(planner.decide_routine(self.app, first['id'], False))
+        self.assertEqual((await read())['proposal']['status'], 'rejected')
+        second = await submit(data)
+        self.app.cfg['routine']['usual']['wake'] = '06:00'
+        self.assertFalse(planner.decide_routine(self.app, second['id'], True))
+        await submit(data, 409)
+        third = await submit(dict(data, revision=(await read())['revision']))
+        self.app.update_config = lambda fn: fn(self.app.cfg) is None
+        self.assertTrue(planner.decide_routine(self.app, third['id'], True))
+        result = await read()
+        self.assertEqual(result['proposal']['status'], 'approved')
+        self.assertEqual(result['usual']['breaks']['Lunch'][0], '13:00')
+        self.assertEqual(result['usual']['wake'], '06:00')

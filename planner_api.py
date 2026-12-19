@@ -52,7 +52,9 @@ async def decode(req, key):
     task = re.fullmatch(r'/v1/tasks/([1-9][0-9]{0,15})(?:/(step|schedule|move|cancel|archive|trash|restore))?', path)
     block = re.fullmatch(r'/v1/blocks/([1-9][0-9]{0,15})/(reschedule|release)', path)
     record = re.fullmatch(r'/v1/([a-z]+)/([1-9][0-9]{0,15})(?:/(prepare|end))?', path)
-    if path.startswith('/v1/') and resource in planner.records.SCOPE and req.method == 'POST':
+    if path == '/v1/routine_proposals' and req.method == 'POST':
+        op = 'propose_routine'
+    elif path.startswith('/v1/') and resource in planner.records.SCOPE and req.method == 'POST':
         op = 'create_' + resource[:-1]
     elif record and record[1] in planner.records.SCOPE and req.method == ('POST' if record[3] else 'PATCH'):
         op = (record[3] or 'edit') + '_' + record[1][:-1]
@@ -123,7 +125,7 @@ def create_app(send=desktop):
             return web.json_response(result)
         error = result['error']
         status = {'Access denied.': 401, 'Permission denied.': 403}.get(error, 400)
-        if error.startswith(('Task changed.', 'Block changed.', 'Record changed.', 'Conflict.', 'Request ID already used.')):
+        if error.startswith(('Routine changed.', 'Task changed.', 'Block changed.', 'Record changed.', 'Conflict.', 'Request ID already used.')):
             status = 409
         return reply(status, error)
 

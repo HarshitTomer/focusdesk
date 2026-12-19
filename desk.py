@@ -1982,7 +1982,11 @@ class App:
             self.cmd.sendto(data, address)
         except OSError:
             pass  # Client disconnected. Writes have a durable retry receipt.
-        if wid is not None and result.get('operation') in (*planner.BLOCK_WRITES, *planner.records.WRITES):
+        if wid is not None and result.get('operation') == 'propose_routine':
+            self.refresh_dashboard()
+            if self.window:
+                self.window.feedback('Routine suggestion', 'Review it in Day.')
+        elif wid is not None and result.get('operation') in (*planner.BLOCK_WRITES, *planner.records.WRITES):
             self.refresh_dashboard()
             if self.window:
                 action = result['operation'].replace('_', ' ').capitalize()

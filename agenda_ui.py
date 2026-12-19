@@ -8,6 +8,7 @@ from gi.repository import Gtk, Pango
 import academics
 import agenda
 import goals
+import planner
 import routine_ui
 import routines
 import worklog
@@ -78,6 +79,8 @@ class DayPage(Gtk.Box):
         nav.add(button('Daily routine', lambda: routine_ui.edit(win, self.day), 'fd-pill'))
         nav.add(button('+ Plan time', self.edit, 'suggested-action'))
         self.add(nav)
+        self.suggestion = stack()
+        self.add(self.suggestion)
         self.summary = label('')
         self.add(self.summary)
         self.now_line = label('', 'fd-goal-line')
@@ -112,7 +115,40 @@ class DayPage(Gtk.Box):
         self.refresh()
         self.scroll.get_vadjustment().set_value(0)
 
+    def _review_routine(self):
+        for child in self.suggestion.get_children():
+            child.destroy()
+        item = planner.routine_proposal(self.db, self.app.cfg)
+        if not item or item['status'] != 'pending':
+            return
+        pid = item.pop('id')
+        item.pop('status')
+        _, lines = planner._proposal_changes(self.app.cfg, item)
+        scope = {'usual': 'Usual schedule', 'weekend': 'Every weekend',
+                 'meals': 'Daily meals'}.get(item['profile'], item['profile'])
+        card = stack(5)
+        card.get_style_context().add_class('fd-card')
+        card.add(label(f'Routine suggestion · {scope}', 'fd-section'))
+        card.add(label('\n'.join(lines), 'fd-goal-line'))
+        card.add(label('Planner reason · ' + item['reason']))
+
+        def decide(approve):
+            if planner.decide_routine(self.app, pid, approve):
+                self.win.feedback('Routine updated' if approve else 'Suggestion rejected',
+                                  'Saved in Daily routine.' if approve else 'Your schedule is unchanged.')
+            else:
+                self.win.feedback('Could not apply suggestion', 'Review your latest routine.')
+            self.refresh()
+
+        actions = Gtk.Box(spacing=8)
+        actions.add(button('Approve', lambda: decide(True), 'suggested-action'))
+        actions.add(button('Reject', lambda: decide(False), 'fd-pill'))
+        card.add(actions)
+        self.suggestion.add(card)
+        self.suggestion.show_all()
+
     def refresh(self):
+        self._review_routine()
         now, day = dt.datetime.now(), self.day
         events = agenda.day_events(self.db, day, self.app.cfg, now, self.app.state)
         routine = self.app.cfg.get('routine')
