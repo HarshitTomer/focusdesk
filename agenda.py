@@ -700,3 +700,288 @@ def validate_schedule_action(db, event, day, decision, cfg, now=None, state=None
                 or old_slot.get('time') != slot.get('time')):
             return None, 'stale'
     return live, None
+
+
+def _parse_task_id_query(query):
+    """Return integer task ID when query is '#123' or '123', else None."""
+    cleaned = query.strip()
+    if cleaned.startswith('#'):
+        cleaned = cleaned[1:]
+    if cleaned.isdigit():
+        return int(cleaned)
+    return None
+
+
+def _assessment_due_ts(assessment):
+    if not assessment:
+        return None
+    return academics._assessment_timestamp(assessment.get('due_day'), assessment.get('due_time'))
+
+
+def _task_matches_query(row, query_cf, task_id_query):
+    if not query_cf:
+        return True
+    wid = row.get('work_id')
+    if task_id_query is not None and wid == task_id_query:
+        return True
+    item = row.get('work') or {}
+    haystack = ' '.join(
+        str(part) for part in (
+            row.get('title') or '',
+            item.get('task') or '',
+            item.get('course_code') or '',
+            item.get('course_name') or '',
+            item.get('action') or '',
+            item.get('waiting_on') or '',
+            row.get('goal_name') or item.get('goal_name') or '',
+            item.get('kind') or '',
+        ) if part
+    ).casefold()
+    return query_cf in haystack
+
+
+def today_tasks_view(db, day, cfg, now=None, state=None, *, query='', course_id=None,
+                     view=None, tasks=None, step_counts=None):
+    """Build the full Today tasks view before paging, with zero writes.
+
+    Combines C's day_view focus/live/logged events with indexed open tasks and
+    effective deadlines from academics.list_tasks without weakening global filters.
+    Uses distinct key spaces ('live:...', 'event:...', 'logged:...', 'task:...') so
+    slot previews never collide with integer task IDs.
+    """
+    now = now or dt.datetime.now()
+    now_ts = int(now.timestamp())
+    if view is None:
+        view = day_view(db, day, cfg, now, state, include_deadlines=False)
+    if tasks is None:
+        tasks = academics.list_tasks(db, include_done=True)
+    if step_counts is None:
+        step_counts = {
+            wid: (done or 0, total or 0)
+            for wid, done, total in db.execute(
+                'SELECT work_id, sum(done), count(*) FROM subtasks WHERE work_id IS NOT NULL GROUP BY work_id'
+            )
+        }
+    linked_assessments = {
+        a['work_id']: a for a in academics.list_assessments(db) if a.get('work_id')
+    }
+    tasks_by_id = {item['id']: item for item in tasks}
+
+    # Batch timer totals only for scheduled/live work items filtered out of list_tasks.
+    missing_timer_ids = sorted({
+        r['work_id'] for r in view['rows']
+        if r['kind'] in ('focus', 'live')
+        and r.get('work_id') is not None
+        and r['work_id'] not in tasks_by_id
+        and r.get('work') is not None
+    })
+    extra_timers = worklog.timer_totals(db, missing_timer_ids, now_ts) if missing_timer_ids else {}
+
+    def enrich_work(wid, base_work, appt=None):
+        if wid is None:
+            return None
+        if wid in tasks_by_id:
+            item = dict(tasks_by_id[wid])
+        elif base_work is not None:
+            item = dict(base_work)
+            item['timer_seconds'] = extra_timers.get(wid, 0)
+            item.setdefault('goal_name', '')
+            item.setdefault('course_code', '')
+            item.setdefault('course_name', '')
+            item.setdefault('deadline', None)
+            item.setdefault('decision', appt.get('decision') if appt else None)
+            item.setdefault('reminder_due', appt.get('due') if appt else None)
+            item.setdefault('automatic', appt.get('automatic') if appt else 0)
+            item.setdefault('appointment', appt.get('key') if appt else None)
+            item.setdefault('reminder_minutes', appt.get('minutes') if appt else None)
+        else:
+            return None
+        assessment = linked_assessments.get(wid)
+        personal_dates = [d for d in (item.get('due_at'), item.get('deadline')) if d is not None]
+        item['personal_due'] = min(personal_dates) if personal_dates else None
+        item['assessment_due'] = _assessment_due_ts(assessment)
+        item['assessment_title'] = assessment.get('title') if assessment else None
+        item['effective_due'] = academics.effective_deadline(item, assessment)
+        item['step_counts'] = step_counts.get(wid, (0, 0))
+        return item
+
+    active = []
+    attention = []
+    scheduled = []
+    earlier = []
+    active_or_scheduled_work_ids = set()
+
+    for pr in view['rows']:
+        kind = pr['kind']
+        if kind not in ('live', 'focus', 'logged'):
+            continue
+        event = pr['event'] or {}
+        appt = event.get('appointment')
+        wid = pr.get('work_id')
+        work = enrich_work(wid, pr.get('work'), appt=appt)
+        # Completed, archived and trashed work cannot appear as actionable items.
+        if kind == 'focus' and work and (work.get('archived') or work.get('trashed_at') or work.get('outcome') == 'Done'):
+            continue
+        if kind == 'live':
+            row_key = f"live:{event.get('session_start') or 'current'}"
+            group = 'active'
+            if wid is not None:
+                active_or_scheduled_work_ids.add(wid)
+        elif kind == 'logged':
+            row_key = f"logged:{event.get('session_start') or 'none'}:{pr['start'].isoformat()}"
+            group = 'earlier'
+        else:
+            row_key = f"event:{pr['id']}"
+            if pr['needs_review']:
+                group = 'attention'
+                if wid is not None:
+                    active_or_scheduled_work_ids.add(wid)
+            elif pr['end'] > now:
+                group = 'scheduled'
+                if wid is not None:
+                    active_or_scheduled_work_ids.add(wid)
+            else:
+                group = 'earlier'
+        is_future = bool(kind == 'focus' and pr['start'] > now and not pr['continued'])
+        row = dict(
+            pr,
+            key=row_key,
+            group=group,
+            work=work,
+            course_id=work.get('course_id') if work else None,
+            course_code=work.get('course_code') if work else '',
+            course_name=work.get('course_name') if work else '',
+            effective_due=work.get('effective_due') if work else None,
+            personal_due=work.get('personal_due') if work else None,
+            assessment_due=work.get('assessment_due') if work else None,
+            assessment_title=work.get('assessment_title') if work else None,
+            is_future=is_future,
+            other_booking=None,
+            day=day,
+        )
+        if group == 'active':
+            active.append(row)
+        elif group == 'attention':
+            attention.append(row)
+        elif group == 'scheduled':
+            scheduled.append(row)
+        else:
+            earlier.append(row)
+
+    due_today = []
+    overdue_candidates = []
+    for base_item in tasks:
+        if base_item.get('archived') or base_item.get('trashed_at') or base_item.get('outcome') == 'Done':
+            continue
+        wid = base_item['id']
+        item = enrich_work(wid, base_item)
+        due_ts = item.get('effective_due')
+        if due_ts is None:
+            continue
+        if due_ts < now_ts:
+            overdue_candidates.append(item)
+        if dt.datetime.fromtimestamp(due_ts).date() != day:
+            continue
+        if wid in active_or_scheduled_work_ids:
+            continue
+        other_booking = None
+        if item.get('decision') in worklog.PENDING_DECISIONS and item.get('reminder_due'):
+            rem_dt = dt.datetime.fromtimestamp(item['reminder_due'])
+            if rem_dt.date() != day:
+                other_booking = dict(
+                    key=item.get('appointment'),
+                    due=item['reminder_due'],
+                    dt=rem_dt,
+                    minutes=item.get('reminder_minutes') or (
+                        10 if '/goal-' in (item.get('appointment') or '') else cfg.get('minutes', 25)
+                    ),
+                    automatic=bool(item.get('automatic')),
+                    decision=item.get('decision'),
+                )
+        due_dt = dt.datetime.fromtimestamp(due_ts)
+        due_today.append(dict(
+            id=f'task:{wid}',
+            key=f'task:{wid}',
+            group='due_today',
+            kind='due',
+            title=item['task'],
+            start=due_dt,
+            end=due_dt,
+            until=due_dt,
+            duration_minutes=0,
+            display_minutes=0,
+            continued=False,
+            conflict=False,
+            work_id=wid,
+            decision=item.get('decision'),
+            automatic=bool(item.get('automatic')),
+            label=f'Due {due_dt:%H:%M}',
+            mode_label='Deadline',
+            needs_review=False,
+            goal_id=item.get('goal_id'),
+            goal_name=item.get('goal_name') or None,
+            work=item,
+            course_id=item.get('course_id'),
+            course_code=item.get('course_code') or '',
+            course_name=item.get('course_name') or '',
+            is_current=False,
+            is_future=False,
+            can_start=False,
+            start_text=f'Due {due_dt:%H:%M}',
+            end_text='',
+            range_text=f'Due {due_dt:%H:%M}',
+            range_with_day=f'Due {due_dt:%H:%M}',
+            boundary_notes=[],
+            leave_by=None,
+            effective_due=due_ts,
+            personal_due=item.get('personal_due'),
+            assessment_due=item.get('assessment_due'),
+            assessment_title=item.get('assessment_title'),
+            other_booking=other_booking,
+            event=None,
+            day=day,
+        ))
+
+    query_cf = (query or '').strip().casefold()
+    task_id_query = _parse_task_id_query(query_cf) if query_cf else None
+
+    def keep(row):
+        if course_id is not None and row.get('course_id') != course_id:
+            return False
+        return _task_matches_query(row, query_cf, task_id_query)
+
+    active = sorted((r for r in active if keep(r)), key=lambda r: (r['start'], r['key']))
+    attention = sorted((r for r in attention if keep(r)), key=lambda r: (r['start'], r['key']))
+    scheduled = sorted((r for r in scheduled if keep(r)), key=lambda r: (r['start'], r['key']))
+    due_today = sorted((r for r in due_today if keep(r)), key=lambda r: (r['effective_due'], r['work_id']))
+    earlier = sorted((r for r in earlier if keep(r)), key=lambda r: (r['start'], r['key']))
+
+    overdue_count = 0
+    for item in overdue_candidates:
+        if course_id is not None and item.get('course_id') != course_id:
+            continue
+        if _task_matches_query(dict(title=item['task'], work_id=item['id'], work=item), query_cf, task_id_query):
+            overdue_count += 1
+
+    counts = dict(
+        active=len(active),
+        attention=len(attention),
+        scheduled=len(scheduled),
+        due_today=len(due_today),
+        earlier=len(earlier),
+        main_total=len(active) + len(attention) + len(scheduled) + len(due_today),
+        total=len(active) + len(attention) + len(scheduled) + len(due_today) + len(earlier),
+    )
+    return dict(
+        day=day,
+        now=now,
+        active=active,
+        attention=attention,
+        scheduled=scheduled,
+        due_today=due_today,
+        earlier=earlier,
+        counts=counts,
+        overdue_count=overdue_count,
+        totals=view['totals'],
+        has_conflict=view['totals']['has_conflict'],
+    )
