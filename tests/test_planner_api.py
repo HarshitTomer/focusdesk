@@ -311,3 +311,16 @@ class API(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['proposal']['status'], 'approved')
         self.assertEqual(result['usual']['breaks']['Lunch'][0], '13:00')
         self.assertEqual(result['usual']['wake'], '06:00')
+
+    async def test_onboarding_fetches_current_guide_without_writes(self):
+        _, key = planner.pair_rest(self.db)
+        headers = {'Authorization': 'Bearer ' + key}
+        before = self.db.total_changes
+        ctx = await (await self.client.get('/v1/context', headers=headers)).json()
+        reply = await (await self.client.get('/v1/guide', headers=headers)).json()
+        guide = reply['guide']
+        self.assertIn(f"edition {ctx['guide_version']} (API v1)", guide)
+        self.assertEqual(guide.count('https://YOUR-HOST'), 1)
+        self.assertIn('Prevent duplicate work', guide)
+        self.assertNotIn(key, guide)
+        self.assertEqual(self.db.total_changes, before)

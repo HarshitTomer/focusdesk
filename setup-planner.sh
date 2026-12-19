@@ -68,7 +68,7 @@ install_tailscale() {
 # ambiguous configurations, including another public path to the same backend.
 route_state() {
     sudo tailscale serve status --json | /usr/bin/python3 -c '
-import json, sys
+import json, re, sys
 cfg = json.load(sys.stdin) or {}
 web = cfg.get("Web") or {}
 tcp = cfg.get("TCP") or {}
@@ -82,12 +82,20 @@ elif (len(web) == 1 and host.endswith(":443")
       and not cfg.get("Foreground") and not cfg.get("Services")
       and not set(public) - {host}
       and list(routes) == ["/"] and routes["/"].get("Proxy", "").rstrip("/") == sys.argv[1]):
-    print("funnel" if public.get(host) else "serve")
+    if public.get(host):
+        print("funnel")
+    elif sys.argv[2] == "hostname":
+        hostname = host.removesuffix(":443")
+        if not re.fullmatch(r"[a-z0-9-]+(?:[.][a-z0-9-]+)*[.]ts[.]net", hostname):
+            sys.exit("Check the private Tailscale hostname.")
+        print(hostname)
+    else:
+        print("serve")
 elif "48271" in json.dumps(cfg):
     print("shared")
 else:
     print("other")
-' "$target"
+' "$target" "${1:-mode}"
 }
 
 configure_route() {
@@ -107,10 +115,19 @@ configure_route() {
     sudo tailscale serve status
     if [[ $mode == serve ]]; then
         echo "Verified private Serve on HTTPS 443. Funnel is off. REST key unchanged."
+        echo "Run bash setup-planner.sh prompt to print your Muse setup message."
     fi
 }
 
 case "${1:-}" in
+    prompt)
+        host=$(route_state hostname)
+        [[ $host == *.ts.net ]] || die "Check sudo tailscale serve status. A private Focusdesk route is required."
+        guide="$(dirname -- "$0")/PLANNER.md"
+        prompt=$(sed -n '/^> Set up or refresh my Focusdesk connector /s/^> //p' "$guide")
+        [[ $prompt == *YOUR-HOST* ]] || die "Missing Muse prompt in PLANNER.md."
+        printf '%s\n' "${prompt//YOUR-HOST/$host}"
+        ;;
     local) enable_local ;;
     serve|funnel)
         if [[ $1 == funnel ]]; then
@@ -139,5 +156,5 @@ case "${1:-}" in
         systemctl --user disable --now "$unit"
         echo "Revoke the REST key in Focusdesk Settings too."
         ;;
-    *) die "Usage: bash setup-planner.sh local|serve|funnel|off" ;;
+    *) die "Usage: bash setup-planner.sh local|serve|prompt|funnel|off" ;;
 esac
