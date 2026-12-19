@@ -4279,10 +4279,11 @@ class DashboardWindow(Gtk.Window):
                 self.radar_card.pack_start(row, False, False, 0)
 
         if attendance_watch:
-            subhead('Attendance Watch', make_button('Open Timetable', self.timetable_page.review_unmarked, 'fd-mini'))
+            subhead('Attendance Watch')
             for att in attendance_watch:
                 row = Gtk.Box(spacing=8)
                 row.get_style_context().add_class('fd-row')
+                text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
                 status_txt = 'Below target' if att['status'] == 'below' else 'Near limit'
                 line = (
                     f"{att['course_short']}   ·   {att['attended']}/{att['held']} ({att['percentage']:.1f}%)"
@@ -4290,7 +4291,22 @@ class DashboardWindow(Gtk.Window):
                 )
                 lbl = Gtk.Label(label=line, xalign=0, wrap=True)
                 lbl.get_style_context().add_class('fd-badge-focus' if att['status'] == 'below' else 'fd-muted')
-                row.pack_start(lbl, True, True, 0)
+                text.pack_start(lbl, False, False, 0)
+                detail = f"{att['unmarked']} unmarked · {academics_ui.attendance_margin(att)}"
+                sub_lbl = Gtk.Label(label=detail, xalign=0, wrap=True)
+                sub_lbl.get_style_context().add_class('fd-muted')
+                text.pack_start(sub_lbl, False, False, 0)
+                row.pack_start(text, True, True, 0)
+                target = att.get('target_occurrence')
+                if target:
+                    btn_lbl = 'Mark class' if att.get('target_kind') == 'unmarked' else 'Open class'
+                    btn = make_button(
+                        btn_lbl,
+                        lambda occ=target: self.timetable_page.focus_occurrence(occ, open_dialog=True),
+                        'fd-mini',
+                    )
+                    btn.set_tooltip_text(f"{target['day']} · {target['start_time']}–{target['end_time']}")
+                    row.pack_end(btn, False, False, 0)
                 self.radar_card.pack_start(row, False, False, 0)
 
         if active_goals:

@@ -1211,6 +1211,154 @@ class UiSmokeTests(unittest.TestCase):
                                     started_blocks.append, now=now_dt)
             self.assertTrue(_find_widgets(plan_box, Gtk.Expander)[0].get_expanded())
 
+    def test_attendance_watch_row_focus_save_undo_and_stale(self):
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        app = desk.App(conf_dir=root / 'conf', data_dir=root / 'data', run_dir=root / 'run',
+                       guard_fn=lambda *a: {'end': 0, 'domains': []},
+                       enable_tray=False, enable_desktop=False, enable_timer=False)
+        self.addCleanup(app.db.close)
+        self.addCleanup(app.lock.close)
+        self.addCleanup(app.cmd.close)
+        app.desktop = FakeDesktop()
+        today = dt.date.today()
+        day_start = (today - dt.timedelta(days=25)).isoformat()
+        day_old = (today - dt.timedelta(days=16)).isoformat()
+        day_marked = (today - dt.timedelta(days=4)).isoformat()
+        day_dup = (today - dt.timedelta(days=2)).isoformat()
+
+        # Course A: duplicate-time extra classes (one marked, one unmarked) plus older marked class.
+        c_a = academics.save_course(app.db, 'Systems', code='CS 101', target_attendance=75, start_day=day_start)
+        ovr_a_old = academics.add_extra_class(app.db, c_a, day_marked, '10:00', '11:00', note='Old A')
+        academics.mark_attendance(
+            app.db, c_a, day_marked, '10:00', '11:00', status='Absent', note='Old A', override_id=ovr_a_old
+        )
+        ovr_a_dup1 = academics.add_extra_class(app.db, c_a, day_dup, '09:00', '10:00', note='First dup')
+        academics.mark_attendance(
+            app.db, c_a, day_dup, '09:00', '10:00', status='Present', note='First dup', override_id=ovr_a_dup1
+        )
+        ovr_a_dup2 = academics.add_extra_class(app.db, c_a, day_dup, '09:00', '10:00', note='Second dup')
+
+        # Course B: duplicate course title ('Systems'), near target with 1-class buffer and marked recent extra class.
+        c_b = academics.save_course(app.db, 'Systems', code='CS 201', target_attendance=75, start_day=day_start)
+        for i in range(14):
+            status = 'Present' if i < 11 else 'Absent'
+            academics.mark_attendance(
+                app.db, c_b, day_old, f'{6 + i:02d}:00', f'{7 + i:02d}:00', status=status, note=f'Old {i}'
+            )
+        ovr_b_recent = academics.add_extra_class(app.db, c_b, day_dup, '09:00', '10:00', note='Recent B')
+        academics.mark_attendance(
+            app.db, c_b, day_dup, '09:00', '10:00', status='Present', note='Recent B', override_id=ovr_b_recent
+        )
+
+        # Course C: below target with no live occurrence in the lookback window.
+        c_c = academics.save_course(app.db, 'Legacy', code='CS 301', target_attendance=75, start_day=day_start)
+        academics.mark_attendance(app.db, c_c, day_old, '08:00', '09:00', status='Absent', note='Legacy miss')
+
+        app.dashboard()
+        win = app.window
+        self.addCleanup(win.destroy)
+
+        def settle():
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+
+        def watch_row(course_short):
+            for widget in _find_widgets(win.radar_card, Gtk.Box):
+                if 'fd-row' not in widget.get_style_context().list_classes():
+                    continue
+                labels = [l.get_text() for l in _find_widgets(widget, Gtk.Label)]
+                if any(t.startswith(f'{course_short}   ·') for t in labels):
+                    return widget
+            self.fail(f'Missing Attendance Watch row for {course_short}')
+
+        def by_identity(day_str):
+            return {
+                (o['slot_id'], o['override_id']): (o['attendance_status'], o['attendance_note'])
+                for o in academics.day_classes(app.db, day_str, include_cancelled=True)
+            }
+
+        win.notebook.set_current_page(2)
+        settle()
+        self.assertFalse(any(b.get_label() == 'Open Timetable' for b in _find_widgets(win.radar_card, Gtk.Button)))
+
+        row_c = watch_row('CS 301')
+        labels_c = ' | '.join(l.get_text() for l in _find_widgets(row_c, Gtk.Label))
+        self.assertIn('0 unmarked', labels_c)
+        self.assertIn('Attend next 3 classes', labels_c)
+        self.assertEqual(_find_widgets(row_c, Gtk.Button), [])
+
+        row_a = watch_row('CS 101')
+        labels_a = ' | '.join(l.get_text() for l in _find_widgets(row_a, Gtk.Label))
+        self.assertIn('1 unmarked', labels_a)
+        self.assertIn('Attend next 2 classes', labels_a)
+        btns_a = _find_widgets(row_a, Gtk.Button)
+        self.assertEqual([b.get_label() for b in btns_a], ['Mark class'])
+        self.assertEqual(btns_a[0].get_tooltip_text(), f'{day_dup} · 09:00–10:00')
+
+        dialog_state = {}
+
+        def save_dialog():
+            dlg = next(
+                (d for d in Gtk.Window.list_toplevels()
+                 if isinstance(d, Gtk.Dialog) and d.get_title() == f'CS 101 · {day_dup}'),
+                None,
+            )
+            if dlg is None:
+                return False
+            combos = _find_widgets(dlg.get_content_area(), Gtk.ComboBoxText)
+            entries = _find_widgets(dlg.get_content_area(), Gtk.Entry)
+            dialog_state['seen'] = True
+            dialog_state['initial_status'] = combos[0].get_active_id() or ''
+            dialog_state['initial_note'] = entries[0].get_text()
+            combos[0].set_active_id('Present')
+            entries[0].set_text('Marked from watch')
+            dlg.response(Gtk.ResponseType.OK)
+            return False
+
+        GLib.idle_add(save_dialog)
+        btns_a[0].clicked()
+        settle()
+
+        self.assertEqual(dialog_state, {'seen': True, 'initial_status': '', 'initial_note': 'Second dup'})
+        self.assertEqual(win.notebook.get_current_page(), 6)
+        dup_after = by_identity(day_dup)
+        self.assertEqual(dup_after[(None, ovr_a_dup2)], ('Present', 'Marked from watch'))
+        self.assertEqual(dup_after[(None, ovr_a_dup1)], ('Present', 'First dup'))
+        self.assertEqual(dup_after[(None, ovr_b_recent)], ('Present', 'Recent B'))
+        self.assertEqual(by_identity(day_marked)[(None, ovr_a_old)], ('Absent', 'Old A'))
+        self.assertTrue(win.undo_row.get_visible())
+        self.assertEqual(win.undo_text.get_text(), 'Attendance updated')
+
+        win.undo_button.clicked()
+        settle()
+        dup_undone = by_identity(day_dup)
+        self.assertEqual(dup_undone[(None, ovr_a_dup2)], ('', 'Second dup'))
+        self.assertEqual(dup_undone[(None, ovr_a_dup1)], ('Present', 'First dup'))
+        self.assertEqual(dup_undone[(None, ovr_b_recent)], ('Present', 'Recent B'))
+        self.assertEqual(by_identity(day_marked)[(None, ovr_a_old)], ('Absent', 'Old A'))
+
+        win.notebook.set_current_page(2)
+        settle()
+        row_b = watch_row('CS 201')
+        labels_b = ' | '.join(l.get_text() for l in _find_widgets(row_b, Gtk.Label))
+        self.assertIn('0 unmarked', labels_b)
+        self.assertIn('Buffer · Can miss 1 more class', labels_b)
+        btns_b = _find_widgets(row_b, Gtk.Button)
+        self.assertEqual([b.get_label() for b in btns_b], ['Open class'])
+
+        # Remove the target occurrence without refreshing Insights to verify stale target handling.
+        academics.remove_override(app.db, ovr_b_recent)
+        btns_b[0].clicked()
+        settle()
+        self.assertEqual(win.notebook.get_current_page(), 2)
+        self.assertTrue(win.inline.get_visible())
+        self.assertIn('Class unavailable', win.inline_text.get_text())
+        self.assertFalse(any(isinstance(d, Gtk.Dialog) and d.get_visible() for d in Gtk.Window.list_toplevels()))
+
 
 if __name__ == '__main__':
     unittest.main()
