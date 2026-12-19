@@ -19,7 +19,7 @@ trap 'rm -rf -- "$tmpdir"' EXIT
 echo 'Installing the Focusdesk guard for this account. New installs get a weekday reminder at 09:30 local time. Automatic protection is opt-in. Edit settings from the dashboard.'
 sudo apt-get install -y python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 gir1.2-ayatanaappindicator3-0.1
 sudo install -d -m 755 "$target" "$target/extension" "$target/firefox" /etc/focusdesk /usr/local/bin
-sudo install -m 644 PLANNER.md academics.py academics_ui.py agenda.py agenda_ui.py routines.py routine_ui.py core.py cosmic.py date_time_ui.py guard.py goal_ui.py goals.py launcher.py overlays.py planner.py planner_api.py planner_records.py planning.py planning_ui.py ui.py worklog.py study.py version.py "$target/"
+sudo install -m 644 PLANNER.md academics.py academics_ui.py agenda.py agenda_ui.py routines.py routine_ui.py core.py cosmic.py date_time_ui.py guard.py goal_ui.py goals.py launcher.py launcher_data.py overlays.py planner.py planner_api.py planner_records.py planning.py planning_ui.py ui.py worklog.py study.py version.py "$target/"
 sudo install -m 755 native.py desk.py "$target/"
 sudo install -m 644 extension/* "$target/extension/"
 sudo install -m 644 extension/background.js extension/blocked.html extension/blocked.js extension/draft.html extension/draft.js extension/icon-*.png "$target/firefox/"

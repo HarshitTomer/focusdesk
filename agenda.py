@@ -418,6 +418,17 @@ def project_event(event, day, cfg, now, *, state=None, goals_by_id=None, work_by
         and not needs_review
         and not state
     )
+    movable = bool(
+        kind == 'focus'
+        and not continued
+        and (block or (appt and '/' not in appt['key']))
+    )
+    reserve_from = event.get('reserve_from')
+    travel_text = (
+        f'Travel {reserve_from:%H:%M}–{start:%H:%M}'
+        if kind == 'class' and reserve_from is not None and reserve_from < start
+        else ''
+    )
     return dict(
         id=event_identity(event),
         kind=kind,
@@ -429,6 +440,11 @@ def project_event(event, day, cfg, now, *, state=None, goals_by_id=None, work_by
         display_minutes=int((end - start).total_seconds() // 60),
         continued=continued,
         conflict=bool(event.get('conflict')),
+        conflicts=[],
+        conflict_text='',
+        planner_owned=bool((block or {}).get('planner_owned')),
+        movable=movable,
+        travel_text=travel_text,
         work_id=work_id,
         decision=decision,
         automatic=automatic,
@@ -445,7 +461,7 @@ def project_event(event, day, cfg, now, *, state=None, goals_by_id=None, work_by
         range_text=format_clock_range(start, end, today=now.date(), include_day=False),
         range_with_day=format_clock_range(start, end, today=now.date(), include_day=True),
         boundary_notes=boundary_labels(event),
-        leave_by=event.get('reserve_from'),
+        leave_by=reserve_from,
         event=event,
     )
 
@@ -593,6 +609,83 @@ def _batch_details(db, events):
     return work_by_id, goals_by_id
 
 
+def _attach_conflicts(rows):
+    """Populate conflict details (other row names and times) in memory with zero SQL."""
+    active = [r for r in rows if r['kind'] != 'logged']
+    for row in active:
+        row_start = row['leave_by'] or row['start']
+        row_end = row['end']
+        found = []
+        for other in active:
+            if other is row:
+                continue
+            other_start = other['leave_by'] or other['start']
+            other_end = other['end']
+            if other_start < row_end and row_start < other_end:
+                found.append(dict(
+                    id=other['id'],
+                    title=other['title'],
+                    range_text=other['range_text'],
+                    start=other['start'],
+                    end=other['end'],
+                ))
+        if found:
+            row['conflict'] = True
+            row['conflicts'] = found
+            summary = ', '.join(f"{c['title']} {c['range_text']}" for c in found[:2])
+            if len(found) > 2:
+                summary += f' (+{len(found) - 2} more)'
+            row['conflict_text'] = f'Overlaps {summary}'
+
+
+def plan_task_choices(db):
+    """Return eligible open tasks for Day planning, including pending booking info in one batch."""
+    courses = {c['id'] for c in academics.all_courses(db, include_archived=False)}
+    tasks = [
+        w for w in academics.list_tasks(db, include_done=False)
+        if not w['waiting_on'] and (not w['course_id'] or w['course_id'] in courses)
+    ]
+    if not tasks:
+        return []
+    pending_by_work = {}
+    for appt in worklog.rows(
+        db,
+        f"""SELECT * FROM appointments WHERE decision IN {worklog.PENDING_SQL}
+            ORDER BY CASE WHEN decision IN ('planned','snoozed','offered') THEN 0 ELSE 1 END, due, key""",
+        (*worklog.PENDING_DECISIONS,),
+    ):
+        pending_by_work.setdefault(appt['work_id'], appt)
+    choices = []
+    for w in tasks:
+        item = dict(w)
+        item['pending'] = pending_by_work.get(w['id'])
+        choices.append(item)
+    return choices
+
+
+def gap_fit_suggestions(db, cfg, state, start, minutes, now=None, *, weekdays=(),
+                        ignore_block=None, single_day=None, goal_id=None, ignore_key=None,
+                        limit=4):
+    """Check whether (start, minutes) fits without overlap and suggest openings via move_options."""
+    now = now or dt.datetime.now()
+    conflict = first_conflict(db, cfg, state, start, minutes, weekdays,
+                              ignore_block, single_day, goal_id)
+    if not conflict:
+        return dict(fits=True, conflict=None, conflict_text='', options=[])
+    c_range = format_clock_range(conflict['start'], conflict['end'], today=now.date(), include_day=False)
+    synthetic = dict(kind='focus', start=start, end=start + dt.timedelta(minutes=minutes),
+                     until=start + dt.timedelta(minutes=minutes))
+    if ignore_key:
+        synthetic['key'] = ignore_key
+    options = move_options(db, cfg, state, synthetic, now, limit=limit) if not weekdays else []
+    return dict(
+        fits=False,
+        conflict=conflict,
+        conflict_text=f"Overlaps {conflict['title']} on {conflict['start']:%a %d %b} {c_range}",
+        options=options,
+    )
+
+
 def day_view(db, day, cfg, now=None, state=None, *, events=None, reserve_goals=False, include_deadlines=False):
     """Project one day's events, open gaps, honest totals and optional deadlines without writes."""
     now = now or dt.datetime.now()
@@ -604,6 +697,7 @@ def day_view(db, day, cfg, now=None, state=None, *, events=None, reserve_goals=F
         project_event(e, day, cfg, now, state=state, goals_by_id=goals_by_id, work_by_id=work_by_id)
         for e in events
     ]
+    _attach_conflicts(rows)
     totals = day_totals(db, day, cfg, now, state, events=events, gaps=gaps)
     deadlines = deadline_rows(db, day, now) if include_deadlines else []
     return dict(day=day, now=now, events=events, rows=rows, gaps=gaps, totals=totals, deadlines=deadlines)

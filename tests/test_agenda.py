@@ -287,6 +287,64 @@ class AgendaDataTests(unittest.TestCase):
         self.assertIsNotNone(ok_review)
         self.assertIsNone(reason_review)
 
+    def test_day_view_conflicts_provenance_travel_and_gap_helpers(self):
+        cid = academics.save_course(self.db, 'Algorithms', code='CS 218')
+        academics.save_slot(self.db, cid, self.day.weekday(), '10:30', '11:30')
+        agenda.save_block(self.db, self.day, 'Faculty sync', '11:00', 30, 'fixed', planner_owned=True)
+        w_planner = worklog.create(
+            self.db, 'Muse task', 'research', 'planner', now=int(self.now.timestamp()) - 3600,
+        )
+        k_planner = worklog.book(
+            self.db, w_planner, int(dt.datetime.combine(self.day, dt.time(15, 0)).timestamp()), False, minutes=40,
+        )
+        w_waiting = self._task('Blocked')
+        worklog.update(self.db, w_waiting, waiting_on='Feedback')
+        w_open = self._task('Free task')
+
+        before_changes = self.db.total_changes
+        view = agenda.day_view(self.db, self.day, self.cfg, self.now, {})
+        self.assertEqual(self.db.total_changes, before_changes)
+
+        cls_row, = [r for r in view['rows'] if r['kind'] == 'class']
+        self.assertEqual(cls_row['travel_text'], 'Travel 10:20–10:30')
+        self.assertTrue(cls_row['conflict'])
+        self.assertIn('Faculty sync 11:00–11:30', cls_row['conflict_text'])
+        self.assertFalse(cls_row['planner_owned'])
+
+        sync_row, = [r for r in view['rows'] if r['title'] == 'Faculty sync']
+        self.assertTrue(sync_row['planner_owned'])
+        self.assertIn('CS 218', sync_row['conflict_text'])
+        self.assertIn('10:30–11:30', sync_row['conflict_text'])
+
+        # work_items.source='planner' alone must not set planner_owned provenance.
+        muse_row, = [r for r in view['rows'] if r['id'] == k_planner]
+        self.assertFalse(muse_row['planner_owned'])
+        self.assertTrue(muse_row['movable'])
+
+        # plan_task_choices includes pending bookings in one batch query and omits waiting items.
+        choices, queries = self._trace_sql(lambda: agenda.plan_task_choices(self.db))
+        choice_map = {c['id']: c for c in choices}
+        self.assertIn(w_planner, choice_map)
+        self.assertIn(w_open, choice_map)
+        self.assertNotIn(w_waiting, choice_map)
+        self.assertEqual(choice_map[w_planner]['pending']['key'], k_planner)
+        self.assertIsNone(choice_map[w_open]['pending'])
+        appt_queries = [q for q in queries if q.startswith('SELECT * FROM appointments WHERE decision IN')]
+        self.assertEqual(len(appt_queries), 1)
+
+        # gap_fit_suggestions detects overlap, reports conflict details, and returns move_options.
+        overlap_start = dt.datetime.combine(self.day, dt.time(11, 0))
+        fit = agenda.gap_fit_suggestions(self.db, self.cfg, {}, overlap_start, 45, now=self.now)
+        self.assertFalse(fit['fits'])
+        self.assertIn('CS 218', fit['conflict_text'])
+        self.assertIn('10:30–11:30', fit['conflict_text'])
+        self.assertTrue(fit['options'])
+        free_start = dt.datetime.combine(self.day, dt.time(16, 0))
+        ok_fit = agenda.gap_fit_suggestions(self.db, self.cfg, {}, free_start, 45, now=self.now)
+        self.assertTrue(ok_fit['fits'])
+        self.assertEqual(ok_fit['options'], [])
+        self.assertEqual(self.db.total_changes, before_changes)
+
 
 if __name__ == '__main__':
     unittest.main()
