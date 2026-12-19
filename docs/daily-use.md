@@ -27,7 +27,9 @@ Until you save a routine, Day and Study suggestions keep the 08:00–22:00 plann
 
 ## Plan a day
 
-Press **Alt+0** or open **Day**. The first line shows timer minutes logged, scheduled focus, usable gaps and your hours. Click the date for a calendar or use the arrows. **Today** follows the clock through midnight. Expand **Earlier today** for past entries. **Review → Timeline** still shows your activity history.
+Press **Alt+0** or open **Day**. The summary line distinguishes **Logged today** (elapsed active seconds plus eligible manual minutes once, matching the planner API), **Remaining** (future portions of scheduled focus intervals without double-counting overlaps), **Open** (usable gaps), **Target** (your daily preference) and your hours. When a timer is active, Day shows **Focusing**, **Paused** or **On break** with the time left (noting **elapsed counted** for focus and pause). Overlapping items show **Overlaps** on the summary, status line and affected rows. Click the date for a calendar or use the arrows. **Today** follows the clock through midnight. Expand **Earlier today** for past entries. **Review → Timeline** still shows your activity history.
+
+Day labels entries explicitly using local 24-hour times: **Reminder** or **Auto-start** (with booked duration) for scheduled focus appointments, **Routine** for unbooked slot previews (viewing a routine never creates a task), **Needs review** for held or missed reminders (with a **Review** button opening Today’s log), **Focusing** / **Paused** / **On break** / **Logged** for live and past attempts, and **Class** (with **Leave by** separate from the start time), **Busy**, actual meal name, **Sleep** or **Break** for timetable and quiet time. Eligible focus rows offer **Start N min**. Overnight entries show **From yesterday** or **Until HH:MM tomorrow**; starting or moving rechecks the current appointment or slot on its intended date and blocks double clicks or stale actions.
 
 | Example | Set it up once |
 | --- | --- |
