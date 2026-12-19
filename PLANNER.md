@@ -10,9 +10,35 @@ Help me finish work I choose. Use my current task list, real availability and re
 4. Tell me what you changed, including local time, task ID and the intended result. If my plans change, use the latest revision. Never silently replace a manual edit. Prefer Trash. Only permanently delete a specific trashed task when I explicitly ask.
 5. At the next check-in, compare the result with the plan. For competitive programming, if I recorded “failed on duplicates”, schedule a counterexample and retry before increasing difficulty. For research, resume from the last finding. Never invent progress.
 
-## One-time connection setup
+## REST for remote planners
 
-The planner must run in a Chrome tab on the same computer as Companion. Focusdesk asks for the **origin of the page calling Chrome**, such as `https://planner.example`. A page at `https://planner.example/settings` has the same origin. An origin is not a server endpoint. This build provides no HTTP API or MCP URL to paste into a cloud connector.
+Use this section for a cloud computer. Skip the Chrome setup and JavaScript examples. The owner supplies the exact HTTPS hostname after [optional setup](docs/remote-planner.md). Register that bare hostname only. Use port 443, no redirects, and a single secret from secure storage as `Authorization: Bearer <token>` on every request. Never put the secret in a URL, chat, command line, log, file or skill. Do not forward it to any other host.
+
+Start with `GET /v1/context`. Use only the operations in its `commands`. Read keys can see all ordinary tasks and checkpoints. Management keys can also modify them across goals. Permanent deletion is unavailable over REST. A goal filter is a planning preference. Follow the owner's approved scope even if the key permits more.
+
+| Method and path | Arguments |
+| --- | --- |
+| GET /v1/guide | This document |
+| GET /v1/context | None |
+| GET /v1/day | Optional query parameter `date=YYYY-MM-DD` |
+| GET /v1/progress | Optional query parameters `id`, `goal_id`, `status`, `after` |
+| POST /v1/tasks | JSON object with `fields` and optional `booking` |
+| PATCH /v1/tasks/{id} | JSON object with `revision` and `fields` |
+| POST /v1/tasks/{id}/{action} | JSON object with `revision` and any extra fields below |
+
+Actions are `schedule` and `move` with a `booking`, `step` with a `step` object, or `cancel`, `archive`, `trash` and `restore` with only the revision. See Commands below for field details. The numeric ID belongs in the path. Send the raw argument object as `Content-Type: application/json` under 6 KiB, with a fresh `Idempotency-Key` header (UUID) per logical write. No Chrome envelope. For example, POST to `/v1/tasks` with the following body to create an unscheduled task.
+
+```json
+{"fields":{"task":"Trace duplicate values","estimate_minutes":30}}
+```
+
+To book at creation, add `"booking":{"start":UNIX_SECONDS,"minutes":30}` alongside `fields`, substituting a numeric start from a current opening. For an existing task, POST the booking and current revision to its schedule route. Use move if it already has a pending reminder.
+
+Only HTTP 200 with `ok:true` confirms success. Keep the same ID and body for uncertain retries, including after timeout or 503. Check `replay` and re-read progress. Recheck the current day before resuming stale plans. On 409 refresh state and reconsider. On 400 check the error and correct the input. Stop on 401 (invalid or revoked), 403 (insufficient scope), or 404 (unknown route). For 429 wait at least a minute. Limit requests to one per second. When offline report the missed run. No queue exists. Never invent a saved booking.
+
+## Chrome connection setup
+
+For this transport the planner must run in a Chrome tab on the same computer as Companion. Focusdesk asks for the **origin of the page calling Chrome**, such as `https://planner.example`. A page at `https://planner.example/settings` has the same origin. An origin is not a server endpoint. Chrome pairing does not start the separate REST service.
 
 [Meta Muse](https://muse.ai/) provides its agent with a separate cloud computer. Opening Muse in local Chrome does not install Companion in that cloud browser. Pairing `https://muse.ai` would only work if the Muse page on the laptop implemented the client below. Keep the key private. Do not share it in a chat or expose the test page over a tunnel.
 

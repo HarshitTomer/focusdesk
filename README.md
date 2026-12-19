@@ -13,7 +13,7 @@ Earlier layout previews include the [start screen](docs/previews/ready.png), [ac
 **Upgrading** — End active timers first. Run `bash install.sh` from this branch, then reload the extension in each browser. Existing settings and session history are retained. The first launch adds work records to the local database. Past sessions stay in session history without assigning them guessed results.
 
 
-**Planner integration.** Read the [one-time client guide](PLANNER.md) for optional Chrome task management, or see [Trash and connected planners](docs/daily-use.md#trash-and-connected-planners) for pairing and recovery.
+**Planner integration.** See [optional REST and Tailscale setup](docs/remote-planner.md) for cloud planners such as Muse. Read the [one-time client guide](PLANNER.md) for optional Chrome task management, or see [Trash and connected planners](docs/daily-use.md#trash-and-connected-planners) for pairing and recovery.
 
 ## Check your build
 

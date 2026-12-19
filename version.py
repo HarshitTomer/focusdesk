@@ -2,10 +2,10 @@
 import hashlib
 from pathlib import Path
 
-VERSION = '1.9.1'
+VERSION = '1.10.0'
 ROOT = Path(__file__).resolve().parent
 ICON = ROOT / 'extension' / 'icon-256.png'
-DESKTOP_FILES = ('academics.py', 'academics_ui.py', 'agenda.py', 'agenda_ui.py', 'routines.py', 'routine_ui.py', 'core.py', 'cosmic.py', 'date_time_ui.py', 'desk.py', 'goal_ui.py', 'goals.py', 'launcher.py', 'overlays.py', 'planner.py', 'planning.py', 'planning_ui.py', 'study.py', 'ui.py', 'version.py', 'worklog.py')
+DESKTOP_FILES = ('academics.py', 'academics_ui.py', 'agenda.py', 'agenda_ui.py', 'routines.py', 'routine_ui.py', 'core.py', 'cosmic.py', 'date_time_ui.py', 'desk.py', 'goal_ui.py', 'goals.py', 'launcher.py', 'overlays.py', 'planner.py', 'planner_api.py', 'planning.py', 'planning_ui.py', 'study.py', 'ui.py', 'version.py', 'worklog.py')
 
 
 def build_id(root=ROOT):

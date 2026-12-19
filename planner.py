@@ -15,6 +15,8 @@ import goals
 import worklog
 
 VERSION = 1
+REST_READ = 'rest:read'
+REST_WRITE = 'rest:manage'
 READS = ('guide', 'context', 'day', 'progress')
 WRITES = ('create', 'edit', 'step', 'schedule', 'move', 'cancel', 'archive', 'trash', 'restore', 'delete')
 FIELDS = ('task', 'action', 'result', 'waiting_on', 'outcome', 'estimate_minutes',
@@ -43,6 +45,16 @@ def pair(db, origin, allow_purge=False):
     with db:
         db.execute('INSERT OR REPLACE INTO planner_clients VALUES(?,?,?)',
                    (origin, _digest(key), int(allow_purge)))
+    return origin, key
+
+
+def pair_rest(db, manage=False):
+    """One independent REST credential. Changing scope rotates the secret."""
+    origin = REST_WRITE if manage else REST_READ
+    key = ('w_' if manage else 'r_') + secrets.token_urlsafe(32)
+    with db:
+        db.execute('DELETE FROM planner_clients WHERE origin IN (?,?)', (REST_READ, REST_WRITE))
+        db.execute('INSERT INTO planner_clients VALUES(?,?,0)', (origin, _digest(key)))
     return origin, key
 
 
@@ -298,6 +310,9 @@ def handle(app, origin, request):
         op = request.get('op')
         if request.get('version') != VERSION or op not in (*READS, *WRITES):
             raise ValueError('Unknown operation or version.')
+        remote = origin in (REST_READ, REST_WRITE)
+        if remote and (op == 'delete' or (origin == REST_READ and op not in READS)):
+            return dict(ok=False, error='Permission denied.'), None
         args = request.get('args', {})
         if not isinstance(args, dict):
             raise ValueError('Expected an object.')
@@ -309,6 +324,10 @@ def handle(app, origin, request):
         elif op == 'context':
             _only(args, ())
             result = _context(app, now, client[1])
+            if remote:
+                result['instructions'] = result['instructions'].replace('request_id', 'Idempotency-Key header')
+            if origin == REST_READ:
+                result['commands'] = list(READS)
         elif op == 'day':
             _only(args, ('date',))
             day = dt.date.fromisoformat(args['date']) if 'date' in args else now.date()
@@ -333,6 +352,8 @@ def handle(app, origin, request):
                         raise ValueError('Request ID already used.')
                     return dict(ok=True, replay=True, **json.loads(prior[1])), None
                 result = _change(app, op, args, now, client[1])
+                if remote:
+                    result['operation'] = op  # Retain action and task ID in the atomic receipt.
                 db.execute('INSERT INTO planner_receipts VALUES(?,?,?,?,?)',
                            (origin, req, digest, json.dumps(result), int(time.time())))
             changed = result['id']

@@ -4794,28 +4794,39 @@ class DashboardWindow(Gtk.Window):
         Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(guide, -1)
         self.feedback('Planner guide copied', 'No key or personal data included.')
 
-    def _pair_planner(self):
+    def _pair_planner(self, remote=False):
         dialog = Gtk.Dialog(title='Connect a planner', transient_for=self, modal=True)
         dialog.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Grant access', Gtk.ResponseType.OK)
         box = dialog.get_content_area()
         box.set_spacing(10)
         box.set_border_width(16)
-        box.add(goal_ui.label('Only connect a trusted web app. It can read all tasks and checkpoints, '
-                              'see free time, edit outcomes, schedule reminders and move tasks to Trash. '
-                              'Enter the website origin only. HTTP works only on localhost or 127.0.0.1. '
-                              'Reconnecting the same site replaces its key.'))
-        origin = Gtk.Entry(placeholder_text='https://planner.example')
-        origin.get_accessible().set_name('Planner website origin')
-        box.add(origin)
-        purge = Gtk.CheckButton(label='Also allow permanent deletion from Trash')
-        box.add(purge)
+        if remote:
+            box.add(goal_ui.label('The optional REST service must be enabled separately. '
+                                  'This key reads all ordinary tasks, checkpoints, goals and availability. '
+                                  'Generating a key replaces the previous REST key. '
+                                  'Permanent deletion is disabled.'))
+            manage = Gtk.CheckButton(label='Allow edits, reminders, checklist changes and Trash')
+            box.add(manage)
+        else:
+            box.add(goal_ui.label('Only connect a trusted web app. It can read all tasks and checkpoints, '
+                                  'see free time, edit outcomes, schedule reminders and move tasks to Trash. '
+                                  'Enter the website origin only. HTTP works only on localhost or 127.0.0.1. '
+                                  'Reconnecting the same site replaces its key.'))
+            origin = Gtk.Entry(placeholder_text='https://planner.example')
+            origin.get_accessible().set_name('Planner website origin')
+            box.add(origin)
+            purge = Gtk.CheckButton(label='Also allow permanent deletion from Trash')
+            box.add(purge)
         error = goal_ui.label('')
         box.add(error)
         dialog.set_default_size(440, -1)
         dialog.show_all()
         while dialog.run() == Gtk.ResponseType.OK:
             try:
-                site, token = planner.pair(self.app.db, origin.get_text(), purge.get_active())
+                if remote:
+                    site, token = planner.pair_rest(self.app.db, manage.get_active())
+                else:
+                    site, token = planner.pair(self.app.db, origin.get_text(), purge.get_active())
                 break
             except ValueError as exc:
                 error.set_text(str(exc))
@@ -4914,17 +4925,20 @@ class DashboardWindow(Gtk.Window):
 
         self.setup_box.pack_start(br_card, False, False, 0)
         clients = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), 'fd-card')
-        clients.add(goal_ui.label('Connected planners · Chrome', 'fd-section'))
-        clients.add(goal_ui.label('Allow a web app to manage tasks through Focusdesk Companion. '
+        clients.add(goal_ui.label('Connected planners', 'fd-section'))
+        clients.add(goal_ui.label('Pair Chrome through Companion or generate a key for the optional REST service. '
                                   'Revoking access keeps existing reminders.'))
         for site, purge in self.app.db.execute('SELECT origin,allow_purge FROM planner_clients ORDER BY origin'):
             row = Gtk.Box(spacing=6)
             permissions = 'Manage tasks and delete forever' if purge else 'Manage tasks and Trash'
+            if site == planner.REST_READ:
+                permissions = 'Read only'
             row.pack_start(goal_ui.label(f'{site} · {permissions}'), True, True, 0)
             row.add(make_button('Revoke', lambda origin=site: self._revoke_planner(origin), 'fd-mini'))
             clients.add(row)
         actions = Gtk.Box(spacing=8)
         actions.add(make_button('Connect a planner', self._pair_planner, 'fd-pill'))
+        actions.add(make_button('Generate REST key', lambda: self._pair_planner(True), 'fd-mini'))
         actions.add(make_button('Copy planner guide', self._copy_planner_guide, 'fd-mini'))
         clients.add(actions)
         self.setup_box.pack_start(clients, False, False, 0)

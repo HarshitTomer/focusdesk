@@ -67,6 +67,8 @@ If a task feels too large, choose **Stuck? → Make it smaller**. Edit the sugge
 
 ## Trash and connected planners
 
+For a planner running on a separate computer, follow [REST setup](remote-planner.md). **Generate REST key** replaces the one remote key. The service and public forwarding are separate opt-ins. Chrome keys remain independent.
+
 Use **Tasks → ••• → Move to Trash** to remove a task and cancel reminders. **Tasks → Trash → Restore** keeps the recorded work and steps. Schedule a fresh reminder if needed. **Delete forever** permanently removes a trashed task, drafts, steps and reminders. Timer records remain in history. Archive remains a separate option for putting work aside.
 
 Under **Settings → Setup & version → Connected planners**, **Copy planner guide** copies the [one-time instructions](../PLANNER.md) without personal data. Connect a trusted HTTPS app that calls Companion from a local Chrome tab. The [local check](../PLANNER.md#local-chrome-check-without-a-planner) also allows HTTP on 127.0.0.1 or localhost. This connection does not provide a remote server endpoint. Pairing gives that origin and key access to all ordinary tasks, free time, goals, checkpoints and outcomes. Enable permanent deletion separately only if needed. **Revoke** stops new requests. Clearing history removes all pairings and receipts. Reinstall the desktop build and reload Companion in Chrome after upgrading. No connection is enabled by default.

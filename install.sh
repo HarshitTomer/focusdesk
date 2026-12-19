@@ -19,7 +19,7 @@ trap 'rm -rf -- "$tmpdir"' EXIT
 echo 'Installing the Focusdesk guard for this account. New installs get a weekday reminder at 09:30 local time. Automatic protection is opt-in. Edit settings from the dashboard.'
 sudo apt-get install -y python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 gir1.2-ayatanaappindicator3-0.1
 sudo install -d -m 755 "$target" "$target/extension" "$target/firefox" /etc/focusdesk /usr/local/bin
-sudo install -m 644 PLANNER.md academics.py academics_ui.py agenda.py agenda_ui.py routines.py routine_ui.py core.py cosmic.py date_time_ui.py guard.py goal_ui.py goals.py launcher.py overlays.py planner.py planning.py planning_ui.py ui.py worklog.py study.py version.py "$target/"
+sudo install -m 644 PLANNER.md academics.py academics_ui.py agenda.py agenda_ui.py routines.py routine_ui.py core.py cosmic.py date_time_ui.py guard.py goal_ui.py goals.py launcher.py overlays.py planner.py planner_api.py planning.py planning_ui.py ui.py worklog.py study.py version.py "$target/"
 sudo install -m 755 native.py desk.py "$target/"
 sudo install -m 644 extension/* "$target/extension/"
 sudo install -m 644 extension/background.js extension/blocked.html extension/blocked.js extension/draft.html extension/draft.js extension/icon-*.png "$target/firefox/"
@@ -43,6 +43,7 @@ done
 install -d "$HOME/.mozilla/native-messaging-hosts" "$configdir/systemd/user" "$datadir/applications"
 install -m 644 firefox-host.json "$HOME/.mozilla/native-messaging-hosts/org.focusdesk.local.json"
 install -m 644 focusdesk-user.service "$configdir/systemd/user/focusdesk.service"
+install -m 644 focusdesk-api.service "$configdir/systemd/user/focusdesk-api.service"
 if command -v flatpak >/dev/null && flatpak info com.google.Chrome >/dev/null 2>&1; then
     bash setup-flatpak-chrome.sh
 else
@@ -69,5 +70,6 @@ if [[ -n ${XDG_SESSION_ID:-} ]]; then systemctl --user import-environment XDG_SE
 systemctl --user daemon-reload
 systemctl --user enable --now focusdesk.service
 systemctl --user restart focusdesk.service
+systemctl --user try-restart focusdesk-api.service
 /usr/local/bin/focusdesk --version
 echo 'Open the dashboard from the app launcher. Finish the browser and keyboard setup in README.md.'

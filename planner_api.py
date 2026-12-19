@@ -1,0 +1,122 @@
+"""Optional loopback HTTP adapter. All authority and mutations stay in the desktop."""
+import asyncio
+import json
+import logging
+import re
+import secrets
+import time
+from collections import deque
+
+from aiohttp import web
+
+import native
+import planner
+
+PORT = 48271
+MAX_BODY = 6144
+LOG = logging.getLogger('focusdesk.api')
+
+
+async def desktop(origin, request):
+    call = secrets.token_hex(16)
+    packet = b'planner:' + json.dumps(dict(call=call, origin=origin, request=request),
+                                      ensure_ascii=False).encode()
+    if len(packet) > 8192:
+        raise ValueError
+    loop = asyncio.get_running_loop()
+    with native.planner_socket(native.RUN) as peer:
+        await loop.sock_sendall(peer, packet)
+        answer = json.loads(await loop.sock_recv(peer, 120001))
+    if answer['plannerReply'] != call:
+        raise OSError
+    return answer['result']
+
+
+def reply(status, error):
+    return web.json_response(dict(ok=False, error=error), status=status)
+
+
+async def decode(req, key):
+    path = req.path
+    if req.method == 'GET' and path in ('/v1/guide', '/v1/context', '/v1/day', '/v1/progress'):
+        if req.can_read_body or len(req.query) != len(set(req.query)):
+            raise ValueError
+        args = dict(req.query)
+        for field in ('id', 'after', 'goal_id'):
+            if field in args:
+                args[field] = int(args[field])
+        return dict(version=1, key=key, op=path.split('/')[-1], args=args)
+
+    match = re.fullmatch(r'/v1/tasks/([1-9][0-9]{0,15})(?:/(step|schedule|move|cancel|archive|trash|restore))?', path)
+    if path == '/v1/tasks' and req.method == 'POST':
+        op = 'create'
+    elif match and req.method == ('POST' if match[2] else 'PATCH'):
+        op = match[2] or 'edit'
+    else:
+        return None
+    if req.query or req.content_type != 'application/json':
+        raise ValueError
+    args = json.loads((await req.read()).decode('utf-8'))
+    if not isinstance(args, dict) or 'id' in args:
+        raise ValueError
+    if match:
+        args['id'] = int(match[1])
+    request_id = req.headers.get('Idempotency-Key', '')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{8,80}', request_id):
+        raise ValueError
+    return dict(version=1, key=key, op=op, args=args, request_id=request_id)
+
+
+def create_app(send=desktop):
+    # One laptop, one planner. Bound pressure even when forwarded IPs are untrusted.
+    recent = deque()
+    slots = asyncio.Semaphore(4)
+
+    async def handle(req):
+        now = time.monotonic()
+        while recent and recent[0] <= now - 60:
+            recent.popleft()
+        if len(recent) >= 120 or slots.locked():
+            return reply(429, 'Slow down and retry later.')
+        recent.append(now)
+        auth = req.headers.getall('Authorization', [])
+        match = re.fullmatch(r'Bearer ([rw]_[A-Za-z0-9_-]{43})', auth[0]) if len(auth) == 1 else None
+        if not match:
+            return reply(401, 'Access denied.')
+        key = match[1]
+        origin = planner.REST_READ if key.startswith('r_') else planner.REST_WRITE
+        if 'Content-Encoding' in req.headers or len(req.headers.getall('Idempotency-Key', [])) > 1:
+            return reply(400, 'Invalid headers.')
+        async with slots:
+            try:
+                request = await asyncio.wait_for(decode(req, key), 5)
+                if request is None:
+                    return reply(404, 'Unknown route.')
+                result = await asyncio.wait_for(send(origin, request), 5)
+            except (ValueError, RecursionError, web.HTTPRequestEntityTooLarge):
+                return reply(400, 'Invalid or oversized request.')
+            except (OSError, asyncio.TimeoutError):
+                return reply(503, 'Desktop unavailable. Retry with the same request ID.')
+        if result['ok']:
+            if request['op'] in planner.WRITES and not result.get('replay'):
+                LOG.warning('REST %s task %d', request['op'], result['id'])
+            return web.json_response(result)
+        error = result['error']
+        status = {'Access denied.': 401, 'Permission denied.': 403}.get(error, 400)
+        if error.startswith(('Task changed.', 'Conflict.', 'Request ID already used.')):
+            status = 409
+        return reply(status, error)
+
+    async def no_cache(req, response):
+        response.headers['Cache-Control'] = 'no-store'
+
+    app = web.Application(client_max_size=MAX_BODY, handler_args={'auto_decompress': False})
+    app.on_response_prepare.append(no_cache)
+    app.router.add_route('*', '/{path:.*}', handle)
+    return app
+
+
+if __name__ == '__main__':
+    # Parser diagnostics can contain fragments of malformed request headers.
+    logging.getLogger('aiohttp.server').disabled = True
+    web.run_app(create_app(), host='127.0.0.1', port=PORT, access_log=None, print=None)
