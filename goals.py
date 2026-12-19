@@ -207,6 +207,39 @@ def pending_today(db, gid):
     return worklog.appointment(db, row[0]) if row else None
 
 
+def next_linked_tasks(db, goal_ids=None):
+    """Return the next unfinished linked task per goal ID without per-card queries."""
+    if goal_ids is not None and not goal_ids:
+        return {}
+    rows = worklog.rows(db, f"""
+        SELECT w.*, MIN(CASE WHEN a.decision IN {worklog.PENDING_SQL} THEN a.due ELSE NULL END) AS next_due
+        FROM work_items w
+        LEFT JOIN appointments a ON a.work_id = w.id
+        WHERE w.goal_id IS NOT NULL
+          AND COALESCE(w.archived, 0) = 0
+          AND COALESCE(w.trashed_at, 0) = 0
+          AND w.outcome != 'Done'
+        GROUP BY w.id
+        ORDER BY
+          CASE WHEN trim(w.waiting_on) = '' THEN 0 ELSE 1 END,
+          CASE WHEN next_due IS NOT NULL THEN 0 ELSE 1 END,
+          next_due ASC,
+          CASE WHEN w.due_at > 0 THEN 0 ELSE 1 END,
+          w.due_at ASC,
+          w.updated DESC,
+          w.id DESC
+    """, (*worklog.PENDING_DECISIONS,))
+    allowed = set(goal_ids) if goal_ids is not None else None
+    out = {}
+    for row in rows:
+        gid = row['goal_id']
+        if allowed is not None and gid not in allowed:
+            continue
+        if gid not in out:
+            out[gid] = row
+    return out
+
+
 def planned_on(db, gid, day):
     # Skipping a planned practice must not reactivate an automatic goal reminder.
     return bool(db.execute('''SELECT 1 FROM day_blocks WHERE goal_id=? AND first_day<=?

@@ -1435,6 +1435,79 @@ def create_prep_task(db, aid, profile='research', *, commit=True):
     return wid
 
 
+def course_prep_tasks(db):
+    """Return the best existing linked prep task per active course ID."""
+    rows = worklog.rows(db, """
+        SELECT w.*, a.id AS assessment_id, a.title AS assessment_title,
+               a.due_day AS assessment_due_day, a.due_time AS assessment_due_time
+        FROM work_items w
+        LEFT JOIN assessments a ON a.work_id = w.id
+        WHERE w.course_id IS NOT NULL
+          AND COALESCE(w.archived, 0) = 0
+          AND COALESCE(w.trashed_at, 0) = 0
+          AND w.outcome != 'Done'
+        ORDER BY
+          CASE WHEN w.kind = 'exam_prep' OR a.id IS NOT NULL THEN 0 ELSE 1 END,
+          CASE WHEN w.due_at > 0 THEN 0 ELSE 1 END,
+          w.due_at ASC,
+          w.updated DESC,
+          w.id DESC
+    """)
+    out = {}
+    for row in rows:
+        cid = row['course_id']
+        if cid not in out:
+            out[cid] = row
+    return out
+
+
+def next_class_overview(db, now=None, buffer_minutes=CLASS_BUFFER_MINUTES):
+    """Summarize the next upcoming class, travel boundary and relevant assessment."""
+    now_dt = _coerce_datetime(now)
+    today = now_dt.date()
+    nxt = next_class_today(db, now=now_dt)
+    if nxt is None:
+        for offset in range(1, 8):
+            day = today + dt.timedelta(days=offset)
+            upcoming = [o for o in day_classes(db, day, now=now_dt, include_cancelled=False)
+                        if not o['cancelled']]
+            if upcoming:
+                nxt = upcoming[0]
+                break
+    leave_by = None
+    if nxt is not None:
+        occ_day = dt.date.fromisoformat(nxt['day'])
+        start_time = dt.datetime.strptime(_parse_clock(nxt['start_time']), '%H:%M').time()
+        start_dt = dt.datetime.combine(occ_day, start_time)
+        leave_by = start_dt - dt.timedelta(minutes=max(0, int(buffer_minutes or 0)))
+
+    courses = {c['id']: c for c in all_courses(db, include_archived=False)}
+    assessments = [a for a in list_assessments(db) if a['course_id'] in courses]
+    upcoming_assessments = []
+    for a in assessments:
+        due_day = _parse_day(a['due_day'])
+        if due_day is None or due_day < today.isoformat():
+            continue
+        due_ts = _assessment_timestamp(a['due_day'], a['due_time'])
+        if due_ts and due_ts < now_dt.timestamp():
+            continue
+        enriched = dict(a)
+        enriched['course_short'] = short_course(courses[a['course_id']])
+        upcoming_assessments.append(enriched)
+    upcoming_assessments.sort(key=lambda a: (a['due_day'], a['due_time'] or '23:59', a['id']))
+    relevant = None
+    if nxt is not None:
+        relevant = next((a for a in upcoming_assessments if a['course_id'] == nxt['course_id']), None)
+    if relevant is None and upcoming_assessments:
+        relevant = upcoming_assessments[0]
+    return dict(
+        next_class=nxt,
+        leave_by=leave_by,
+        travel_minutes=max(0, int(buffer_minutes or 0)),
+        relevant_assessment=relevant,
+    )
+
+
 def list_tasks(db, course_id=None, include_done=True, *, archived=False, trash=False):
     items = worklog.list_work(db, since=0, course_id=course_id)
     linked = {a['work_id']: a for a in list_assessments(db) if a['work_id']}

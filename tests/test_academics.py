@@ -923,6 +923,32 @@ class AcademicsTests(unittest.TestCase):
         self.assertEqual(watch['target_occurrence']['start_time'], '09:00')
         self.assertEqual(watch['target_occurrence']['attendance_status'], 'Absent')
 
+    def test_course_prep_tasks_and_next_class_overview(self):
+        cid = academics.save_course(
+            self.db, 'Algorithms', code='CS 201', room='LC 101',
+            start_day=self.monday.isoformat(), today=self.monday,
+        )
+        academics.save_slot(self.db, cid, self.monday.weekday(), '11:00', '12:00', kind='Lecture', room='LC 101')
+        aid = academics.save_assessment(
+            self.db, cid, 'Quiz 1', kind='Quiz',
+            due_day=(self.monday + dt.timedelta(days=2)).isoformat(), due_time='16:00',
+        )
+        prep_wid = academics.create_prep_task(self.db, aid)
+        ordinary_wid = worklog.create(self.db, 'Extra notes', 'research', course_id=cid)
+        self.assertNotEqual(prep_wid, ordinary_wid)
+
+        prep_map = academics.course_prep_tasks(self.db)
+        self.assertEqual(prep_map[cid]['id'], prep_wid)
+
+        now = dt.datetime.combine(self.monday, dt.time(10, 0))
+        overview = academics.next_class_overview(self.db, now=now, buffer_minutes=15)
+        self.assertEqual(overview['next_class']['course_id'], cid)
+        self.assertEqual(overview['next_class']['start_time'], '11:00')
+        self.assertEqual(overview['leave_by'], dt.datetime.combine(self.monday, dt.time(10, 45)))
+        self.assertEqual(overview['travel_minutes'], 15)
+        self.assertEqual(overview['relevant_assessment']['id'], aid)
+        self.assertEqual(overview['relevant_assessment']['work_id'], prep_wid)
+
 
 if __name__ == '__main__':
     unittest.main()
