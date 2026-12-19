@@ -189,6 +189,7 @@ button.fd-options:hover, button.fd-options:checked { background: @fd_tint; borde
                border-radius: 10px; padding: 10px 12px; }
 .fd-day-current { background: @fd_rest_bg; border-left-color: #20836c; }
 .fd-day-gap { border: 1px dashed @fd_edge; border-radius: 10px; padding: 6px 12px; }
+.fd-day-time { min-width: 68px; }
 .fd-task-row { padding: 9px 6px; border-top: 1px solid @fd_line; }
 .fd-time-col { min-width: 96px; }
 .fd-time-col .fd-goal-line { color: @fd_text; font-weight: 600; font-size: 13px; }
@@ -785,7 +786,11 @@ class DashboardWindow(Gtk.Window):
         self.inline_text = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
                                      lines=3, ellipsize=Pango.EllipsizeMode.END)
         self.inline.pack_start(self.inline_text, True, True, 0)
+        self._inline_action_cb = None
+        self.inline_action = make_button('', self._run_inline_action, 'fd-pill-active')
+        self.inline_action.set_no_show_all(True)
         self.inline.pack_end(make_button('Dismiss', self.inline.hide, 'fd-mini'), False, False, 0)
+        self.inline.pack_end(self.inline_action, False, False, 0)
         root.pack_start(self.inline, False, False, 0)
         self.undo_row = styled(Gtk.Box(spacing=8), 'fd-inline')
         self.undo_row.set_no_show_all(True)
@@ -899,6 +904,7 @@ class DashboardWindow(Gtk.Window):
         if self._inline_timeout:
             GLib.source_remove(self._inline_timeout)
             self._inline_timeout = None
+        self._inline_action_cb = None
 
     def _build_footer(self, root):
         bar = styled(Gtk.Box(spacing=8), 'fd-footer')
@@ -966,13 +972,27 @@ class DashboardWindow(Gtk.Window):
             self.subnav.pack_start(btn, False, False, 0)
         self.subnav.show_all()
 
-    def feedback(self, title, message, duration=6):
+    def _run_inline_action(self):
+        cb = self._inline_action_cb
+        self._cancel_feedback()
+        self.inline.hide()
+        if cb:
+            cb()
+
+    def feedback(self, title, message, duration=6, *, action_label=None, action=None):
         self._cancel_feedback()
         self.inline_text.set_text(f'{title}   ·   {message}')
+        self._inline_action_cb = action if (action_label and action) else None
+        if self._inline_action_cb:
+            self.inline_action.set_label(action_label)
+            self.inline_action.show()
+        else:
+            self.inline_action.hide()
         self.inline.show()
 
         def hide():
             self._inline_timeout = None
+            self._inline_action_cb = None
             self.inline.hide()
             return False
 
@@ -2752,7 +2772,9 @@ class DashboardWindow(Gtk.Window):
         dlg = launcher.open_palette_dialog(
             self,
             self.app,
-            collect_items=palette_items,
+            collect_items=lambda db, phase=None, extended=False: palette_items(
+                db, phase=phase, extended=extended, cfg=self.app.cfg
+            ),
             filter_items=_filter_palette,
             open_uri=self._open_uri,
             execute_item=self._execute_palette_item,
@@ -2761,6 +2783,44 @@ class DashboardWindow(Gtk.Window):
         )
         self._palette_dialog = dlg
         dlg.connect('destroy', lambda *_: setattr(self, '_palette_dialog', None))
+
+    def _start_palette_booking(self, item):
+        """Start a booked launcher work item via C's shared validated schedule action."""
+        key = item.get('reminder_key')
+        if not key:
+            return False
+        if item.get('reminder_decision') in ('held', 'missed'):
+            self.notebook.set_current_page(0)
+            if hasattr(self, 'log_expand'):
+                self.log_expand.set_expanded(True)
+                self.log_expand.grab_focus()
+            return True
+        now = dt.datetime.now()
+        rem_day = (dt.date.fromisoformat(item['reminder_day'])
+                   if item.get('reminder_day')
+                   else dt.datetime.fromtimestamp(item['reminder_due']).date())
+        events = agenda.day_events(self.app.db, rem_day, self.app.cfg, now, self.app.state)
+        event = next((e for e in events if e['kind'] == 'focus' and agenda.event_key(e) == key), None)
+        appt = (event or {}).get('appointment') or {}
+        if (not event or not appt
+                or appt.get('due') != item.get('reminder_due')
+                or (appt.get('minutes') or self.app.cfg.get('minutes')) != item.get('reminder_minutes')
+                or bool(appt.get('automatic')) != bool(item.get('reminder_automatic'))):
+            self.feedback('Booking changed', 'This booking changed. Review the new time.')
+            return True
+        ok, reason = self.app.act_on_event(event, rem_day, 'requested')
+        if ok:
+            return True
+        if reason == 'busy':
+            self.feedback('Finish or pause first', 'A timer or queued start is already active.')
+        elif reason == 'needs_review':
+            self.notebook.set_current_page(0)
+            if hasattr(self, 'log_expand'):
+                self.log_expand.set_expanded(True)
+                self.log_expand.grab_focus()
+        else:
+            self.feedback('Booking changed', 'This booking changed. Review the new time.')
+        return True
 
     def _execute_palette_item(self, item):
         kind = item.get('kind')
@@ -2784,6 +2844,11 @@ class DashboardWindow(Gtk.Window):
                     self.waiting_expand.grab_focus()
                     self.feedback('Waiting on', work['waiting_on'])
                     return
+                if self.app.state.get('phase') == 'break':
+                    self.save_pending_break_notes()
+                elif item.get('reminder_key'):
+                    self._start_palette_booking(item)
+                    return
             self._start_next_up(item, manual=True)
         elif kind == 'course':
             self.notebook.set_current_page(7)
@@ -2791,7 +2856,12 @@ class DashboardWindow(Gtk.Window):
                 self.courses_page.focus_course(item['course_id'])
         elif kind == 'command':
             cmd = item.get('command')
-            if cmd == 'new_task':
+            if cmd == 'today_tasks':
+                self.tasks_page.show_today()
+            elif cmd == 'open_today_day':
+                self.notebook.set_current_page(9)
+                self.day_page.navigate(0)
+            elif cmd == 'new_task':
                 self._capture_task()
             elif cmd == 'new_assessment':
                 self.courses_page._edit_assessment()
@@ -3254,7 +3324,7 @@ class DashboardWindow(Gtk.Window):
                 response = dlg.run()
                 if response == Gtk.ResponseType.REJECT and current:
                     if worklog.pending_for(self.app.db, wid) != current:
-                        self.feedback('Reminder changed', 'Kept the newer reminder.')
+                        self.feedback('Booking changed', 'This booking changed. Review the new time.')
                         return
                     self.reversible('Reminder removed', {'appointments': ('work_id=?', (wid,))},
                                     lambda: worklog.clear_reminder(self.app.db, wid))
@@ -3283,7 +3353,7 @@ class DashboardWindow(Gtk.Window):
                                        'Choose another time or save again to keep it.')
                         continue
                     if wid and worklog.pending_for(self.app.db, wid) != current:
-                        self.feedback('Reminder changed', 'Kept the newer reminder.')
+                        self.feedback('Booking changed', 'This booking changed. Review the new time.')
                         return
                     now_state = (self.app.state.get('work_id'), self.app.state.get('start'), self.app.state.get('phase'))
                     if from_focus and now_state != open_state:

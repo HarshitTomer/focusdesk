@@ -1,6 +1,4 @@
-"""Quick Launcher (Ctrl+K) catalog, matching/scoring, filtering, and GTK3 dialog."""
-from collections import OrderedDict
-import datetime as dt
+"""GTK3 Quick Launcher (Ctrl+K) dialog; pure catalog and matching live in launcher_data.py."""
 import time
 
 import gi
@@ -9,375 +7,72 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gdk, Gtk, Pango
 
-import academics
-import academics_ui
-import goals
-import worklog
-
-
-_MAX_RECENT_SELECTIONS = 200
-_RECENT_SELECTIONS = OrderedDict()
-_SELECTION_SEQ = 0
-
-
-def _item_key(item):
-    """Return a stable identity key for a palette item, or None if unidentifiable."""
-    kind = item.get('kind')
-    if kind == 'work' and item.get('work_id') is not None:
-        return ('work', item['work_id'])
-    if kind == 'assessment' and item.get('assessment_id') is not None:
-        return ('assessment', item['assessment_id'])
-    if kind == 'goal' and item.get('goal_id') is not None:
-        return ('goal', item['goal_id'])
-    if kind == 'course' and item.get('course_id') is not None:
-        return ('course', item['course_id'])
-    if kind == 'command' and item.get('command') is not None:
-        return ('command', item['command'], item.get('page'))
-    ids = (
-        item.get('work_id'),
-        item.get('assessment_id'),
-        item.get('goal_id'),
-        item.get('course_id'),
-        item.get('command'),
-        item.get('page'),
-    )
-    if any(v is not None for v in ids):
-        return (kind,) + ids
-    return None
-
-
-def _record_selection(item):
-    """Record an explicit palette selection in memory to break equal-score ties."""
-    global _SELECTION_SEQ
-    key = _item_key(item)
-    if key is None:
-        return
-    _SELECTION_SEQ += 1
-    _RECENT_SELECTIONS[key] = _SELECTION_SEQ
-    _RECENT_SELECTIONS.move_to_end(key)
-    while len(_RECENT_SELECTIONS) > _MAX_RECENT_SELECTIONS:
-        _RECENT_SELECTIONS.popitem(last=False)
-
-
-def _selection_recency(item):
-    key = _item_key(item)
-    if key is None:
-        return 0
-    return _RECENT_SELECTIONS.get(key, 0)
-
-
-def _disambiguate_duplicates(items, work_meta):
-    """Surface course, due date, next step, and ID when titles collide."""
-    groups = {}
-    for idx, item in enumerate(items):
-        title_key = (item.get('title') or '').strip().casefold()
-        if title_key:
-            groups.setdefault(title_key, []).append(idx)
-    for idxs in groups.values():
-        if len(idxs) < 2:
-            continue
-        for idx in idxs:
-            if idx in work_meta:
-                course_tag, due_label, action_label, profile_text, goal_label, wait_label, outcome_label = work_meta[idx]
-                ordered = (course_tag, due_label, action_label, profile_text, goal_label, wait_label, outcome_label)
-                items[idx]['subtitle'] = ' · '.join(p for p in ordered if p)
-        by_sub = {}
-        for idx in idxs:
-            sub_key = (items[idx].get('subtitle') or '').strip().casefold()
-            by_sub.setdefault(sub_key, []).append(idx)
-        for sub_idxs in by_sub.values():
-            if len(sub_idxs) < 2:
-                continue
-            for idx in sub_idxs:
-                item = items[idx]
-                item_id = (
-                    item.get('work_id')
-                    if item.get('kind') == 'work'
-                    else item.get('assessment_id')
-                    if item.get('kind') == 'assessment'
-                    else item.get('goal_id')
-                    if item.get('kind') == 'goal'
-                    else item.get('course_id')
-                    if item.get('kind') == 'course'
-                    else None
-                )
-                if item_id is not None:
-                    sub = (item.get('subtitle') or '').strip()
-                    item['subtitle'] = f'{sub} · #{item_id}' if sub else f'#{item_id}'
-
-
-PALETTE_TABS = (
-    (0, 'Focus', 'Focus timer, ready plan, and today'),
-    (6, 'Timetable', 'Weekly class schedule and attendance'),
-    (7, 'Courses', 'Courses, syllabus topics, and assessments'),
-    (8, 'Tasks', 'Assignments, labs, readings, and deadlines'),
-    (5, 'Goals', 'Long-term study and habit goals'),
-    (2, 'Insights', 'Focus analytics and study comparisons'),
-    (3, 'Timeline', 'Activity log and daily timeline'),
-    (1, 'Rules', 'Blocked/allowed sites, apps, and behavior'),
-    (4, 'Setup', 'Build info, Wayland, guard, and browser status'),
-    (9, 'Day', 'Plan your day, repeating routines and open time'),
+from launcher_data import (
+    KIND_LABELS,
+    PALETTE_TABS,
+    _MAX_RECENT_SELECTIONS,
+    _RECENT_SELECTIONS,
+    _SELECTION_SEQ,
+    _disambiguate_duplicates,
+    _filter_palette,
+    _item_key,
+    _palette_match_score,
+    _record_selection,
+    _selection_recency,
+    due_text,
+    enter_hint,
+    palette_items,
 )
 
 
-def _palette_match_score(item, q, tokens):
-    """Return a sort rank for a palette item against query tokens, or None if unmatched."""
-    if not tokens:
-        return 0
-    q_norm = (q or '').strip().casefold()
-    q_compact = ''.join(tokens)
-    title = (item.get('title') or '').casefold()
-    label = (item.get('label') or '').casefold()
-    kind = item.get('kind') or ''
-    if 'course_code' in item:
-        code = (item.get('course_code') or '').strip().casefold()
-    else:
-        code = label.split(' · ', 1)[0].strip() if label else ''
-    code_exact = bool(code and (code == q_norm or code.replace(' ', '') == q_compact))
-    if title == q_norm:
-        return -2
-    if kind == 'course' and (code_exact or (label and label == q_norm)):
-        return -1
-    kind_text = f"{kind} {item.get('kind_label') or ''}".casefold()
-    haystack = ' '.join(part for part in (title, label, code, kind_text) if part)
-    if code_exact:
-        if title.startswith(q_norm):
-            return 0
-        if q_norm in title:
-            return 1
-        if all(tok in title for tok in tokens):
-            return 2
-        return 3
-    if all(tok in haystack for tok in tokens):
-        if title.startswith(q_norm):
-            return 4
-        if q_norm in title:
-            return 5
-        if all(tok in title for tok in tokens):
-            return 6
-        return 7
-    if len(tokens) == 1 and tokens[0] in haystack.replace(' ', ''):
-        return 8
+def _enclosing_scroll(widget):
+    """Return the nearest ancestor Gtk.ScrolledWindow, or None."""
+    node = widget
+    while node is not None:
+        if isinstance(node, Gtk.ScrolledWindow):
+            return node
+        node = node.get_parent()
     return None
 
 
-def palette_items(db, query='', phase=None, extended=False):
-    """Collect and fuzzy-filter Quick Launcher items across tasks, assessments, goals, courses, and commands."""
-    items = []
-    work_meta = {}
-    today_str = dt.date.today().isoformat()
-    courses = academics.all_courses(db, include_archived=False)
-    courses_by_id = {c['id']: c for c in courses}
-    course_by_goal = {}
-    for c in courses:
-        if c.get('goal_id') and c['goal_id'] not in course_by_goal:
-            course_by_goal[c['goal_id']] = c
-
-    assessments = academics.list_assessments(db)
-    prep_by_id = {a['work_id']: a for a in assessments if a.get('work_id')}
-    listed_work = set()
-    for w in worklog.list_work(db):
-        if w['archived']:
-            listed_work.add(w['id'])
-            continue
-        if w.get('outcome') == 'Done' or worklog.dismissed_occurrence(w):
-            continue
-        if w['course_id'] and w['course_id'] not in courses_by_id:
-            continue
-        if w.get('routine') and (w['routine'] == 'Usual routine' or w['study_date'] > today_str):
-            continue
-        listed_work.add(w['id'])
-        course = courses_by_id.get(w.get('course_id'))
-        course_tag = (
-            w.get('course_code')
-            or w.get('course_name')
-            or (academics.short_course(course) if course else '')
-            or ''
-        )
-        course_code = (w.get('course_code') or (course.get('code') if course else '') or '').strip()
-        goal_name = w.get('goal_name') or ''
-        label = ' · '.join(p for p in (course_tag, goal_name) if p and p != w['task'])
-        profile_text = 'Closed work' if w['profile'] == 'closed' else 'Research'
-        deadline = academics.effective_deadline(w, prep_by_id.get(w['id']))
-        due_label = academics_ui.due_text(deadline) if deadline else ''
-        goal_label = goal_name if goal_name != w['task'] else ''
-        wait_label = f"Waiting on · {w['waiting_on']}" if w.get('waiting_on') else ''
-        outcome_label = w.get('outcome') or ''
-        action_label = w.get('action') or ''
-        sub_parts = [p for p in (
-            profile_text,
-            due_label,
-            course_tag,
-            goal_label,
-            wait_label,
-            outcome_label,
-            action_label,
-        ) if p]
-        resource = (w.get('resource') or '').strip()
-        if not resource and course:
-            resource = (course.get('resource') or '').strip()
-        kind_code = w.get('kind') or ''
-        kind_label = academics_ui.KIND_LABELS.get(kind_code, 'Task')
-        if w['id'] in prep_by_id:
-            kind_label = 'Assessment prep'
-        work_meta[len(items)] = (
-            course_tag, due_label, action_label, profile_text, goal_label, wait_label, outcome_label,
-        )
-        items.append({
-            'kind': 'work',
-            'kind_label': kind_label,
-            'title': w['task'],
-            'label': label,
-            'course_code': course_code,
-            'subtitle': ' · '.join(sub_parts),
-            'resource': resource,
-            'profile': w.get('profile') or 'research',
-            'action': w.get('action') or '',
-            'work_id': w['id'],
-            'assessment_id': None,
-            'goal_id': w.get('goal_id'),
-            'course_id': w.get('course_id'),
-            'command': None,
-            'page': None,
-        })
-
-    for a in assessments:
-        if a.get('work_id') in listed_work or a.get('score') is not None or a.get('work_outcome') == 'Done':
-            continue
-        if a.get('course_id') not in courses_by_id:
-            continue
-        if a.get('due_day') and a['due_day'] < today_str:
-            continue
-        course = courses_by_id[a['course_id']]
-        course_tag = a.get('course_code') or a.get('course_name') or academics.short_course(course)
-        title = f"{course_tag} · {a['title']}" if course_tag else a['title']
-        due_str = f"{a['due_day']} {a['due_time']}".strip() if a.get('due_day') else 'No date'
-        items.append({
-            'kind': 'assessment',
-            'kind_label': 'Assessment',
-            'title': title,
-            'label': academics.course_label(course),
-            'course_code': (a.get('course_code') or course.get('code') or '').strip(),
-            'subtitle': ' · '.join(p for p in (a.get('kind') or 'Assessment', due_str, course_tag) if p),
-            'resource': (course.get('resource') or '').strip(),
-            'profile': 'research',
-            'action': f"Review syllabus and solve one past problem for {a['title']}",
-            'work_id': None,
-            'assessment_id': a['id'],
-            'goal_id': course.get('goal_id'),
-            'course_id': a['course_id'],
-            'command': None,
-            'page': None,
-        })
-
-    for g in goals.all_goals(db):
-        if g.get('archived'):
-            continue
-        course = course_by_goal.get(g['id'])
-        label = academics.course_label(course) if course else f"{g['period'].title()} goal"
-        sub_parts = [f"{g['period'].title()} · {g['target']} {g['unit']}"]
-        if g.get('action'):
-            sub_parts.append(g['action'])
-        items.append({
-            'kind': 'goal',
-            'kind_label': 'Goal',
-            'title': g['name'],
-            'label': label,
-            'course_code': (course.get('code') or '').strip() if course else '',
-            'subtitle': ' · '.join(sub_parts),
-            'resource': (course.get('resource') or '').strip() if course else '',
-            'profile': 'research',
-            'action': g.get('action') or '',
-            'work_id': None,
-            'assessment_id': None,
-            'goal_id': g['id'],
-            'course_id': course['id'] if course else None,
-            'command': None,
-            'page': None,
-        })
-
-    for c in courses:
-        label = academics.short_course(c)
-        sub_parts = [p for p in (c.get('term'), c.get('instructor'), c.get('room')) if p]
-        sub_parts.append('Jump to course')
-        items.append({
-            'kind': 'course',
-            'kind_label': 'Course',
-            'title': academics.course_label(c),
-            'label': label,
-            'course_code': (c.get('code') or '').strip(),
-            'subtitle': ' · '.join(sub_parts),
-            'resource': (c.get('resource') or '').strip(),
-            'profile': 'research',
-            'action': '',
-            'work_id': None,
-            'assessment_id': None,
-            'goal_id': c.get('goal_id'),
-            'course_id': c['id'],
-            'command': None,
-            'page': None,
-        })
-
-    commands = [
-        ('New task', 'Capture a task  ·  Ctrl+N', 'new_task', None),
-        ('New assessment', 'Add a quiz, exam or assessment', 'new_assessment', None),
-        ('New course by slot', 'Choose an IITB timetable slot', 'new_course', None),
-    ]
-    if phase in (None, 'ready'):
-        commands.append(('Start focus', 'Start a focus session with the current task', 'start_focus', None))
-    if phase in (None, 'ready', 'break'):
-        commands.append(('Start Next Up', 'Fit before class  ·  Ctrl+Shift+Enter', 'start_next', None))
-    if phase == 'focus' or (phase == 'break' and not extended):
-        desc = 'Add 5 minutes to the active focus session' if phase == 'focus' else 'Extend focus by 5 minutes from break'
-        commands.append(('Extend +5 min', desc, 'extend_5', None))
-    if phase in ('focus', 'paused'):
-        caption = 'Resume focus' if phase == 'paused' else 'Pause focus'
-        commands.append((caption, 'Timer and blocking  ·  Ctrl+Space', 'toggle_focus', None))
-        commands.append(('End session early', 'Release focus rules and end the session', 'end_early', None))
-    if phase in ('focus', 'paused'):
-        commands.extend([('Switch task', 'Save elapsed time and start another task', 'switch_task', None),
-                         ('Make it smaller', 'Edit your next action', 'smaller', None)])
-    elif phase == 'break':
-        commands.append(('End break', 'Return to Focus', 'end_break', None))
-    commands.append(('Park a thought', 'Save an idea for later without switching tasks', 'park_thought', None))
-    for page_idx, tab_name, tab_desc in PALETTE_TABS:
-        commands.append((f'Switch to {tab_name}', tab_desc, 'switch_tab', page_idx))
-
-    for title, subtitle, cmd, page_idx in commands:
-        items.append({
-            'kind': 'command',
-            'kind_label': 'Command',
-            'title': title,
-            'label': '',
-            'course_code': '',
-            'subtitle': subtitle,
-            'resource': '',
-            'profile': 'research',
-            'action': '',
-            'work_id': None,
-            'assessment_id': None,
-            'goal_id': None,
-            'course_id': None,
-            'command': cmd,
-            'page': page_idx,
-        })
-
-    _disambiguate_duplicates(items, work_meta)
-    return _filter_palette(items, query)
+def _capture_focus_state(parent):
+    """Snapshot focused widget, editable selection/cursor, and enclosing scroll position."""
+    prior_focus = parent.get_focus() if parent is not None else None
+    if prior_focus is None:
+        return None
+    editable_state = None
+    if isinstance(prior_focus, Gtk.Editable):
+        try:
+            bounds = prior_focus.get_selection_bounds()
+        except Exception:
+            bounds = ()
+        try:
+            cursor = prior_focus.get_position()
+        except Exception:
+            cursor = None
+        editable_state = (bounds, cursor)
+    scroll = _enclosing_scroll(prior_focus)
+    scroll_pos = scroll.get_vadjustment().get_value() if scroll is not None else None
+    return (prior_focus, editable_state, scroll, scroll_pos)
 
 
-def _filter_palette(items, query):
-    q = (query or '').strip().casefold()
-    tokens = q.split()
-    if not tokens:
-        return items
-    scored = []
-    for idx, item in enumerate(items):
-        score = _palette_match_score(item, q, tokens)
-        if score is not None:
-            scored.append((score, -_selection_recency(item), idx, item))
-    scored.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
-    return [entry[3] for entry in scored]
+def _restore_focus_state(snapshot):
+    if not snapshot:
+        return
+    prior_focus, editable_state, scroll, scroll_pos = snapshot
+    if hasattr(prior_focus, 'in_destruction') and prior_focus.in_destruction():
+        return
+    if not prior_focus.get_mapped():
+        return
+    prior_focus.grab_focus()
+    if editable_state is not None and isinstance(prior_focus, Gtk.Editable):
+        bounds, cursor = editable_state
+        if bounds and len(bounds) == 2:
+            prior_focus.select_region(bounds[0], bounds[1])
+        elif cursor is not None:
+            prior_focus.set_position(cursor)
+    if scroll is not None and scroll_pos is not None:
+        scroll.get_vadjustment().set_value(scroll_pos)
 
 
 def open_palette_dialog(
@@ -392,7 +87,7 @@ def open_palette_dialog(
     clear_children,
 ):
     """Build, populate, and display the Quick Launcher dialog; return it."""
-    prior_focus = parent.get_focus() if parent is not None else None
+    focus_snapshot = _capture_focus_state(parent)
     dlg = Gtk.Dialog(title='Quick Launcher', transient_for=parent, modal=True)
     dlg.set_default_size(580, 420)
     dlg.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
@@ -419,6 +114,7 @@ def open_palette_dialog(
         Gtk.Label(label='Enter: start / run  ·  Shift+Enter: open link  ·  ↑↓: move  ·  Esc: close', xalign=0),
         'fd-muted',
     )
+    hint.set_ellipsize(Pango.EllipsizeMode.END)
     area.pack_start(hint, False, False, 0)
 
     batch = 40
@@ -434,6 +130,21 @@ def open_palette_dialog(
         state = app.state
         return (state.get('phase', 'ready'), bool(state.get('extended')), state.get('start'),
                 app.db.total_changes, int(time.time() // 60))
+
+    def update_hint(item=None):
+        if item is None:
+            idx = selected_index()
+            item = rendered_items[idx] if 0 <= idx < len(rendered_items) else None
+        action_text = enter_hint(
+            item,
+            phase=app.state.get('phase'),
+            active_work_id=app.state.get('work_id'),
+        )
+        parts = [f'Enter: {action_text}']
+        if item and item.get('resource'):
+            parts.append('Shift+Enter: open link')
+        parts.extend(('↑↓: move', 'Esc: close'))
+        hint.set_text('  ·  '.join(parts))
 
     def populate(*, preserve_selection=False):
         nonlocal catalog, revision, automatic_row, first, pending_scroll
@@ -468,6 +179,7 @@ def open_palette_dialog(
             row.add(empty)
             listbox.add(row)
             listbox.show_all()
+            update_hint(None)
             return
         target_idx = None
         if prev_item is not None:
@@ -488,6 +200,7 @@ def open_palette_dialog(
         if not restored:
             automatic_row = row
         select(row)
+        update_hint(matches[target_idx])
 
     def render_more(*, backwards=False):
         nonlocal first
@@ -581,6 +294,14 @@ def open_palette_dialog(
         elif target >= first + len(rendered_items):
             render_more()
         select(listbox.get_row_at_index(target - first))
+        update_hint(matches[target])
+
+    def on_row_selected(_lb, row):
+        if row is None:
+            update_hint(None)
+            return
+        idx = row.get_index()
+        update_hint(rendered_items[idx] if 0 <= idx < len(rendered_items) else None)
 
     closed_for_action = False
     focus_restored = False
@@ -590,8 +311,7 @@ def open_palette_dialog(
         if focus_restored or closed_for_action:
             return
         focus_restored = True
-        if prior_focus is not None and not (hasattr(prior_focus, 'in_destruction') and prior_focus.in_destruction()) and prior_focus.get_mapped():
-            prior_focus.grab_focus()
+        _restore_focus_state(focus_snapshot)
 
     def cancel_dialog():
         dlg.destroy()
@@ -662,6 +382,7 @@ def open_palette_dialog(
     dlg.connect('key-press-event', on_key)
     dlg.connect('response', on_response)
     listbox.connect('row-activated', on_row_activated)
+    listbox.connect('row-selected', on_row_selected)
 
     populate()
     dlg.show_all()

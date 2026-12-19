@@ -235,6 +235,106 @@ class LauncherFindingWorkTests(unittest.TestCase):
                 dlg.destroy()
             parent.destroy()
 
+    def test_dialog_enter_hint_bidirectional_paging_and_escape_restores_selection_and_scroll(self):
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+
+        parent = Gtk.Window()
+        parent.set_default_size(400, 120)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        spacer_top = Gtk.Box()
+        spacer_top.set_size_request(100, 260)
+        source_entry = Gtk.Entry()
+        source_entry.set_text('Draft query')
+        spacer_bot = Gtk.Box()
+        spacer_bot.set_size_request(100, 260)
+        vbox.pack_start(spacer_top, False, False, 0)
+        vbox.pack_start(source_entry, False, False, 0)
+        vbox.pack_start(spacer_bot, False, False, 0)
+        scroller.add(vbox)
+        parent.add(scroller)
+        parent.show_all()
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        scroller.get_vadjustment().set_value(140.0)
+        source_entry.grab_focus()
+        source_entry.select_region(2, 7)
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+
+        items = [
+            {
+                'kind': 'work', 'kind_label': 'Task', 'title': f'Item {i:02d}',
+                'label': '', 'course_code': '', 'subtitle': '', 'work_id': i + 1,
+                'resource': 'https://example.org' if i == 1 else '',
+                'reminder_key': 'k1' if i == 0 else None,
+                'reminder_minutes': 90 if i == 0 else None,
+                'reminder_is_current': i == 0,
+            }
+            for i in range(65)
+        ]
+        app = SimpleNamespace(state={}, db=SimpleNamespace(total_changes=1))
+        collect = MagicMock(side_effect=lambda *_a, **_k: [dict(it) for it in items])
+        dlg = launcher.open_palette_dialog(
+            parent,
+            app,
+            collect_items=collect,
+            open_uri=lambda _u: None,
+            execute_item=lambda _i: None,
+            styled=lambda w, _c: w,
+            clear_children=lambda c: [c.remove(ch) for ch in c.get_children()],
+        )
+        try:
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            search = _find_widgets(dlg, Gtk.Entry)[0]
+            listbox = _find_widgets(dlg, Gtk.ListBox)[0]
+            labels = _find_widgets(dlg, Gtk.Label)
+            hint_lbl = next(l for l in labels if l.get_text().startswith('Enter:'))
+
+            # Initial row 0 shows reminder enter hint.
+            self.assertIn('start 90 min reminder', hint_lbl.get_text())
+            self.assertNotIn('Shift+Enter', hint_lbl.get_text())
+
+            # Moving down to row 1 updates hint to include Shift+Enter open link.
+            down = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            down.keyval = Gdk.KEY_Down
+            down.state = 0
+            search.emit('key-press-event', down)
+            self.assertIn('start timer', hint_lbl.get_text())
+            self.assertIn('Shift+Enter: open link', hint_lbl.get_text())
+
+            # Page forward past initial batch of 40, then page back toward 0.
+            pgdn = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            pgdn.keyval = Gdk.KEY_Page_Down
+            pgdn.state = 0
+            pgup = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            pgup.keyval = Gdk.KEY_Page_Up
+            pgup.state = 0
+            for _ in range(10):
+                search.emit('key-press-event', pgdn)
+            self.assertGreaterEqual(len(listbox.get_children()), 41)
+            for _ in range(10):
+                search.emit('key-press-event', pgup)
+            self.assertIn('Item 00', [l.get_text() for l in _find_widgets(listbox.get_selected_row(), Gtk.Label)])
+            self.assertEqual(collect.call_count, 1)
+
+            # Escape restores source entry focus, selection bounds, and scroll value.
+            esc = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            esc.keyval = Gdk.KEY_Escape
+            esc.state = 0
+            search.emit('key-press-event', esc)
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            self.assertEqual(source_entry.get_selection_bounds(), (2, 7))
+            self.assertAlmostEqual(scroller.get_vadjustment().get_value(), 140.0, delta=2.0)
+        finally:
+            if dlg.get_visible():
+                dlg.destroy()
+            parent.destroy()
+
 
 if __name__ == '__main__':
     unittest.main()

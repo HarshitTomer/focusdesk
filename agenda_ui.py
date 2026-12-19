@@ -139,7 +139,7 @@ class DayPage(Gtk.Box):
         card.get_style_context().add_class('fd-card')
         card.add(label(f'Routine suggestion · {scope}', 'fd-section'))
         card.add(label('\n'.join(lines), 'fd-goal-line'))
-        card.add(label('Planner reason · ' + item['reason']))
+        card.add(label('Connected planner reason · ' + item['reason']))
 
         def decide(approve):
             if planner.decide_routine(self.app, pid, approve):
@@ -286,7 +286,8 @@ class DayPage(Gtk.Box):
         if current:
             row.get_style_context().add_class('fd-day-current')
         clock = stack(2)
-        clock.set_size_request(65, -1)
+        clock.get_style_context().add_class('fd-day-time')
+        clock.set_size_request(68, -1)
         clock.set_valign(Gtk.Align.START)
         start_lbl = Gtk.Label(label=row_data['start_text'], xalign=0)
         start_lbl.get_style_context().add_class('fd-goal-line')
@@ -294,6 +295,10 @@ class DayPage(Gtk.Box):
         end_lbl.get_style_context().add_class('fd-muted')
         clock.add(start_lbl)
         clock.add(end_lbl)
+        if current and kind != 'gap':
+            now_badge = Gtk.Label(label='Now', xalign=0)
+            now_badge.get_style_context().add_class('fd-goal-line')
+            clock.add(now_badge)
         row.pack_start(clock, False, False, 0)
         text = stack(3)
         row.pack_start(text, True, True, 0)
@@ -305,12 +310,19 @@ class DayPage(Gtk.Box):
         event = row_data['event']
         block, appt, slot = event.get('block'), event.get('appointment'), event.get('slot')
         title = label(row_data['title'], 'fd-goal-line')
+        title.set_lines(2)
+        title.set_ellipsize(Pango.EllipsizeMode.END)
         text.add(title)
-        meta = list(row_data['boundary_notes'])
+        meta = []
+        meta.extend(row_data['boundary_notes'])
         if row_data['conflict']:
-            meta.append('Overlaps')
+            meta.append(row_data.get('conflict_text') or 'Overlaps')
+        if row_data.get('planner_owned'):
+            meta.append('Connected planner')
         if kind == 'class':
             occ = event['occurrence']
+            if row_data.get('travel_text'):
+                meta.append(row_data['travel_text'])
             meta.extend([row_data['label'], occ['kind'], occ['room']])
             if row_data['leave_by'] is not None:
                 meta.append(f"Leave by {row_data['leave_by']:%H:%M}")
@@ -347,6 +359,11 @@ class DayPage(Gtk.Box):
                 meta.append('Goal · ' + row_data['goal_name'])
             if row_data['needs_review']:
                 row.add(button('Review', self._open_review, 'fd-mini'))
+            elif current and row_data['can_start']:
+                row.add(button(f"Start {row_data['duration_minutes']} min",
+                               lambda: self.act(event, 'requested', day=row_day), 'fd-pill-active'))
+            elif not current and row_data.get('movable') and start.date() >= now.date() and not row_data['continued']:
+                row.add(button('Move…', lambda: self.move(event, day=row_day), 'fd-mini'))
             elif row_data['can_start']:
                 row.add(button(f"Start {row_data['duration_minutes']} min",
                                lambda: self.act(event, 'requested', day=row_day), 'fd-pill-active'))
@@ -361,33 +378,43 @@ class DayPage(Gtk.Box):
         if row_data['continued'] and kind in ('focus', 'fixed', 'break'):
             row.add(button('Previous day', lambda: self.navigate(-1), 'fd-mini'))
         if start.date() >= now.date() and not row_data['continued']:
-            movable = kind == 'focus' and (block or (appt and '/' not in appt['key']))
-            if movable and row_data['conflict']:
-                row.add(button('Move…', lambda: self.move(event, day=row_day), 'fd-mini'))
+            movable = bool(row_data.get('movable'))
+            has_primary_move = bool(kind == 'focus' and not row_data['needs_review'] and not current and movable)
             if block:
                 repeating = bool(block['weekdays'])
+                if kind == 'focus' and not current and row_data['can_start']:
+                    actions.append((f"Start early · {row_data['duration_minutes']} min",
+                                    lambda: self.act(event, 'requested', day=row_day)))
                 if repeating:
                     actions.append(('Edit this day only', lambda: self.edit(block=block, single=True)))
-                if movable and not row_data['conflict']:
+                if movable and not has_primary_move:
                     actions.append(('Move…', lambda: self.move(event, day=row_day)))
-                actions.append(('Edit from this day' if repeating else 'Edit', lambda: self.edit(block=block)))
+                actions.append(('Edit future repeats' if repeating else 'Edit', lambda: self.edit(block=block)))
                 if repeating:
-                    actions.append(('Skip this day', lambda: self.remove(block, start.date(), False)))
+                    actions.append(('Skip this occurrence', lambda: self.remove(block, start.date(), False)))
                 actions.append(('End from this day' if repeating else 'Remove',
                                 lambda: self.remove(block, start.date(), True)))
             elif kind == 'focus':
+                if not current and row_data['can_start']:
+                    actions.append((f"Start early · {row_data['duration_minutes']} min",
+                                    lambda: self.act(event, 'requested', day=row_day)))
                 if appt and '/' not in appt['key']:
-                    actions.append(('Reschedule', lambda: self.reschedule(event, day=row_day)))
-                    if movable and not row_data['conflict']:
+                    actions.append(('Reschedule…', lambda: self.reschedule(event, day=row_day)))
+                    if movable and not has_primary_move:
                         actions.append(('Move…', lambda: self.move(event, day=row_day)))
-                actions.append(('Skip occurrence', lambda: self.act(event, 'skipped', day=row_day)))
+                actions.append(('Skip this occurrence', lambda: self.act(event, 'skipped', day=row_day)))
         if actions:
             row.add(action_menu('•••', actions, description=f"Options for {row_data['title']}"))
         return row
 
-    def _stale(self):
+    def _jump_to_day(self, target_day):
+        self.win.notebook.set_current_page(9)
+        self.selected = None if target_day == dt.date.today() else target_day
         self.refresh()
-        self.win.feedback('Plan changed', 'Check the updated times before continuing.')
+
+    def _stale(self, message='Check the updated times before continuing.'):
+        self.refresh()
+        self.win.feedback('Plan changed', message)
 
     def _live_event(self, event, now, day=None):
         target_day = day if day is not None else self.day
@@ -451,20 +478,25 @@ class DayPage(Gtk.Box):
         target_day = day if day is not None else event['start'].date()
         live = self._live_event(event, dt.datetime.now(), day=target_day)
         if not live:
-            self._stale()
+            self._stale('This booking changed. Review the new time.')
             return
         if live.get('block'):
             self.edit(block=live['block'], single=True, start=suggested, moving=live)
         else:
             item = worklog.get(self.db, live['appointment']['work_id'])
             if not item:
-                self._stale()
+                self._stale('This booking changed. Review the new time.')
                 return
             saved = self.win._reminder_dialog(item, suggested=suggested)
             if saved:
                 if saved.date() != self.day:
                     self.navigate((saved.date() - self.day).days)
-                self.win.feedback('Reminder saved', f'{saved:%a %d %b · %H:%M}')
+                self.win.feedback(
+                    'Reminder saved',
+                    f'{saved:%a %d %b · %H:%M}',
+                    action_label='View day',
+                    action=lambda d=saved.date(): self._jump_to_day(d),
+                )
 
     def show_classes(self, day):
         today = dt.date.today()
@@ -522,24 +554,48 @@ class DayPage(Gtk.Box):
                 start = agenda.at(self.day, '09:00')
         heading = 'Edit this day only' if single else 'Edit plan' if block else 'Plan time'
         dialog = Gtk.Dialog(title=heading, transient_for=self.win, modal=True)
-        dialog.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save plan', Gtk.ResponseType.OK)
+        dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+        save_btn = dialog.add_button('Save plan', Gtk.ResponseType.OK)
+        save_btn.get_style_context().add_class('suggested-action')
         dialog.set_default_response(Gtk.ResponseType.OK)
         area = stack(10)
         area.set_border_width(16)
         wrap_dialog_content(dialog, area)
-        kind = options([('focus', 'Focus task · reminder only'), ('fixed', 'Fixed commitment · no timer'),
-                        ('break', 'Break · no timer')], block['kind'] if block else 'focus')
+        task_choices = agenda.plan_task_choices(self.db) if not block else []
+        tasks = {w['id']: w for w in task_choices}
+        pending_snapshots = {w['id']: w.get('pending') for w in task_choices}
+        if block:
+            mode_entries = [('focus', 'Focus task · reminder only'),
+                            ('fixed', 'Fixed commitment · no timer'),
+                            ('break', 'Break · no timer')]
+            default_mode = block['kind']
+        else:
+            mode_entries = []
+            if task_choices:
+                mode_entries.append(('existing', 'Existing task'))
+            mode_entries.extend([
+                ('focus', 'New task · reminder only'),
+                ('fixed', 'Fixed commitment · no timer'),
+                ('break', 'Break · no timer'),
+            ])
+            default_mode = 'existing' if (size is not None and task_choices) else 'focus'
+        kind = options(mode_entries, default_mode)
         area.add(kind)
         title = Gtk.Entry(placeholder_text='e.g. CP practice, lab meeting or snacks', activates_default=True)
         title.set_text(block['title'] if block else '')
         area.add(title)
-        courses = {c['id'] for c in academics.all_courses(self.db, include_archived=False)}
-        tasks = {w['id']: w for w in academics.list_tasks(self.db, include_done=False)
-                 if not w['waiting_on'] and w['decision'] not in worklog.PENDING_DECISIONS
-                 and (not w['course_id'] or w['course_id'] in courses)}
-        link = options([('0', 'New task')] + [(str(wid), ' · '.join(filter(None, (
-            f'#{wid}', w['course_code'], w['task'], w['action'])))[:55]) for wid, w in tasks.items()], '0')
+        def task_caption(w):
+            base = ' · '.join(filter(None, (f"#{w['id']}", w['course_code'], w['task'], w['action'])))[:50]
+            pend = pending_snapshots.get(w['id'])
+            if pend:
+                when_p = dt.datetime.fromtimestamp(pend['due'])
+                return f'{base} (booked {when_p:%d %b %H:%M})'
+            return base
+        link = options([(str(w['id']), task_caption(w)) for w in task_choices],
+                       str(task_choices[0]['id']) if task_choices else '0')
         area.add(link)
+        booking_note = label('', 'fd-goal-line')
+        area.add(booking_note)
         date = DatePicker(start.date().isoformat())
         clock = TimePicker(start.strftime('%H:%M'))
         length = Gtk.SpinButton.new_with_range(1, 1440, 5)
@@ -572,21 +628,71 @@ class DayPage(Gtk.Box):
         area.add(hint)
         error = label('', 'fd-badge-warn')
         area.add(error)
+        suggestions_box = stack(4)
+        area.add(suggestions_box)
+
+        def clear_suggestions():
+            for child in suggestions_box.get_children():
+                child.destroy()
+            suggestions_box.hide()
+
+        def show_suggestions(suggested_times, mins):
+            clear_suggestions()
+            if not suggested_times:
+                return
+            suggestions_box.add(label('Suggested openings:', 'fd-muted'))
+            for choice in suggested_times:
+                end_opt = choice + dt.timedelta(minutes=mins)
+                end_text = '24:00' if end_opt.date() > choice.date() else f'{end_opt:%H:%M}'
+
+                def apply_choice(c=choice):
+                    date.set_text(c.date().isoformat())
+                    clock.set_text(c.strftime('%H:%M'))
+                    error.set_text('')
+                    clear_suggestions()
+
+                btn = button(f'{choice:%a %d %b · %H:%M}–{end_text}', apply_choice, 'fd-pill')
+                btn.get_child().set_xalign(0)
+                suggestions_box.add(btn)
+            suggestions_box.show_all()
+
+        def selected_existing():
+            if block or kind.get_active_id() != 'existing':
+                return None
+            raw = link.get_active_id()
+            return tasks.get(int(raw)) if raw and raw.isdigit() else None
 
         def sync(*_):
-            focus = kind.get_active_id() == 'focus'
-            once = repeat.get_active_id() == 'once'
-            repeat.set_visible(not single)
-            days.set_visible(repeat.get_active_id() == 'custom')
-            link.set_visible(focus and once and bool(tasks) and not block)
-            linked = link.get_visible() and link.get_active_id() != '0'
-            title.set_visible(not linked)
-            profile.set_visible(focus and not linked)
-            goal.set_visible(focus and not linked and bool(active_goals))
+            raw_kind = kind.get_active_id()
+            existing = raw_kind == 'existing'
+            focus = raw_kind in ('focus', 'existing')
+            once = existing or repeat.get_active_id() == 'once'
+            repeat.set_visible(not single and not existing)
+            days.set_visible(not existing and repeat.get_active_id() == 'custom')
+            link.set_visible(existing and bool(tasks))
+            linked = selected_existing()
+            title.set_visible(not existing)
+            profile.set_visible(raw_kind == 'focus')
+            goal.set_visible(raw_kind == 'focus' and bool(active_goals))
+            booking_note.hide()
+            save_btn.set_label('Save plan')
             if linked:
-                item = tasks[int(link.get_active_id())]
-                mode = 'Closed work' if item['profile'] == 'closed' else 'Research'
-                hint.set_text(f"{mode} · {item['action'] or item['task']}")
+                pend = pending_snapshots.get(linked['id'])
+                mode = 'Closed work' if linked['profile'] == 'closed' else 'Research'
+                if pend:
+                    p_start = dt.datetime.fromtimestamp(pend['due'])
+                    p_mins = pend['minutes'] or self.app.cfg['minutes']
+                    p_range = agenda.format_clock_range(p_start, p_start + dt.timedelta(minutes=p_mins),
+                                                        today=dt.date.today(), include_day=False)
+                    if '/' in pend['key']:
+                        booking_note.set_text(
+                            f'Repeating/routine booking on {p_start:%a %d %b} · {p_range} · edit it on Day instead.')
+                        save_btn.set_label('Save plan')
+                    else:
+                        booking_note.set_text(f'Currently booked {p_start:%a %d %b} · {p_range} · {p_mins} min')
+                        save_btn.set_label('Move existing reminder')
+                    booking_note.show()
+                hint.set_text(f"{mode} · {linked['action'] or linked['task']}")
             elif goal.get_visible() and goal.get_active_id() != '0':
                 hint.set_text('Counts toward this goal. Replaces its reminder on planned days and stays quiet once met.')
             elif focus:
@@ -594,12 +700,13 @@ class DayPage(Gtk.Box):
             else:
                 hint.set_text('Reserves time in Next Up and Study plan. No timer or alert.')
             error.set_text('')
+            clear_suggestions()
 
         for control in (kind, repeat, link, goal):
             control.connect('changed', sync)
         dialog.show_all()
         sync()
-        title.grab_focus()
+        (link if kind.get_active_id() == 'existing' else title).grab_focus()
         confirmed = None
         try:
             while dialog.run() == Gtk.ResponseType.OK:
@@ -614,16 +721,17 @@ class DayPage(Gtk.Box):
                     when = agenda.at(day, clock.get_text())
                     minutes = length.get_value_as_int()
                     end = when + dt.timedelta(minutes=minutes)
-                    key = repeat.get_active_id()
+                    raw_kind = kind.get_active_id()
+                    linked = selected_existing()
+                    category = 'focus' if raw_kind in ('focus', 'existing') else raw_kind
+                    key = 'once' if raw_kind == 'existing' else repeat.get_active_id()
                     weekdays = {'daily': list(range(7)), 'weekdays': list(range(5)),
                                 'once': [], 'custom': [i for i, c in enumerate(checks) if c.get_active()]}[key]
-                    linked = tasks.get(int(link.get_active_id())) if link.get_visible() else None
                     gid = (int(goal.get_active_id() or 0) or None) if goal.get_visible() else None
                     name = linked['task'] if linked else title.get_text().strip()
                     if gid and not name:
                         name = active_goals[gid]['name']
                     mode = linked['profile'] if linked else profile.get_active_id()
-                    category = kind.get_active_id()
                     if not name:
                         raise ValueError('Enter a name for this time.')
                     if day < dt.date.today() or (block and day < original):
@@ -641,34 +749,60 @@ class DayPage(Gtk.Box):
                         raise ValueError('Choose a future time for a reminder.')
                     if category == 'focus' and minutes > 360:
                         raise ValueError('Focus timers can last up to 360 minutes.')
-                    if linked and (worklog.pending_for(self.db, linked['id']) or not self.app._eligible_work(linked['id'])):
-                        raise ValueError('Task changed. Reopen the planner to see current choices.')
-                    conflict = agenda.first_conflict(self.db, self.app.cfg, self.app.state, when, minutes,
-                                                     weekdays, block and block['id'], original if single else None, gid)
-                    if conflict:
+                    old_pending = None
+                    if linked:
+                        if not self.app._eligible_work(linked['id']):
+                            raise ValueError('This booking changed. Review the new time.')
+                        old_pending = pending_snapshots.get(linked['id'])
+                        cur_pending = worklog.pending_for(self.db, linked['id'])
+                        if cur_pending != old_pending:
+                            pending_snapshots[linked['id']] = cur_pending
+                            sync()
+                            error.set_text('This booking changed. Review the new time.')
+                            continue
+                        if old_pending and '/' in old_pending['key']:
+                            raise ValueError('Repeating/routine bookings must be edited on Day to keep the series intact.')
+                    fit = agenda.gap_fit_suggestions(
+                        self.db, self.app.cfg, self.app.state, when, minutes,
+                        weekdays=weekdays,
+                        ignore_block=block and block['id'],
+                        single_day=original if single else None,
+                        goal_id=gid,
+                        ignore_key=old_pending['key'] if old_pending else None,
+                    )
+                    if not fit['fits']:
+                        conflict = fit['conflict']
                         signature = (when, minutes, name, category, tuple(weekdays), conflict['title'], conflict['start'])
                         if confirmed != signature:
                             confirmed = signature
                             note = ''
                             if category == 'focus' and conflict['kind'] in ('sleep', 'meal', 'fixed', 'break', 'class'):
                                 note = 'Reminders during quiet time stay in the log. '
-                            error.set_text(f"Overlaps {conflict['title']} on {conflict['start']:%a %d %b}. "
-                                           f'{note}Adjust the time or save again to keep both.')
+                            error.set_text(f"{fit['conflict_text']}. "
+                                           f'{note}Adjust the time, pick an opening below, or save again to keep both.')
+                            show_suggestions(fit['options'], minutes)
                             continue
                     if moving and not self._live_event(moving, dt.datetime.now()):
-                        self._stale()
+                        self._stale('This booking changed. Review the new time.')
                         return
                     with self.db:
                         if block:
                             agenda.remove_block(self.db, block['id'], original, series=not single)
                         if category == 'focus' and not weekdays and not gid:
                             wid = linked['id'] if linked else worklog.create(self.db, name, mode, source='plan')
-                            worklog.book(self.db, wid, int(when.timestamp()), False, minutes=minutes)
+                            auto = bool(old_pending['automatic']) if old_pending else False
+                            worklog.book(self.db, wid, int(when.timestamp()), auto, minutes=minutes, commit=False)
                         else:
-                            agenda.save_block(self.db, day, name, clock.get_text(), minutes, category, weekdays, mode, gid)
+                            agenda.save_block(self.db, day, name, clock.get_text(), minutes, category, weekdays, mode, gid, commit=False)
                     self.selected = day if day != dt.date.today() else None
                     self.win.refresh_all()
-                    self.win.feedback('Plan saved', f'{day:%a %d %b} · {when:%H:%M}–{end:%H:%M}')
+                    title_msg = 'Reminder moved' if old_pending else 'Plan saved'
+                    self.win.feedback(
+                        title_msg,
+                        f'{day:%a %d %b} · {when:%H:%M}–{end:%H:%M}',
+                        action_label='View day',
+                        action=lambda d=day: self._jump_to_day(d),
+                    )
                     return
                 except (ValueError, OverflowError) as exc:
                     error.set_text(str(exc) if 'isoformat' not in str(exc) else 'Check the date and start time.')
