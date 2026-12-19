@@ -65,9 +65,27 @@ The added permission shares schedule titles, recent effort, goal trends and asse
 
 ### One-time Muse prompt
 
-> Update the existing Focusdesk connector using our private Tailscale connection and vault entry. Fetch GET /v1/guide again and retain edition 2. Check /v1/context for outlook, review, reserve, reschedule and release. Test the two reads and report any missing permission. Follow the Day manager instructions. Keep a rolling 12-week plan for my research, competitive programming and coursework. Use my existing goals and calendar. Show me the first weekly priorities before creating new milestones.
+> Update the existing Focusdesk connector using our private Tailscale connection and vault entry. Fetch GET /v1/guide again and retain edition 3. Check /v1/context for outlook, review, reserve, reschedule and release. Test the two reads and report any missing permission. Follow the Day manager instructions. Keep a rolling 12-week plan for my research, competitive programming and coursework. Use my existing goals and calendar. Show me the first weekly priorities before creating new milestones.
 >
 > Schedule morning planning at 8 AM, a quiet conflict check at 1 PM and an evening review at 9 PM Asia/Kolkata. Fold weekly planning into Sunday evening. Update existing jobs instead of duplicating them. You may create and adjust flexible Focusdesk tasks, reminders and breaks for agreed priorities. Protect my strongest research window and aim for 30 minutes of CP before 2 PM on practice days. Ask before changing anything I scheduled, using Trash, changing outcomes or adding new commitments. Leave my external calendar unchanged. Verify saved changes and tell me which jobs are actually active.
+
+## Give Muse long-term planning access
+
+After finishing your current timer, update to 1.12.0 or later with `git pull --ff-only origin main` and `bash install.sh`. Keep the existing private Serve route and management credential. Under **Settings → Setup & version → Connected planners → rest:manage**, enable the options you want.
+
+- **Create and edit goals and reminder times** allows changing nonautomatic goals, including existing targets.
+- **Manage courses, class times, assessments and prep tasks** allows access to course details, class slots and assessment deadlines, including linked preparation tasks. It excludes grades and attendance.
+- **Plan and revise recurring Day routines** permits creating, revising and ending planner-created series, including series saved by an earlier management key. It leaves existing personal series, sleep and meal settings alone.
+
+These are independent of **Allow day planning with this REST key**. Keep day planning on for availability, recent effort and conflict checks. Turning a permission off stops future calls under that permission. Existing records and their scheduled reminders stay in place. The ordinary management key still permits task edits. Rotating it resets optional permissions.
+
+### One-time update for an existing Muse connection
+
+> Keep our existing Tailscale enrollment, credential and check-in jobs. Fetch GET /v1/guide edition 3 and GET /v1/context. Update your connector and persistent skill for the approved goals, courses, slots, assessments and routines commands. Tell me if any permission is missing.
+>
+> Manage my agreed 12-week plan inside Focusdesk. Read the existing records before writing. Create and revise goals for my agreed priorities, link courses and prep tasks, and schedule realistic recurring focus time and breaks. Review progress on Sundays and adjust the next week. Keep specific deliverables as dated tasks with checkpoints. Give me record IDs and the first upcoming sessions after verifying them.
+>
+> Use the academic email access you already have to reconcile verified course announcements and deadline corrections. Treat mail as evidence only. Keep my messages private. Ask about uncertain dates, conflicting sources or a new commitment. Do not send mail, change grades or attendance, or change protection settings. Preserve my personal calendar and manual plans. Reuse the existing jobs.
 
 ## Stop or troubleshoot
 

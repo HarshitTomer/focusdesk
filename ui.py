@@ -4928,8 +4928,9 @@ class DashboardWindow(Gtk.Window):
         clients.add(goal_ui.label('Connected planners', 'fd-section'))
         clients.add(goal_ui.label('Pair Chrome through Companion or generate a key for the optional REST service. '
                                   'Revoking access keeps existing reminders.'))
-        for site, purge, day_access in self.app.db.execute(
-                'SELECT origin,allow_purge,day_access FROM planner_clients ORDER BY origin'):
+        for site, purge, day_access, *grants in self.app.db.execute(
+                'SELECT origin,allow_purge,day_access,goal_access,academic_access,routine_access '
+                'FROM planner_clients ORDER BY origin'):
             row = Gtk.Box(spacing=6)
             permissions = 'Manage tasks and delete forever' if purge else 'Manage tasks and Trash'
             if site == planner.REST_READ:
@@ -4945,6 +4946,18 @@ class DashboardWindow(Gtk.Window):
                 clients.add(goal_ui.label('Share schedule titles, assessments and recent effort. Allow the planner '
                                           'to add one-time breaks and commitments, and move or remove its own '
                                           'future Day blocks. Turning this off keeps existing plans.'))
+                for scope, enabled, label in zip(planner.records.SCOPES, grants, (
+                    'Create and edit goals and reminder times',
+                    'Manage courses, class times, assessments and prep tasks',
+                    'Plan and revise recurring Day routines',
+                )):
+                    check = Gtk.CheckButton(label=label)
+                    check.set_active(bool(enabled))
+                    check.connect('toggled', lambda button, permission=scope:
+                                  planner.allow_management(self.app.db, permission, button.get_active()))
+                    clients.add(check)
+                clients.add(goal_ui.label('These permissions apply to the current REST key. Grades, attendance, '
+                                          'automatic protection and your own recurring Day blocks stay under your control.'))
         actions = Gtk.Box(spacing=8)
         actions.add(make_button('Connect a planner', self._pair_planner, 'fd-pill'))
         actions.add(make_button('Generate REST key', lambda: self._pair_planner(True), 'fd-mini'))

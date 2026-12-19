@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import agenda
 import goals
 import planning
+import planner_records as records
 import worklog
 
 VERSION = 1
@@ -64,6 +65,13 @@ def pair_rest(db, manage=False):
 def allow_day_planning(db, enabled):
     with db:
         db.execute('UPDATE planner_clients SET day_access=? WHERE origin=?', (int(enabled), REST_WRITE))
+
+
+def allow_management(db, scope, enabled):
+    if scope not in records.SCOPES:
+        raise ValueError('Unknown management permission.')
+    with db:
+        db.execute(f'UPDATE planner_clients SET {scope}=? WHERE origin=?', (int(enabled), REST_WRITE))
 
 
 def revoke(db, origin):
@@ -125,7 +133,10 @@ def _day(app, day, now, detailed=False):
             block.update(title=e['title'], conflict=e['conflict'])
             source = e.get('block')
             if source and source['planner_owned'] and e['start'] > now:
-                block.update(block_id=source['id'], revision=_digest(source))
+                if source['weekdays']:
+                    block['routine_id'] = source['id']
+                else:
+                    block.update(block_id=source['id'], revision=_digest(source))
             if e.get('slot', {}).get('goal_id'):
                 block['goal_id'] = e['slot']['goal_id']
         busy.append(block)
@@ -410,20 +421,24 @@ def _change(app, op, args, now, purge):
 
 
 def handle(app, origin, request):
-    """Return a public reply and the affected task or block ID only after a successful commit."""
+    """Return a public reply and the affected record ID only after a successful commit."""
     db = app.db
     try:
         if not isinstance(origin, str) or not isinstance(request, dict):
             raise ValueError('Invalid request.')
-        client = db.execute('SELECT key_hash,allow_purge,day_access FROM planner_clients WHERE origin=?', (origin,)).fetchone()
+        client = db.execute('''SELECT key_hash,allow_purge,day_access,goal_access,academic_access,routine_access
+                               FROM planner_clients WHERE origin=?''', (origin,)).fetchone()
         key = request.get('key')
         if not client or not isinstance(key, str) or not hmac.compare_digest(client[0], _digest(key)):
             return {'ok': False, 'error': 'Access denied.'}, None
         _only(request, ('version', 'key', 'op', 'args', 'request_id'))
         op = request.get('op')
-        if request.get('version') != VERSION or op not in (*READS, *WRITES, *DAY_READS, *BLOCK_WRITES):
+        if request.get('version') != VERSION or op not in (*READS, *WRITES, *DAY_READS, *BLOCK_WRITES, *records.COMMANDS):
             raise ValueError('Unknown operation or version.')
         remote = origin in (REST_READ, REST_WRITE)
+        scopes = dict(zip(records.SCOPES, client[3:])) if origin == REST_WRITE else {}
+        if op in records.COMMANDS and not scopes.get(records.SCOPE[records.COMMANDS[op]]):
+            return dict(ok=False, error='Permission denied.'), None
         day_access = origin == REST_WRITE and client[2]
         if op in (*DAY_READS, *BLOCK_WRITES) and not day_access:
             return dict(ok=False, error='Permission denied.'), None
@@ -441,12 +456,16 @@ def handle(app, origin, request):
             _only(args, ())
             result = _context(app, now, client[1])
             if remote:
-                result['guide_version'] = 2
+                result['guide_version'] = 3
                 result['instructions'] = result['instructions'].replace('request_id', 'Idempotency-Key header')
             if origin == REST_READ:
                 result['commands'] = list(READS)
             if day_access:
                 result['commands'].extend((*DAY_READS, *BLOCK_WRITES))
+            result['commands'].extend(cmd for cmd, name in records.COMMANDS.items()
+                                      if scopes.get(records.SCOPE[name]))
+        elif op in records.SCOPE:
+            result = records.read(db, op, args, now.date())
         elif op == 'outlook':
             result = _outlook(app, args, now)
         elif op == 'review':
@@ -475,7 +494,9 @@ def handle(app, origin, request):
                     if prior[0] != digest:
                         raise ValueError('Request ID already used.')
                     return dict(ok=True, replay=True, **json.loads(prior[1])), None
-                if op in BLOCK_WRITES:
+                if op in records.WRITES:
+                    result = records.change(app, op, args, now)
+                elif op in BLOCK_WRITES:
                     result = _change_block(app, op, args, now)
                 else:
                     result = _change(app, op, args, now, client[1])

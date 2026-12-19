@@ -22,7 +22,7 @@ def blocks_on(db, day):
 
 
 def save_block(db, day, title, clock, minutes, kind, weekdays=(), profile='research', goal_id=None,
-               *, planner_owned=False, commit=True):
+               *, planner_owned=False, commit=True, until_day=None):
     """A series edit applies from the selected date forward, preserving earlier days."""
     title = title.strip()
     if not title or kind not in ('fixed', 'break', 'focus') or profile not in ('research', 'closed'):
@@ -36,9 +36,10 @@ def save_block(db, day, title, clock, minutes, kind, weekdays=(), profile='resea
         raise ValueError('Choose a current goal.')
     days = ''.join(map(str, sorted(set(weekdays))))
     with db if commit else nullcontext():
-        block_id = db.execute("""INSERT INTO day_blocks(first_day,weekdays,clock,minutes,title,kind,profile,goal_id,planner_owned)
-                       VALUES(?,?,?,?,?,?,?,?,?)""",
-                          (day.isoformat(), days, start.strftime('%H:%M'), minutes, title, kind, profile, goal_id, int(planner_owned))).lastrowid
+        block_id = db.execute("""INSERT INTO day_blocks(first_day,weekdays,clock,minutes,title,kind,profile,goal_id,planner_owned,until_day)
+                       VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                          (day.isoformat(), days, start.strftime('%H:%M'), minutes, title, kind, profile, goal_id,
+                           int(planner_owned), until_day)).lastrowid
         if goal_id:
             # A two-minute preview may already have created the goal appointment.
             pending = db.execute(f'''SELECT key FROM appointments WHERE key LIKE ?
@@ -61,13 +62,14 @@ def remove_block(db, block_id, day, *, series=False):
                (f'%/day-{block_id}', day.isoformat(), *worklog.PENDING_DECISIONS))
 
 
-def focus_slots(db, day, now=None):
+def focus_slots(db, day, now=None, *, reserve_goals=False):
     blocks = [b for b in blocks_on(db, day) if b['kind'] == 'focus']
     linked = {}
     if any(b['goal_id'] for b in blocks):
         now = now or dt.datetime.now()
         reference = now if now.date() == day else at(day, '00:00')
-        linked = {g['id']: g for g in goals.reports(db, reference.timestamp()) if g['current'] and not g['met']}
+        candidates = goals.all_goals(db) if reserve_goals else goals.reports(db, reference.timestamp())
+        linked = {g['id']: g for g in candidates if goals.current(g, day) and not g.get('met')}
     return [dict(block_id=b['id'], days=[day.weekday()], time=b['clock'], minutes=b['minutes'],
                  task=b['title'], automatic=False, profile=b['profile'], goal_id=b['goal_id'],
                  action=linked[b['goal_id']]['action'] if b['goal_id'] else '')
@@ -90,7 +92,7 @@ def quiet_at(db, when, routine=None):
         (b['title'] for start, end, b in quiet_blocks(db, when.date()) if start <= when < end), None)
 
 
-def day_events(db, day, cfg, now=None, state=None):
+def day_events(db, day, cfg, now=None, state=None, *, reserve_goals=False):
     """Local wall-clock times. Never materialize a reminder just by viewing a day."""
     now = now or dt.datetime.now()
     midnight = at(day, '00:00')
@@ -130,7 +132,8 @@ def day_events(db, day, cfg, now=None, state=None):
         seen = {r[0] for r in db.execute('SELECT key FROM appointments WHERE key LIKE ? UNION SELECT key FROM slots WHERE key LIKE ?',
                                          (f'{owner}/%', f'{owner}/%'))}
         reference = now if owner == now.date() else at(owner, '08:00')
-        slots = cfg['schedule'] + goals.reminder_slots(db, reference) + focus_slots(db, owner, now)
+        slots = (cfg['schedule'] + goals.reminder_slots(db, reference, reserve_goals=reserve_goals)
+                 + focus_slots(db, owner, now, reserve_goals=reserve_goals))
         for slot in slots:
             key = f'{owner}/{slot_identifier(slot)}'
             if key in seen or owner.weekday() not in slot['days'] or not slot.get('enabled', True):
@@ -176,7 +179,8 @@ def day_events(db, day, cfg, now=None, state=None):
     return sorted(events, key=lambda e: e['start'])
 
 
-def first_conflict(db, cfg, state, when, minutes, weekdays, ignore=None, single_day=None, goal_id=None):
+def first_conflict(db, cfg, state, when, minutes, weekdays, ignore=None, single_day=None, goal_id=None,
+                   *, reserve_goals=False):
     """Check the first week of a routine, including travel before classes."""
     for offset in range(7 if weekdays else 1):
         start = when + dt.timedelta(days=offset)
@@ -184,7 +188,7 @@ def first_conflict(db, cfg, state, when, minutes, weekdays, ignore=None, single_
             continue
         end = start + dt.timedelta(minutes=minutes)
         for date in dict.fromkeys((start.date(), (end-dt.timedelta(seconds=1)).date())):
-            for event in day_events(db, date, cfg, state=state):
+            for event in day_events(db, date, cfg, state=state, reserve_goals=reserve_goals):
                 if event['kind'] == 'logged':
                     continue
                 slot = event.get('slot') or {}

@@ -1,5 +1,6 @@
 """Academic courses, weekly class timetable, attendance, syllabus progress, and tasks."""
 from collections import OrderedDict, defaultdict
+from contextlib import nullcontext
 import datetime as dt
 import time
 
@@ -208,6 +209,7 @@ def save_course(
     cid=None,
     today=None,
     slot_code=None,
+    *, commit=True,
 ):
     name, code, term, instructor, room, resource = (
         (v or '').strip() for v in (name, code, term, instructor, room, resource)
@@ -239,7 +241,7 @@ def save_course(
     ).fetchone():
         raise ValueError('A course with this name already exists.')
     values = (code, name, term, instructor, room, target_attendance, start_day, end_day, goal_id, resource)
-    with db:
+    with db if commit else nullcontext():
         if cid is None:
             return db.execute(
                 """INSERT INTO courses
@@ -429,6 +431,7 @@ def save_slot(
     effective_until='',
     active=True,
     sid=None,
+    *, commit=True,
 ):
     if not get_course(db, course_id):
         raise ValueError('Choose an existing course.')
@@ -452,7 +455,7 @@ def save_slot(
         raise ValueError('Effective end date must be on or after start date.')
     room = (room or '').strip()
     values = (course_id, kind, weekday, start_time, end_time, room, effective_from, effective_until, int(bool(active)))
-    with db:
+    with db if commit else nullcontext():
         if sid is None:
             return db.execute(
                 """INSERT INTO class_slots
@@ -1349,6 +1352,7 @@ def save_assessment(
     notes='',
     aid=None,
     now=None,
+    *, commit=True,
 ):
     if not get_course(db, course_id):
         raise ValueError('Choose an existing course.')
@@ -1375,7 +1379,7 @@ def save_assessment(
     stamp = int(time.time() if now is None else now)
     notes = (notes or '').strip()
     values = (course_id, title, kind, due_day, due_time, weight, max_score, score, notes)
-    with db:
+    with db if commit else nullcontext():
         if aid is None:
             return db.execute(
                 """INSERT INTO assessments
@@ -1402,7 +1406,7 @@ def delete_assessment(db, aid):
         db.execute('DELETE FROM assessments WHERE id=?', (aid,))
 
 
-def create_prep_task(db, aid, profile='research'):
+def create_prep_task(db, aid, profile='research', *, commit=True):
     rows = worklog.rows(db, 'SELECT * FROM assessments WHERE id=?', (aid,))
     if not rows:
         raise ValueError('Assessment no longer exists.')
@@ -1424,8 +1428,9 @@ def create_prep_task(db, aid, profile='research'):
         course_id=item['course_id'],
         kind='exam_prep',
         due_at=due_at,
+        commit=commit,
     )
-    with db:
+    with db if commit else nullcontext():
         db.execute('UPDATE assessments SET work_id=? WHERE id=?', (wid, aid))
     return wid
 

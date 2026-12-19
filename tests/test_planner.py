@@ -139,3 +139,30 @@ class PlannerTests(unittest.TestCase):
             self.send('create', dict(fields=fields), fail=True)
         self.send('create', dict(fields={'task': 'Bad'}, booking=dict(self.booking, automatic=True)), fail=True)
         self.assertEqual(self.send('progress')['tasks'], [])
+
+    def test_long_term_permissions_and_goal_link(self):
+        import agenda
+        import goals
+        self.send('goals', fail=True)  # Chrome grants remain separate.
+        self.site, self.key = planner.pair_rest(self.db, True)
+        planner.allow_management(self.db, 'goal_access', True)
+        self.send('routines', fail=True)
+        automatic = goals.save(self.db, 'Manual control', 'daily', 'minutes', 10,
+                               reminder='16:00', automatic=True)
+        row = self.send('goals', {'id': automatic})['goals'][0]
+        self.send('edit_goal', dict(id=automatic, revision=row['revision'], fields={'target': 99}), fail=True)
+        self.assertEqual(goals.get(self.db, automatic)['target'], 10)
+        goal = self.send('create_goal', dict(fields=dict(name='Practice', period='weekly', unit='minutes',
+                                                        target=100, reminder='10:00')))
+        planner.allow_management(self.db, 'routine_access', True)
+        fields = dict(title='Practice', kind='focus', weekdays='0123456', clock='10:00', minutes=30,
+                      goal_id=goal['id'], first_day=self.tomorrow.isoformat(),
+                      end_day=(self.tomorrow + dt.timedelta(days=6)).isoformat())
+        routine = self.send('create_routine', dict(fields=fields))
+        events = agenda.day_events(self.db, self.tomorrow, self.app.cfg)
+        matches = [e for e in events if e.get('slot', {}).get('goal_id') == goal['id']]
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]['block']['id'], routine['id'])
+        self.assertFalse(matches[0]['slot']['automatic'])
+        planner.allow_management(self.db, 'routine_access', False)
+        self.send('end_routine', dict(id=routine['id'], revision=routine['revision']), fail=True)

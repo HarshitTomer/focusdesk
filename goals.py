@@ -1,5 +1,6 @@
 """Long-term goals and local calendar accounting for timers and manual work."""
 from collections import defaultdict
+from contextlib import nullcontext
 import datetime as dt
 import time
 
@@ -39,7 +40,7 @@ def get(db, gid):
 
 
 def save(db, name, period, unit, target, weekdays='0123456', action='', reminder='',
-         automatic=False, until_day='', gid=None, today=None):
+         automatic=False, until_day='', gid=None, today=None, *, commit=True):
     name, action, reminder, until_day = (v.strip() for v in (name, action, reminder, until_day))
     today = today or dt.date.today()
     if not name or len(name) > 70:
@@ -65,7 +66,7 @@ def save(db, name, period, unit, target, weekdays='0123456', action='', reminder
     if db.execute('SELECT id FROM goals WHERE name=? AND id!=?', (name, gid or 0)).fetchone():
         raise ValueError('A goal with this name already exists.')
     values = (name, period, unit, target, weekdays, action, reminder, int(automatic), until_day)
-    with db:
+    with db if commit else nullcontext():
         if gid is None:
             return db.execute("""INSERT INTO goals
                 (name,period,unit,target,weekdays,action,reminder,automatic,until_day,created)
@@ -214,16 +215,17 @@ def planned_on(db, gid, day):
         (gid, day.isoformat(), day.isoformat(), day.isoformat(), str(day.weekday()))).fetchone())
 
 
-def reminder_slots(db, now):
+def reminder_slots(db, now, *, reserve_goals=False):
     # Use the same skip, snooze, idle and conflict handling as other schedules.
     if not db.execute("SELECT 1 FROM goals WHERE archived=0 AND reminder!='' LIMIT 1").fetchone():
         return []
     slots = []
-    for g in reports(db, now.timestamp()):
-        if not g['reminder'] or not g['current']:
-            continue
-        day = now.date()
-        if g['met'] or not on_day(g, day):
+    # Long-range conflict checks reserve potential reminders even when this
+    # week's target is met. Avoid recalculating all timer history per date.
+    day = now.date()
+    candidates = all_goals(db) if reserve_goals else reports(db, now.timestamp())
+    for g in candidates:
+        if not g['reminder'] or g.get('met') or not on_day(g, day):
             continue
         # A deliberate linked plan takes priority over the goal's generic reminder.
         if planned_on(db, g['id'], day):

@@ -7,6 +7,7 @@ import socket
 import tempfile
 from types import SimpleNamespace
 import unittest
+import uuid
 from unittest.mock import patch
 
 import core
@@ -146,3 +147,99 @@ class API(unittest.IsolatedAsyncioTestCase):
         planner.allow_day_planning(self.db, False)
         await get('review', 403)
         await get('progress')
+
+    async def test_academic_and_goal_permissions(self):
+        import academics
+        import worklog
+
+        _, key = planner.pair_rest(self.db, True)
+        headers = {'Authorization': 'Bearer ' + key}
+        today = dt.date.today()
+
+        async def call(method, path, data=None, status=200, token=None):
+            if data is not None:
+                headers['Idempotency-Key'] = token or uuid.uuid4().hex
+            response = await self.client.request(method, '/v1/' + path, headers=headers, json=data)
+            self.assertEqual(response.status, status, await response.text())
+            return await response.json()
+
+        await call('GET', 'goals', status=403)
+        await call('POST', 'courses', {'fields': {'name': 'private'}}, 403)
+        planner.allow_management(self.db, 'goal_access', True)
+        await call('GET', 'assessments', status=403)
+        spec = dict(name='Algorithms', period='weekly', unit='minutes', target=120)
+        await call('POST', 'goals', dict(fields=dict(spec, automatic=True)), 400)
+        g = await call('POST', 'goals', dict(fields=spec), token='create-goal')
+        self.assertTrue((await call('POST', 'goals', dict(fields=spec), token='create-goal'))['replay'])
+        goal = 'goals/' + str(g['id'])
+        edit = dict(fields=dict(target=150), revision=g['revision'])
+        await call('PATCH', goal, edit)
+        await call('PATCH', goal, edit, 409)
+        self.assertEqual((await call('GET', 'goals'))['goals'][0]['target'], 150)
+        planner.allow_management(self.db, 'academic_access', True)
+        cid = (await call('POST', 'courses', dict(fields=dict(name='Graphs', code='CS', goal_id=g['id']))))['id']
+        course = (await call('GET', f'courses?id={cid}'))['courses'][0]
+        await call('PATCH', f'courses/{cid}', dict(revision=course['revision'], fields={'room': 'Hall B'}))
+        self.assertEqual(academics.get_course(self.db, cid)['room'], 'Hall B')
+        slot = dict(course_id=cid, weekday=3, start_time='10:00', end_time='11:00')
+        await call('POST', 'slots', dict(fields=slot))
+        await call('POST', 'slots', dict(fields=slot), 409)
+        self.assertEqual(len((await call('GET', 'slots'))['slots']), 1)
+        due = today + dt.timedelta(days=20)
+        fields = dict(course_id=cid, title='Problem Set 1', due_day=due.isoformat(), kind='Assignment')
+        a = await call('POST', 'assessments', dict(fields=fields))
+        path = f"assessments/{a['id']}"
+        await call('POST', 'assessments', dict(fields=fields), 409)
+        prep = await call('POST', path + '/prepare', dict(revision=a['revision']))
+        self.assertTrue(prep['work_id'])
+        await call('PATCH', path, dict(revision=prep['revision'], fields={'score': 100}), 400)
+        with self.db:
+            self.db.execute("UPDATE assessments SET notes='secret',score=9,max_score=10")
+        date = due + dt.timedelta(days=1)
+        await call('PATCH', path, dict(revision=prep['revision'], fields={'due_day': date.isoformat()}))
+        item = worklog.get(self.db, prep['work_id'])
+        self.assertEqual(dt.date.fromtimestamp(item['due_at']), date)
+        self.assertEqual(item['goal_id'], g['id'])
+        self.assertEqual(self.db.execute('SELECT notes,score FROM assessments').fetchone(), ('secret', 9))
+        public = (await call('GET', 'assessments'))['assessments'][0]
+        self.assertFalse(set(public) & {'notes', 'score', 'max_score'})
+        _, key = planner.pair_rest(self.db, True)
+        headers['Authorization'] = 'Bearer ' + key
+        await call('GET', 'goals', status=403)
+        await call('GET', 'courses', status=403)
+
+    async def test_recurring_routine_conflicts_and_edits(self):
+        import agenda
+
+        _, key = planner.pair_rest(self.db, True)
+        headers = {'Authorization': 'Bearer ' + key}
+        start = dt.date.today() + dt.timedelta(days=1)
+        later = start + dt.timedelta(days=14)
+        manual = agenda.save_block(self.db, later, 'Busy', '11:00', 30, 'fixed')
+        spec = dict(title='Practice', kind='focus', clock='10:00', minutes=30, first_day=start.isoformat(),
+                    weekdays=str(start.weekday()), end_day=later.isoformat())
+
+        async def send(method, suffix, data, status=200):
+            headers['Idempotency-Key'] = uuid.uuid4().hex
+            r = await self.client.request(method, '/v1/routines' + suffix, headers=headers, json=data)
+            self.assertEqual(r.status, status, await r.text())
+            return await r.json()
+
+        await send('POST', '', dict(fields=spec), 403)
+        planner.allow_management(self.db, 'routine_access', True)
+        await send('POST', '', dict(fields=dict(spec, clock='11:00')), 409)
+        original = await send('POST', '', dict(fields=spec))
+        self.assertEqual(len(agenda.focus_slots(self.db, later)), 1)
+        self.assertEqual(agenda.focus_slots(self.db, later + dt.timedelta(days=7)), [])
+        path = '/' + str(original['id'])
+        await send('PATCH', path, dict(revision=original['revision'], fields=dict(clock='11:00')), 409)
+        self.assertEqual(agenda.focus_slots(self.db, start)[0]['time'], '10:00')
+        with self.db:
+            agenda.remove_block(self.db, original['id'], start)
+        await send('PATCH', path, dict(revision=original['revision'], fields=dict(clock='09:00')), 409)
+        current = (await send('GET', '', None))['routines'][0]
+        moved = await send('PATCH', path, dict(revision=current['revision'], fields=dict(clock='09:00')))
+        self.assertEqual(agenda.focus_slots(self.db, start), [])
+        self.assertEqual(agenda.focus_slots(self.db, later)[0]['time'], '09:00')
+        await send('POST', f"/{moved['id']}/end", dict(revision=moved['revision']))
+        self.assertEqual([b['id'] for b in agenda.blocks_on(self.db, later)], [manual])

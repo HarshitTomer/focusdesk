@@ -38,19 +38,27 @@ def reply(status, error):
 
 async def decode(req, key):
     path = req.path
-    if req.method == 'GET' and path in ('/v1/guide', '/v1/context', '/v1/day', '/v1/progress',
-                                         '/v1/outlook', '/v1/review'):
+    resource = path.removeprefix('/v1/')
+    if req.method == 'GET' and path.startswith('/v1/') and resource in (
+            *planner.READS, *planner.DAY_READS, *planner.records.SCOPE):
         if req.can_read_body or len(req.query) != len(set(req.query)):
             raise ValueError
         args = dict(req.query)
         for field in ('id', 'after', 'goal_id', 'days'):
             if field in args:
                 args[field] = int(args[field])
-        return dict(version=1, key=key, op=path.split('/')[-1], args=args)
+        return dict(version=1, key=key, op=resource, args=args)
 
     task = re.fullmatch(r'/v1/tasks/([1-9][0-9]{0,15})(?:/(step|schedule|move|cancel|archive|trash|restore))?', path)
     block = re.fullmatch(r'/v1/blocks/([1-9][0-9]{0,15})/(reschedule|release)', path)
-    if path == '/v1/blocks' and req.method == 'POST':
+    record = re.fullmatch(r'/v1/([a-z]+)/([1-9][0-9]{0,15})(?:/(prepare|end))?', path)
+    if path.startswith('/v1/') and resource in planner.records.SCOPE and req.method == 'POST':
+        op = 'create_' + resource[:-1]
+    elif record and record[1] in planner.records.SCOPE and req.method == ('POST' if record[3] else 'PATCH'):
+        op = (record[3] or 'edit') + '_' + record[1][:-1]
+        if op not in planner.records.WRITES:
+            return None
+    elif path == '/v1/blocks' and req.method == 'POST':
         op = 'reserve'
     elif block and req.method == 'POST':
         op = block[2]
@@ -67,6 +75,8 @@ async def decode(req, key):
         raise ValueError
     if block or task:
         args['id'] = int((block or task)[1])
+    elif record:
+        args['id'] = int(record[2])
     request_id = req.headers.get('Idempotency-Key', '')
     if not re.fullmatch(r'[A-Za-z0-9_-]{8,80}', request_id):
         raise ValueError
@@ -104,14 +114,16 @@ def create_app(send=desktop):
             except (OSError, asyncio.TimeoutError):
                 return reply(503, 'Desktop unavailable. Retry with the same request ID.')
         if result['ok']:
-            if request['op'] in planner.BLOCK_WRITES and not result.get('replay'):
+            if request['op'] in planner.records.WRITES and not result.get('replay'):
+                LOG.warning('REST %s record %d', request['op'], result['id'])
+            elif request['op'] in planner.BLOCK_WRITES and not result.get('replay'):
                 LOG.warning('REST %s block %d', request['op'], result['id'])
             elif request['op'] in planner.WRITES and not result.get('replay'):
                 LOG.warning('REST %s task %d', request['op'], result['id'])
             return web.json_response(result)
         error = result['error']
         status = {'Access denied.': 401, 'Permission denied.': 403}.get(error, 400)
-        if error.startswith(('Task changed.', 'Block changed.', 'Conflict.', 'Request ID already used.')):
+        if error.startswith(('Task changed.', 'Block changed.', 'Record changed.', 'Conflict.', 'Request ID already used.')):
             status = 409
         return reply(status, error)
 

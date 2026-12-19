@@ -116,6 +116,9 @@ def migrate(db):
     study.migrate(db)
     for table, column, spec in (
         ('planner_clients', 'day_access', 'INTEGER NOT NULL DEFAULT 0'),
+        ('planner_clients', 'goal_access', 'INTEGER NOT NULL DEFAULT 0'),
+        ('planner_clients', 'academic_access', 'INTEGER NOT NULL DEFAULT 0'),
+        ('planner_clients', 'routine_access', 'INTEGER NOT NULL DEFAULT 0'),
         ('day_blocks', 'planner_owned', 'INTEGER NOT NULL DEFAULT 0'),
         ('day_blocks', 'goal_id', 'INTEGER'),
         ('appointments', 'minutes', 'INTEGER'),
