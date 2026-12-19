@@ -103,10 +103,19 @@ class DayPage(Gtk.Box):
     def day(self):
         return self.selected or dt.date.today()
 
+    def _render_fingerprint(self, day, now):
+        st = self.app.state or {}
+        cfg = self.app.cfg or {}
+        state_key = (st.get('phase'), st.get('start'), st.get('end'),
+                     st.get('paused_at'), st.get('task'), st.get('work_id'))
+        cfg_key = (cfg.get('minutes'), cfg.get('profile'), cfg.get('daily_goal_minutes'),
+                   repr(cfg.get('routine')), repr(cfg.get('meals')), repr(cfg.get('schedule')))
+        return (self.db.total_changes, day, now.date(), int(now.timestamp() // 60), state_key, cfg_key)
+
     def is_stale(self, now=None):
         now = now or dt.datetime.now()
         today = now.date()
-        return self._render_key != (self.db.total_changes, self.selected or today, today, int(now.timestamp() // 60))
+        return self._render_key != self._render_fingerprint(self.selected or today, now)
 
     def navigate(self, offset):
         day = self.day + dt.timedelta(days=offset) if offset else dt.date.today()
@@ -150,20 +159,36 @@ class DayPage(Gtk.Box):
     def refresh(self):
         self._review_routine()
         now, day = dt.datetime.now(), self.day
-        events = agenda.day_events(self.db, day, self.app.cfg, now, self.app.state)
+        view = agenda.day_view(self.db, day, self.app.cfg, now, self.app.state)
+        events = view['events']
+        projected = view['rows']
+        self.gaps = view['gaps']
+        totals = view['totals']
         routine = self.app.cfg.get('routine')
-        self.gaps = agenda.open_times(day, events, now, routine)
         hours = '08:00–22:00'
         if routine:
             wake, bed = routines.awake(day, routines.profile(routine, day))
             hours = f'Wake {wake:%H:%M} · Bed {bed:%H:%M}'
         prefix = {0: 'Today', 1: 'Tomorrow', -1: 'Yesterday'}.get((day-now.date()).days, day.strftime('%A'))
         self.caption.set_text(f'{prefix} · {day:%d %b} ▾')
-        planned = sum((e['end'] - e['start']).total_seconds() for e in events if e['kind'] == 'focus')
-        logged = sum((e['end'] - e['start']).total_seconds() for e in events if e['kind'] == 'logged')
-        free = sum((b-a).total_seconds() for a, b in self.gaps)
-        self.summary.set_text(f'{short_minutes(int(logged//60))} focused  ·  {short_minutes(int(planned//60))} scheduled focus'
-                              f'  ·  {short_minutes(int(free//60))} open  ·  {hours}')
+        logged_label = 'Logged today' if day == now.date() else f'Logged {day:%d %b}'
+        summary_parts = [
+            f"{logged_label} {short_minutes(int(totals['logged_seconds'] // 60))}",
+            f"Remaining {short_minutes(int(totals['remaining_booked_seconds'] // 60))}",
+            f"Open {short_minutes(int(totals['open_seconds'] // 60))}",
+            f"Target {short_minutes(totals['target_minutes'])}",
+        ]
+        if totals['live_phase']:
+            live_left = short_minutes(int((totals['live_remaining_seconds'] + 59) // 60))
+            phase_label = {'focus': 'Focusing', 'paused': 'Paused', 'break': 'On break'}[totals['live_phase']]
+            live_note = f'{phase_label} {live_left} left'
+            if totals['live_phase'] != 'break':
+                live_note += ' (elapsed counted)'
+            summary_parts.append(live_note)
+        if totals['has_conflict']:
+            summary_parts.append('Overlaps')
+        summary_parts.append(hours)
+        self.summary.set_text('  ·  '.join(summary_parts))
         booked = [e for e in events if e['kind'] != 'logged']
         active = [e['title'] for e in booked if e['start'] <= now < e['end'] and e.get('phase') != 'paused']
         if self.app.state.get('phase') == 'paused':
@@ -176,15 +201,21 @@ class DayPage(Gtk.Box):
             parts.append(f"Now {now:%H:%M} · " + (', '.join(active) or 'Open time'))
         if upcoming:
             parts.append(f"Next {upcoming['start']:%H:%M} · {upcoming['title']}")
-        if any(e['conflict'] for e in events):
-            parts.append('Check overlapping times')
+        if totals['has_conflict']:
+            parts.append('Overlaps')
         self.now_line.set_text('     '.join(parts))
         self.now_line.set_visible(bool(parts))
         focused = getattr(self.win.get_focus(), '_day_control', None)
-        events.extend(dict(start=a, end=b, kind='gap') for a, b in self.gaps)
-        events.sort(key=lambda e: e['start'])
-        past = [e for e in events if day == now.date() and e['end'] <= now]
-        upcoming = [e for e in events if day != now.date() or e['end'] > now]
+        timeline = list(projected)
+        timeline.extend(
+            dict(id=f'gap:{a.isoformat()}:{b.isoformat()}', kind='gap', start=a, end=b, until=b,
+                 start_text=f'{a:%H:%M}', end_text='24:00' if b.date() > a.date() and b.time() == dt.time(0, 0) else f'{b:%H:%M}',
+                 is_current=a <= now < b, event=None)
+            for a, b in self.gaps
+        )
+        timeline.sort(key=lambda r: r['start'])
+        past = [r for r in timeline if day == now.date() and r['end'] <= now]
+        upcoming = [r for r in timeline if day != now.date() or r['end'] > now]
         self._expander.set_label(f'Earlier today · {len(past)}')
         self._expander.set_expanded(self.earlier)
         if past and not self._expander.get_parent():
@@ -197,40 +228,36 @@ class DayPage(Gtk.Box):
         past_focus = self._sync_rows(self._past, past, now, focused)
         next_focus = self._sync_rows(self.flow, upcoming, now, focused, offset=int(bool(past)))
         replacement = past_focus or next_focus
-        if not events or (not booked and self.gaps):
+        if not timeline or (not booked and self.gaps):
             self._empty.set_text('Choose an open time to add a task, class or repeating break.'
-                                 if events else 'No entries for this day.')
+                                 if timeline else 'No entries for this day.')
             self.flow.add(self._empty)
         self.flow.show_all()
         if replacement:
             replacement.grab_focus()
-        self._render_key = (self.db.total_changes, day, now.date(), int(now.timestamp() // 60))
+        self._render_key = self._render_fingerprint(day, now)
 
-    def _sync_rows(self, container, events, now, focused, offset=0):
+    def _sync_rows(self, container, rows, now, focused, offset=0):
         # Keep widgets and callbacks together. A changed booking must never use
         # the previous booking's actions, even when the visible title is identical.
+        # Keying by row['id'] preserves identity when a slot preview becomes an appointment.
         previous = defaultdict(deque)
         for row in container.get_children()[offset:]:
             previous[row._day_key].append(row)
         replacement = None
-        for index, event in enumerate(events):
-            block = event.get('block') or {}
-            if event['kind'] == 'focus' and block.get('goal_id'):
-                goal = goals.get(self.db, block['goal_id'])
-                event['goal_name'] = goal['name'] if goal else None
-            current = event['start'] <= now < event['end']
-            mode = (bool(self.app.state), self.app.cfg['profile']) if event['kind'] == 'focus' else None
+        for index, row_data in enumerate(rows):
+            current = row_data.get('is_current', row_data['start'] <= now < row_data['end'])
+            mode = (bool(self.app.state), self.app.cfg['profile']) if row_data['kind'] == 'focus' else None
             context = (now.date(), current, mode)
-            key = (self.day, event['kind'], event.get('title'), event['end'],
-                   agenda.event_key(event), block.get('id'))
+            key = (self.day, row_data['id'])
             row = previous[key].popleft() if previous[key] else None
-            if row is not None and row._day_snapshot != (event, context):
+            if row is not None and row._day_snapshot != (row_data, context):
                 row.destroy()
                 row = None
             if row is None:
-                row = self.row(event, now)
+                row = self.row(row_data, now)
                 row._day_key = key
-                row._day_snapshot = (deepcopy(event), context)
+                row._day_snapshot = (deepcopy(row_data), context)
                 for position, control in enumerate(row.get_children()):
                     if isinstance(control, Gtk.Button):
                         control._day_control = (key, position)
@@ -244,18 +271,30 @@ class DayPage(Gtk.Box):
                 row.destroy()
         return replacement
 
-    def row(self, event, now):
-        start, end, kind = event['start'], event['end'], event['kind']
-        current = start <= now < end
+    def _open_review(self):
+        self.win.notebook.set_current_page(0)
+        if hasattr(self.win, 'log_expand'):
+            self.win.log_expand.set_expanded(True)
+            self.win.log_expand.grab_focus()
+
+    def row(self, row_data, now):
+        start, end, kind = row_data['start'], row_data['end'], row_data['kind']
+        current = row_data.get('is_current', start <= now < end)
+        row_day = self.day
         row = Gtk.Box(spacing=12)
         row.get_style_context().add_class('fd-day-gap' if kind == 'gap' else 'fd-day-item')
         if current:
             row.get_style_context().add_class('fd-day-current')
         clock = stack(2)
         clock.set_size_request(65, -1)
-        clock.add(label(f'{start:%H:%M}', 'fd-goal-line'))
-        clock.add(label('24:00' if end.date() > start.date() else f'{end:%H:%M}'))
-        row.add(clock)
+        clock.set_valign(Gtk.Align.START)
+        start_lbl = Gtk.Label(label=row_data['start_text'], xalign=0)
+        start_lbl.get_style_context().add_class('fd-goal-line')
+        end_lbl = Gtk.Label(label=row_data['end_text'], xalign=0)
+        end_lbl.get_style_context().add_class('fd-muted')
+        clock.add(start_lbl)
+        clock.add(end_lbl)
+        row.pack_start(clock, False, False, 0)
         text = stack(3)
         row.pack_start(text, True, True, 0)
         if kind == 'gap':
@@ -263,21 +302,22 @@ class DayPage(Gtk.Box):
             text.add(label(f'Open · {short_minutes(size)}'))
             row.add(button('+ Plan', lambda: self.edit(start=start, size=size), 'fd-mini'))
             return row
+        event = row_data['event']
         block, appt, slot = event.get('block'), event.get('appointment'), event.get('slot')
-        title = label(event['title'], 'fd-goal-line')
+        title = label(row_data['title'], 'fd-goal-line')
         text.add(title)
-        meta = []
-        if event['continued']:
-            meta.append('From yesterday')
-        if event['until'] > end:
-            meta.append(f"Until {event['until']:%H:%M} tomorrow")
-        if event['conflict']:
+        meta = list(row_data['boundary_notes'])
+        if row_data['conflict']:
             meta.append('Overlaps')
         if kind == 'class':
             occ = event['occurrence']
-            meta.extend([occ['kind'], occ['room'], f"Leave by {event['reserve_from']:%H:%M}"])
+            meta.extend([row_data['label'], occ['kind'], occ['room']])
+            if row_data['leave_by'] is not None:
+                meta.append(f"Leave by {row_data['leave_by']:%H:%M}")
             row.add(button('Classes', lambda: self.show_classes(start.date()), 'fd-mini'))
         elif kind in ('meal', 'sleep'):
+            if kind == 'sleep':
+                meta.append(row_data['label'])
             meta.append('Quiet time')
             if kind == 'sleep' and event['owner'] < self.day:
                 meta.append(f"Wake up at {end:%H:%M}")
@@ -285,41 +325,51 @@ class DayPage(Gtk.Box):
             row.add(button('Edit', lambda: routine_ui.edit(self.win, target, just_day=bool(self.app.cfg.get('routine'))),
                            'fd-mini'))
         elif kind == 'live':
-            meta.append({'focus': 'Focusing', 'paused': 'Paused', 'break': 'On break'}[event['phase']])
+            meta.append(row_data['label'])
             row.add(button('Timer', lambda: self.win.notebook.set_current_page(0), 'fd-mini'))
         elif kind == 'logged':
-            meta.append('Focused' if event['status'] != 'active' else 'Focus logged so far')
+            meta.append(row_data['label'])
+            if event.get('status') == 'active':
+                meta.append('Active attempt so far')
         elif kind == 'focus':
             source = appt or slot
             mode = source.get('profile', self.app.cfg['profile'])
-            meta.extend(['Automatic' if source.get('automatic', True) else 'Reminder',
+            meta.append(row_data['label'])
+            if not appt:
+                meta.append(row_data['mode_label'])
+            elif row_data['needs_review']:
+                meta.append('In log' if appt['decision'] == 'held' else 'Missed')
+            elif appt['decision'] == 'snoozed':
+                meta.append('Snoozed')
+            meta.extend([f"{row_data['duration_minutes']} min",
                          'Closed work' if mode == 'closed' else 'Research'])
-            if appt and appt['decision'] in ('held', 'missed', 'snoozed'):
-                meta.append({'held': 'In log', 'missed': 'Missed', 'snoozed': 'Snoozed'}[appt['decision']])
-            if event.get('goal_name'):
-                meta.append('Goal · ' + event['goal_name'])
-            if start.date() == now.date() and not self.app.state and not event['continued']:
-                row.add(button('Start now', lambda: self.act(event, 'requested'), 'fd-pill-active'))
+            if row_data.get('goal_name'):
+                meta.append('Goal · ' + row_data['goal_name'])
+            if row_data['needs_review']:
+                row.add(button('Review', self._open_review, 'fd-mini'))
+            elif row_data['can_start']:
+                row.add(button(f"Start {row_data['duration_minutes']} min",
+                               lambda: self.act(event, 'requested', day=row_day), 'fd-pill-active'))
         else:
-            meta.append('Fixed time' if kind == 'fixed' else 'Break')
+            meta.append(row_data['label'])
         if block and block['weekdays']:
             meta.append('Daily' if len(block['weekdays']) == 7 else 'Repeats')
         elif slot:
             meta.append('Repeats')
-        text.add(label(' · '.join(filter(None, meta)), 'fd-badge-warn' if event['conflict'] else 'fd-muted'))
+        text.add(label(' · '.join(filter(None, meta)), 'fd-badge-warn' if row_data['conflict'] else 'fd-muted'))
         actions = []
-        if event['continued'] and kind in ('focus', 'fixed', 'break'):
+        if row_data['continued'] and kind in ('focus', 'fixed', 'break'):
             row.add(button('Previous day', lambda: self.navigate(-1), 'fd-mini'))
-        if start.date() >= now.date() and not event['continued']:
+        if start.date() >= now.date() and not row_data['continued']:
             movable = kind == 'focus' and (block or (appt and '/' not in appt['key']))
-            if movable and event['conflict']:
-                row.add(button('Move…', lambda: self.move(event), 'fd-mini'))
+            if movable and row_data['conflict']:
+                row.add(button('Move…', lambda: self.move(event, day=row_day), 'fd-mini'))
             if block:
                 repeating = bool(block['weekdays'])
                 if repeating:
                     actions.append(('Edit this day only', lambda: self.edit(block=block, single=True)))
-                if movable and not event['conflict']:
-                    actions.append(('Move…', lambda: self.move(event)))
+                if movable and not row_data['conflict']:
+                    actions.append(('Move…', lambda: self.move(event, day=row_day)))
                 actions.append(('Edit from this day' if repeating else 'Edit', lambda: self.edit(block=block)))
                 if repeating:
                     actions.append(('Skip this day', lambda: self.remove(block, start.date(), False)))
@@ -327,41 +377,29 @@ class DayPage(Gtk.Box):
                                 lambda: self.remove(block, start.date(), True)))
             elif kind == 'focus':
                 if appt and '/' not in appt['key']:
-                    actions.append(('Reschedule', lambda: self.reschedule(event)))
-                    if movable and not event['conflict']:
-                        actions.append(('Move…', lambda: self.move(event)))
-                actions.append(('Skip occurrence', lambda: self.act(event, 'skipped')))
+                    actions.append(('Reschedule', lambda: self.reschedule(event, day=row_day)))
+                    if movable and not row_data['conflict']:
+                        actions.append(('Move…', lambda: self.move(event, day=row_day)))
+                actions.append(('Skip occurrence', lambda: self.act(event, 'skipped', day=row_day)))
         if actions:
-            row.add(action_menu('•••', actions, description=f"Options for {event['title']}"))
+            row.add(action_menu('•••', actions, description=f"Options for {row_data['title']}"))
         return row
 
     def _stale(self):
         self.refresh()
         self.win.feedback('Plan changed', 'Check the updated times before continuing.')
 
-    def _live_event(self, event, now):
-        day = event['start'].date()
-        if day != self.day:
-            return None
-        key = agenda.event_key(event)
-        events = agenda.day_events(self.db, day, self.app.cfg, now, self.app.state)
-        live = next((e for e in events if e['kind'] == 'focus' and not e['continued']
-                     and key and agenda.event_key(e) == key), None)
-        if not live:
-            return None
-        appt, block = event.get('appointment'), event.get('block')
-        if live.get('appointment') != appt or live.get('block') != block:
-            return None
-        if block:
-            return live
-        pending = appt and '/' not in appt['key'] and worklog.pending_for(self.db, appt['work_id'])
-        if pending and pending['key'] == appt['key']:
-            return live
-        return None
+    def _live_event(self, event, now, day=None):
+        target_day = day if day is not None else self.day
+        return agenda.validate_live_event(self.db, event, target_day, self.app.cfg, now, self.app.state)
 
-    def move(self, event):
+    def move(self, event, *, day=None):
         now = dt.datetime.now()
-        live = self._live_event(event, now)
+        target_day = day if day is not None else event['start'].date()
+        if target_day != self.day:
+            self.selected = None if target_day == dt.date.today() else target_day
+            self.refresh()
+        live = self._live_event(event, now, day=target_day)
         if not live:
             self._stale()
             return
@@ -406,11 +444,12 @@ class DayPage(Gtk.Box):
             suggested = None
         else:
             return
-        self.reschedule(live, suggested)
+        self.reschedule(live, suggested, day=target_day)
 
-    def reschedule(self, event, suggested=None):
+    def reschedule(self, event, suggested=None, *, day=None):
         # The reminder may have changed while the menu or time chooser was open.
-        live = self._live_event(event, dt.datetime.now())
+        target_day = day if day is not None else event['start'].date()
+        live = self._live_event(event, dt.datetime.now(), day=target_day)
         if not live:
             self._stale()
             return
@@ -434,19 +473,29 @@ class DayPage(Gtk.Box):
         self.win.notebook.set_current_page(6)
         page.refresh()
 
-    def act(self, event, decision):
-        appt = event.get('appointment')
-        key = appt['key'] if appt else event['key']
-        current = worklog.appointment(self.db, key)
-        if appt:
-            valid = current and all(appt[k] == v for k, v in current.items())
+    def act(self, event, decision, *, day=None):
+        target_day = day if day is not None else event['start'].date()
+        if hasattr(self.app, 'act_on_event'):
+            ok, reason = self.app.act_on_event(event, target_day, decision)
         else:
-            valid = not current and any(e.get('key') == key and e.get('slot') == event['slot']
-                                        for e in agenda.day_events(self.db, event['start'].date(), self.app.cfg))
-        if not valid:
+            live, reason = agenda.validate_schedule_action(
+                self.db, event, target_day, decision, self.app.cfg, dt.datetime.now(), self.app.state,
+                starting=bool(getattr(self.app, 'starting', False)),
+            )
+            ok = bool(live)
+            if ok:
+                self.app.schedule_action(agenda.event_key(live), decision, live.get('slot'))
+        if ok:
+            return True
+        if reason == 'busy':
+            self.refresh()
+            self.win.feedback('Finish or pause first', 'A timer or queued start is already active.')
+        elif reason == 'needs_review':
+            self.refresh()
+            self._open_review()
+        else:
             self._stale()
-            return
-        self.app.schedule_action(key, decision, event.get('slot'))
+        return False
 
     def remove(self, block, day, series):
         def apply():

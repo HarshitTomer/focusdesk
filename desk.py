@@ -117,6 +117,7 @@ class App:
         self.last_tick = time.time()
         self.previous_minute = ''
         self.starting = False
+        self._acting_keys = set()
         self.guard_ok = False
         self.last_guard = 0
         self.last_icon = None
@@ -1659,6 +1660,35 @@ class App:
             if appt['minutes'] or '/goal-' in key:
                 request['minutes'] = appt['minutes'] or 10
             self.start(request)
+
+    def act_on_event(self, event, day, action, *, require_same_day=False, allow_review=False):
+        """Validate a scheduled event on its intended day before acting, guarding double clicks."""
+        key = agenda.event_key(event) if event else None
+        if action == 'requested' and key and key in self._acting_keys:
+            return False, 'busy'
+        now = dt.datetime.fromtimestamp(time.time())
+        live, reason = agenda.validate_schedule_action(
+            self.db,
+            event,
+            day,
+            action,
+            self.cfg,
+            now,
+            self.state,
+            starting=bool(self.starting or (key and key in self._acting_keys)),
+            eligible=self._eligible_work,
+            require_same_day=require_same_day,
+            allow_review=allow_review,
+        )
+        if not live:
+            return False, reason
+        key = agenda.event_key(live)
+        self._acting_keys.add(key)
+        try:
+            self.schedule_action(key, action, live.get('slot'))
+        finally:
+            self._acting_keys.discard(key)
+        return True, None
 
     def _offer_is_current(self, shown, item):
         # A popup can outlive an edit, a snooze or a disabled recurring slot.
