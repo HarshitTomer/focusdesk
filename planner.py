@@ -146,6 +146,22 @@ def _day(app, day, now, detailed=False):
                     for a, b in gaps])
 
 
+def _daily_routine(cfg, args):
+    """Share only saved routine fields. Editor defaults are not user choices."""
+    _only(args, ('after',))
+    after = _integer(args.get('after', 0), 0)
+    saved = cfg.get('routine') or {}
+    dates = sorted(set(saved) - {'usual', 'weekend'})
+    page = dates[after:after + 20]
+    def profile(key):
+        return _public(saved[key], ('wake', 'bed', 'breaks')) if key in saved else None
+
+    return dict(configured=bool(saved), usual=profile('usual'), weekend=profile('weekend'),
+                exceptions={key: profile(key) for key in page},
+                next_after=after + len(page) if after + len(page) < len(dates) else None,
+                fallback_meals=None if saved else {k: cfg['meals'][k] for k in ('Lunch', 'Snacks')})
+
+
 def _outlook(app, args, now):
     """One week per call. Use the same gaps and conflicts as the Day view."""
     _only(args, ('date', 'days'))
@@ -426,17 +442,19 @@ def handle(app, origin, request):
     try:
         if not isinstance(origin, str) or not isinstance(request, dict):
             raise ValueError('Invalid request.')
-        client = db.execute('''SELECT key_hash,allow_purge,day_access,goal_access,academic_access,routine_access
+        client = db.execute('''SELECT key_hash,allow_purge,day_access,goal_access,academic_access,routine_access,daily_access
                                FROM planner_clients WHERE origin=?''', (origin,)).fetchone()
         key = request.get('key')
         if not client or not isinstance(key, str) or not hmac.compare_digest(client[0], _digest(key)):
             return {'ok': False, 'error': 'Access denied.'}, None
         _only(request, ('version', 'key', 'op', 'args', 'request_id'))
         op = request.get('op')
-        if request.get('version') != VERSION or op not in (*READS, *WRITES, *DAY_READS, *BLOCK_WRITES, *records.COMMANDS):
+        if request.get('version') != VERSION or op not in (*READS, *WRITES, *DAY_READS, *BLOCK_WRITES, *records.COMMANDS, 'daily_routine'):
             raise ValueError('Unknown operation or version.')
         remote = origin in (REST_READ, REST_WRITE)
         scopes = dict(zip(records.SCOPES, client[3:])) if origin == REST_WRITE else {}
+        if op == 'daily_routine' and not scopes.get('daily_access'):
+            return dict(ok=False, error='Permission denied.'), None
         if op in records.COMMANDS and not scopes.get(records.SCOPE[records.COMMANDS[op]]):
             return dict(ok=False, error='Permission denied.'), None
         day_access = origin == REST_WRITE and client[2]
@@ -456,7 +474,7 @@ def handle(app, origin, request):
             _only(args, ())
             result = _context(app, now, client[1])
             if remote:
-                result['guide_version'] = 3
+                result['guide_version'] = 4
                 result['instructions'] = result['instructions'].replace('request_id', 'Idempotency-Key header')
             if origin == REST_READ:
                 result['commands'] = list(READS)
@@ -464,6 +482,10 @@ def handle(app, origin, request):
                 result['commands'].extend((*DAY_READS, *BLOCK_WRITES))
             result['commands'].extend(cmd for cmd, name in records.COMMANDS.items()
                                       if scopes.get(records.SCOPE[name]))
+            if scopes.get('daily_access'):
+                result['commands'].append('daily_routine')
+        elif op == 'daily_routine':
+            result = _daily_routine(app.cfg, args)
         elif op in records.SCOPE:
             result = records.read(db, op, args, now.date())
         elif op == 'outlook':

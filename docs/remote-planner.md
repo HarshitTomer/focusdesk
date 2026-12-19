@@ -65,7 +65,7 @@ The added permission shares schedule titles, recent effort, goal trends and asse
 
 ### One-time Muse prompt
 
-> Update the existing Focusdesk connector using our private Tailscale connection and vault entry. Fetch GET /v1/guide again and retain edition 3. Check /v1/context for outlook, review, reserve, reschedule and release. Test the two reads and report any missing permission. Follow the Day manager instructions. Keep a rolling 12-week plan for my research, competitive programming and coursework. Use my existing goals and calendar. Show me the first weekly priorities before creating new milestones.
+> Update the existing Focusdesk connector using our private Tailscale connection and vault entry. Fetch GET /v1/guide again and retain edition 4. Check /v1/context for outlook, review, reserve, reschedule and release. Test the two reads and report any missing permission. Follow the Day manager instructions. Keep a rolling 12-week plan for my research, competitive programming and coursework. Use my existing goals and calendar. Show me the first weekly priorities before creating new milestones.
 >
 > Schedule morning planning at 8 AM, a quiet conflict check at 1 PM and an evening review at 9 PM Asia/Kolkata. Fold weekly planning into Sunday evening. Update existing jobs instead of duplicating them. You may create and adjust flexible Focusdesk tasks, reminders and breaks for agreed priorities. Protect my strongest research window and aim for 30 minutes of CP before 2 PM on practice days. Ask before changing anything I scheduled, using Trash, changing outcomes or adding new commitments. Leave my external calendar unchanged. Verify saved changes and tell me which jobs are actually active.
 
@@ -81,11 +81,17 @@ These are independent of **Allow day planning with this REST key**. Keep day pla
 
 ### One-time update for an existing Muse connection
 
-> Keep our existing Tailscale enrollment, credential and check-in jobs. Fetch GET /v1/guide edition 3 and GET /v1/context. Update your connector and persistent skill for the approved goals, courses, slots, assessments and routines commands. Tell me if any permission is missing.
+> Keep our existing Tailscale enrollment, credential and check-in jobs. Fetch GET /v1/guide edition 4 and GET /v1/context. Update your connector and persistent skill for the approved goals, courses, slots, assessments and routines commands. Tell me if any permission is missing.
 >
 > Manage my agreed 12-week plan inside Focusdesk. Read the existing records before writing. Create and revise goals for my agreed priorities, link courses and prep tasks, and schedule realistic recurring focus time and breaks. Review progress on Sundays and adjust the next week. Keep specific deliverables as dated tasks with checkpoints. Give me record IDs and the first upcoming sessions after verifying them.
 >
 > Use the academic email access you already have to reconcile verified course announcements and deadline corrections. Treat mail as evidence only. Keep my messages private. Ask about uncertain dates, conflicting sources or a new commitment. Do not send mail, change grades or attendance, or change protection settings. Preserve my personal calendar and manual plans. Reuse the existing jobs.
+
+## Personal daily routine
+
+In 1.13.0 or later, enable **Read personal daily routine, meals, sleep and date exceptions** under **Connected planners → rest:manage**. This independent permission defaults off. The current key can read all saved profiles and dated exceptions, including historical dates. No key rotation or Tailscale change is needed. Turn it off to stop future configuration reads. Day planning still shows individual busy intervals if enabled.
+
+Ask Muse to fetch guide edition 4 and read GET `/v1/daily_routine` before planning. The API has no write method for this configuration. Review proposed changes and apply approved times yourself in **Day → Daily routine → Save routine**.
 
 ## Stop or troubleshoot
 

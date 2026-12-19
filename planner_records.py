@@ -13,7 +13,7 @@ import agenda
 import goals
 import worklog
 
-SCOPES = ('goal_access', 'academic_access', 'routine_access')
+SCOPES = ('goal_access', 'academic_access', 'routine_access', 'daily_access')
 SCOPE = {'goals': SCOPES[0], 'courses': SCOPES[1], 'slots': SCOPES[1],
          'assessments': SCOPES[1], 'routines': SCOPES[2]}
 WRITES = {verb + '_' + name[:-1]: name for name in SCOPE for verb in ('create', 'edit')}

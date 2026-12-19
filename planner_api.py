@@ -40,7 +40,7 @@ async def decode(req, key):
     path = req.path
     resource = path.removeprefix('/v1/')
     if req.method == 'GET' and path.startswith('/v1/') and resource in (
-            *planner.READS, *planner.DAY_READS, *planner.records.SCOPE):
+            *planner.READS, *planner.DAY_READS, *planner.records.SCOPE, 'daily_routine'):
         if req.can_read_body or len(req.query) != len(set(req.query)):
             raise ValueError
         args = dict(req.query)

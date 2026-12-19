@@ -29,7 +29,7 @@ class API(unittest.IsolatedAsyncioTestCase):
         root = Path(tmp.name)
         db = self.db = core.setup(root, root, root)
         self.addCleanup(db.close)
-        app = SimpleNamespace(db=db, state={}, starting=False, cfg=core.BASE | {'schedule': []})
+        self.app = app = SimpleNamespace(db=db, state={}, starting=False, cfg=core.BASE | {'schedule': []})
         run = patch.object(planner_api.native, 'RUN', root)
         run.start()
         self.addCleanup(run.stop)
@@ -243,3 +243,34 @@ class API(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(agenda.focus_slots(self.db, later)[0]['time'], '09:00')
         await send('POST', f"/{moved['id']}/end", dict(revision=moved['revision']))
         self.assertEqual([b['id'] for b in agenda.blocks_on(self.db, later)], [manual])
+
+    async def test_daily_routine_is_separate_and_read_only(self):
+        _, key = planner.pair_rest(self.db, True)
+        headers = {'Authorization': 'Bearer ' + key, 'Idempotency-Key': 'routine-01'}
+        path = '/v1/daily_routine'
+        planner.allow_day_planning(self.db, True)
+        planner.allow_management(self.db, 'routine_access', True)
+        self.assertEqual((await self.client.get(path, headers=headers)).status, 403)
+        planner.allow_management(self.db, 'daily_access', True)
+        ctx = await (await self.client.get('/v1/context', headers=headers)).json()
+        self.assertIn('daily_routine', ctx['commands'])
+        empty = await (await self.client.get(path, headers=headers)).json()
+        self.assertFalse(empty['configured'])
+        self.assertEqual(empty['fallback_meals'], core.BASE['meals'])
+        self.assertIsNone(empty['usual'])
+        usual = dict(wake='07:00', bed='00:30', breaks={'Breakfast': ['07:30', '08:00']})
+        weekend = dict(usual, wake='07:15')
+        dates = {f'2026-12-{i:02}': weekend for i in range(1, 22)}
+        self.app.cfg['routine'] = dict(dates, usual=dict(usual, private='hidden'), weekend=weekend)
+        first = await (await self.client.get(path, headers=headers)).json()
+        self.assertEqual(first['usual'], usual)
+        self.assertEqual(first['weekend'], weekend)
+        self.assertIsNone(first['fallback_meals'])
+        last = await (await self.client.get(path + '?after=' + str(first['next_after']), headers=headers)).json()
+        self.assertEqual(first['exceptions'] | last['exceptions'], dates)
+        self.assertIsNone(last['next_after'])
+        for method in ('POST', 'PATCH', 'DELETE'):
+            r = await self.client.request(method, path, headers=headers, json={'bed': '23:00'})
+            self.assertEqual(r.status, 404)
+        planner.allow_management(self.db, 'daily_access', False)
+        self.assertEqual((await self.client.get(path, headers=headers)).status, 403)
