@@ -1,4 +1,5 @@
 """Quick Launcher (Ctrl+K) catalog, matching/scoring, filtering, and GTK3 dialog."""
+from collections import OrderedDict
 import datetime as dt
 import time
 
@@ -12,6 +13,97 @@ import academics
 import academics_ui
 import goals
 import worklog
+
+
+_MAX_RECENT_SELECTIONS = 200
+_RECENT_SELECTIONS = OrderedDict()
+_SELECTION_SEQ = 0
+
+
+def _item_key(item):
+    """Return a stable identity key for a palette item, or None if unidentifiable."""
+    kind = item.get('kind')
+    if kind == 'work' and item.get('work_id') is not None:
+        return ('work', item['work_id'])
+    if kind == 'assessment' and item.get('assessment_id') is not None:
+        return ('assessment', item['assessment_id'])
+    if kind == 'goal' and item.get('goal_id') is not None:
+        return ('goal', item['goal_id'])
+    if kind == 'course' and item.get('course_id') is not None:
+        return ('course', item['course_id'])
+    if kind == 'command' and item.get('command') is not None:
+        return ('command', item['command'], item.get('page'))
+    ids = (
+        item.get('work_id'),
+        item.get('assessment_id'),
+        item.get('goal_id'),
+        item.get('course_id'),
+        item.get('command'),
+        item.get('page'),
+    )
+    if any(v is not None for v in ids):
+        return (kind,) + ids
+    return None
+
+
+def _record_selection(item):
+    """Record an explicit palette selection in memory to break equal-score ties."""
+    global _SELECTION_SEQ
+    key = _item_key(item)
+    if key is None:
+        return
+    _SELECTION_SEQ += 1
+    _RECENT_SELECTIONS[key] = _SELECTION_SEQ
+    _RECENT_SELECTIONS.move_to_end(key)
+    while len(_RECENT_SELECTIONS) > _MAX_RECENT_SELECTIONS:
+        _RECENT_SELECTIONS.popitem(last=False)
+
+
+def _selection_recency(item):
+    key = _item_key(item)
+    if key is None:
+        return 0
+    return _RECENT_SELECTIONS.get(key, 0)
+
+
+def _disambiguate_duplicates(items, work_meta):
+    """Surface course, due date, next step, and ID when titles collide."""
+    groups = {}
+    for idx, item in enumerate(items):
+        title_key = (item.get('title') or '').strip().casefold()
+        if title_key:
+            groups.setdefault(title_key, []).append(idx)
+    for idxs in groups.values():
+        if len(idxs) < 2:
+            continue
+        for idx in idxs:
+            if idx in work_meta:
+                course_tag, due_label, action_label, profile_text, goal_label, wait_label, outcome_label = work_meta[idx]
+                ordered = (course_tag, due_label, action_label, profile_text, goal_label, wait_label, outcome_label)
+                items[idx]['subtitle'] = ' · '.join(p for p in ordered if p)
+        by_sub = {}
+        for idx in idxs:
+            sub_key = (items[idx].get('subtitle') or '').strip().casefold()
+            by_sub.setdefault(sub_key, []).append(idx)
+        for sub_idxs in by_sub.values():
+            if len(sub_idxs) < 2:
+                continue
+            for idx in sub_idxs:
+                item = items[idx]
+                item_id = (
+                    item.get('work_id')
+                    if item.get('kind') == 'work'
+                    else item.get('assessment_id')
+                    if item.get('kind') == 'assessment'
+                    else item.get('goal_id')
+                    if item.get('kind') == 'goal'
+                    else item.get('course_id')
+                    if item.get('kind') == 'course'
+                    else None
+                )
+                if item_id is not None:
+                    sub = (item.get('subtitle') or '').strip()
+                    item['subtitle'] = f'{sub} · #{item_id}' if sub else f'#{item_id}'
 
 
 PALETTE_TABS = (
@@ -32,28 +124,47 @@ def _palette_match_score(item, q, tokens):
     """Return a sort rank for a palette item against query tokens, or None if unmatched."""
     if not tokens:
         return 0
+    q_norm = (q or '').strip().casefold()
+    q_compact = ''.join(tokens)
     title = (item.get('title') or '').casefold()
     label = (item.get('label') or '').casefold()
-    kind_text = f"{item.get('kind') or ''} {item.get('kind_label') or ''}".casefold()
-    haystack = ' '.join(part for part in (title, label, kind_text) if part)
-    if all(tok in haystack for tok in tokens):
-        if title == q or (item.get('kind') == 'course' and label == q):
-            return -1
-        if title.startswith(q):
+    kind = item.get('kind') or ''
+    if 'course_code' in item:
+        code = (item.get('course_code') or '').strip().casefold()
+    else:
+        code = label.split(' · ', 1)[0].strip() if label else ''
+    code_exact = bool(code and (code == q_norm or code.replace(' ', '') == q_compact))
+    if title == q_norm:
+        return -2
+    if kind == 'course' and (code_exact or (label and label == q_norm)):
+        return -1
+    kind_text = f"{kind} {item.get('kind_label') or ''}".casefold()
+    haystack = ' '.join(part for part in (title, label, code, kind_text) if part)
+    if code_exact:
+        if title.startswith(q_norm):
             return 0
-        if q in title:
+        if q_norm in title:
             return 1
         if all(tok in title for tok in tokens):
             return 2
         return 3
+    if all(tok in haystack for tok in tokens):
+        if title.startswith(q_norm):
+            return 4
+        if q_norm in title:
+            return 5
+        if all(tok in title for tok in tokens):
+            return 6
+        return 7
     if len(tokens) == 1 and tokens[0] in haystack.replace(' ', ''):
-        return 4
+        return 8
     return None
 
 
 def palette_items(db, query='', phase=None, extended=False):
     """Collect and fuzzy-filter Quick Launcher items across tasks, assessments, goals, courses, and commands."""
     items = []
+    work_meta = {}
     today_str = dt.date.today().isoformat()
     courses = academics.all_courses(db, include_archived=False)
     courses_by_id = {c['id']: c for c in courses}
@@ -83,21 +194,25 @@ def palette_items(db, query='', phase=None, extended=False):
             or (academics.short_course(course) if course else '')
             or ''
         )
+        course_code = (w.get('course_code') or (course.get('code') if course else '') or '').strip()
         goal_name = w.get('goal_name') or ''
         label = ' · '.join(p for p in (course_tag, goal_name) if p and p != w['task'])
-        sub_parts = ['Closed work' if w['profile'] == 'closed' else 'Research']
+        profile_text = 'Closed work' if w['profile'] == 'closed' else 'Research'
         deadline = academics.effective_deadline(w, prep_by_id.get(w['id']))
-        if deadline:
-            sub_parts.append(academics_ui.due_text(deadline))
-        for p in (
+        due_label = academics_ui.due_text(deadline) if deadline else ''
+        goal_label = goal_name if goal_name != w['task'] else ''
+        wait_label = f"Waiting on · {w['waiting_on']}" if w.get('waiting_on') else ''
+        outcome_label = w.get('outcome') or ''
+        action_label = w.get('action') or ''
+        sub_parts = [p for p in (
+            profile_text,
+            due_label,
             course_tag,
-            goal_name if goal_name != w['task'] else '',
-            f"Waiting on · {w['waiting_on']}" if w.get('waiting_on') else '',
-            w.get('outcome') or '',
-            w.get('action') or '',
-        ):
-            if p:
-                sub_parts.append(p)
+            goal_label,
+            wait_label,
+            outcome_label,
+            action_label,
+        ) if p]
         resource = (w.get('resource') or '').strip()
         if not resource and course:
             resource = (course.get('resource') or '').strip()
@@ -105,11 +220,15 @@ def palette_items(db, query='', phase=None, extended=False):
         kind_label = academics_ui.KIND_LABELS.get(kind_code, 'Task')
         if w['id'] in prep_by_id:
             kind_label = 'Assessment prep'
+        work_meta[len(items)] = (
+            course_tag, due_label, action_label, profile_text, goal_label, wait_label, outcome_label,
+        )
         items.append({
             'kind': 'work',
             'kind_label': kind_label,
             'title': w['task'],
             'label': label,
+            'course_code': course_code,
             'subtitle': ' · '.join(sub_parts),
             'resource': resource,
             'profile': w.get('profile') or 'research',
@@ -138,6 +257,7 @@ def palette_items(db, query='', phase=None, extended=False):
             'kind_label': 'Assessment',
             'title': title,
             'label': academics.course_label(course),
+            'course_code': (a.get('course_code') or course.get('code') or '').strip(),
             'subtitle': ' · '.join(p for p in (a.get('kind') or 'Assessment', due_str, course_tag) if p),
             'resource': (course.get('resource') or '').strip(),
             'profile': 'research',
@@ -163,6 +283,7 @@ def palette_items(db, query='', phase=None, extended=False):
             'kind_label': 'Goal',
             'title': g['name'],
             'label': label,
+            'course_code': (course.get('code') or '').strip() if course else '',
             'subtitle': ' · '.join(sub_parts),
             'resource': (course.get('resource') or '').strip() if course else '',
             'profile': 'research',
@@ -184,6 +305,7 @@ def palette_items(db, query='', phase=None, extended=False):
             'kind_label': 'Course',
             'title': academics.course_label(c),
             'label': label,
+            'course_code': (c.get('code') or '').strip(),
             'subtitle': ' · '.join(sub_parts),
             'resource': (c.get('resource') or '').strip(),
             'profile': 'research',
@@ -227,6 +349,7 @@ def palette_items(db, query='', phase=None, extended=False):
             'kind_label': 'Command',
             'title': title,
             'label': '',
+            'course_code': '',
             'subtitle': subtitle,
             'resource': '',
             'profile': 'research',
@@ -239,6 +362,7 @@ def palette_items(db, query='', phase=None, extended=False):
             'page': page_idx,
         })
 
+    _disambiguate_duplicates(items, work_meta)
     return _filter_palette(items, query)
 
 
@@ -251,9 +375,9 @@ def _filter_palette(items, query):
     for idx, item in enumerate(items):
         score = _palette_match_score(item, q, tokens)
         if score is not None:
-            scored.append((score, idx, item))
-    scored.sort(key=lambda entry: (entry[0], entry[1]))
-    return [entry[2] for entry in scored]
+            scored.append((score, -_selection_recency(item), idx, item))
+    scored.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+    return [entry[3] for entry in scored]
 
 
 def open_palette_dialog(
@@ -336,22 +460,14 @@ def open_palette_dialog(
             return
         target_idx = 0
         if prev_item is not None:
-            if prev_item in matches:
-                target_idx = matches.index(prev_item)
-            else:
-                prev_key = (
-                    prev_item.get('kind'), prev_item.get('work_id'), prev_item.get('assessment_id'),
-                    prev_item.get('goal_id'), prev_item.get('course_id'), prev_item.get('command'),
-                    prev_item.get('page'),
+            prev_key = _item_key(prev_item)
+            if prev_key is not None:
+                target_idx = next(
+                    (i for i, it in enumerate(matches) if _item_key(it) == prev_key),
+                    0,
                 )
-                if any(prev_key[1:]):
-                    target_idx = next(
-                        (i for i, it in enumerate(matches)
-                         if (it.get('kind'), it.get('work_id'), it.get('assessment_id'),
-                             it.get('goal_id'), it.get('course_id'), it.get('command'),
-                             it.get('page')) == prev_key),
-                        0,
-                    )
+            elif prev_item in matches:
+                target_idx = matches.index(prev_item)
         if target_idx == 0:
             scroll.get_vadjustment().set_value(0)
         render_more()
@@ -420,7 +536,27 @@ def open_palette_dialog(
                 elif alloc.y + alloc.height > top + page:
                     vadj.set_value(alloc.y + alloc.height - page)
 
+    closed_for_action = False
+    focus_restored = False
+
+    def restore_focus():
+        nonlocal focus_restored
+        if focus_restored or closed_for_action:
+            return
+        focus_restored = True
+        if prior_focus is not None and not (hasattr(prior_focus, 'in_destruction') and prior_focus.in_destruction()) and prior_focus.get_mapped():
+            prior_focus.grab_focus()
+
+    def cancel_dialog():
+        dlg.destroy()
+        restore_focus()
+
+    def on_response(_dlg, response_id):
+        if response_id in (Gtk.ResponseType.DELETE_EVENT, Gtk.ResponseType.CANCEL, Gtk.ResponseType.CLOSE):
+            restore_focus()
+
     def run_selected(open_resource=False, idx=None):
+        nonlocal closed_for_action
         if idx is None:
             idx = selected_index()
         if idx < 0 or idx >= len(rendered_items):
@@ -438,8 +574,11 @@ def open_palette_dialog(
         if open_resource:
             raw = (item.get('resource') or '').strip()
             if raw:
+                _record_selection(item)
                 open_uri(raw)
             return
+        _record_selection(item)
+        closed_for_action = True
         dlg.destroy()
         execute_item(item)
 
@@ -450,9 +589,7 @@ def open_palette_dialog(
         keyval = event.keyval
         mods = event.state & Gtk.accelerator_get_default_mod_mask()
         if keyval == Gdk.KEY_Escape:
-            dlg.destroy()
-            if prior_focus is not None and prior_focus.get_mapped():
-                prior_focus.grab_focus()
+            cancel_dialog()
             return True
         if keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
             move_selection(1)
@@ -470,6 +607,7 @@ def open_palette_dialog(
     search_entry.connect('changed', lambda *_: populate())
     search_entry.connect('key-press-event', on_key)
     dlg.connect('key-press-event', on_key)
+    dlg.connect('response', on_response)
     listbox.connect('row-activated', on_row_activated)
 
     populate()
