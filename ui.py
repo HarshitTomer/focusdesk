@@ -1,5 +1,6 @@
 """GTK3 dashboard, rule editors, and anchored overlays for Focusdesk."""
 import datetime as dt
+import sqlite3
 import time
 import math
 import version
@@ -204,6 +205,7 @@ button.suggested-action, button.suggested-action label {
 button.suggested-action:hover, button.suggested-action:hover label { background: #4739b1; border-color: #4739b1; color: white; }
 button.destructive-action { background: @fd_danger_bg; color: @fd_danger; border-color: @fd_danger_edge; }
 button.destructive-action:hover { background: @fd_danger_bg; color: @fd_danger; }
+button.destructive-action:disabled { color: @fd_disabled; background: @fd_disabled_bg; border-color: @fd_line; }
 entry, spinbutton, textview, combobox button {
     background: @fd_field; color: @fd_text; border: 1px solid @fd_line;
     border-radius: 9px; padding: 6px 10px; min-height: 27px;
@@ -591,6 +593,8 @@ class DashboardWindow(Gtk.Window):
         self._break_start = None
         self._stop_cooldown_until = 0.0
         self._palette_dialog = None
+        self._erase_dialog = None
+        self._reset_epoch = 0
         self._saved_focus_entry = None
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -1481,7 +1485,6 @@ class DashboardWindow(Gtk.Window):
         box.pack_start(sessions, False, False, 0)
         data_actions = Gtk.Box(spacing=8)
         data_actions.pack_start(make_button('Export JSON', self._export_json), False, False, 0)
-        data_actions.pack_end(make_button('Delete history…', self._confirm_erase, 'fd-plain'), False, False, 0)
         box.pack_start(data_actions, False, False, 0)
 
         return scroll
@@ -1516,6 +1519,37 @@ class DashboardWindow(Gtk.Window):
         scroll, box = self._scrolled_tab()
         self.setup_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.pack_start(self.setup_box, False, False, 0)
+
+        self.data_privacy_expander = Gtk.Expander(label='Data & privacy')
+        self.data_privacy_expander.set_expanded(False)
+        privacy_card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), 'fd-card')
+        export_row = Gtk.Box(spacing=8)
+        export_text = Gtk.Label(
+            label='Export saves a partial JSON snapshot (up to 10,000 sessions and 50,000 activity rows).',
+            xalign=0,
+            wrap=True,
+        )
+        export_row.pack_start(styled(export_text, 'fd-muted'), True, True, 0)
+        self.setup_export_button = make_button('Export JSON', self._export_json)
+        export_row.pack_end(self.setup_export_button, False, False, 0)
+        privacy_card.pack_start(export_row, False, False, 0)
+
+        privacy_card.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
+
+        reset_row = Gtk.Box(spacing=8)
+        reset_text = Gtk.Label(
+            label='Resetting permanently erases local work data and disconnects paired planners. '
+                  'Settings, protection rules and your class timetable are kept.',
+            xalign=0,
+            wrap=True,
+        )
+        reset_row.pack_start(styled(reset_text, 'fd-muted'), True, True, 0)
+        self.reset_data_button = make_button('Reset local work data…', self._confirm_erase, 'destructive-action')
+        reset_row.pack_end(self.reset_data_button, False, False, 0)
+        privacy_card.pack_start(reset_row, False, False, 0)
+
+        self.data_privacy_expander.add(privacy_card)
+        box.pack_start(self.data_privacy_expander, False, False, 0)
         return scroll
 
     # ------------------------------------------------------------------
@@ -4640,50 +4674,286 @@ class DashboardWindow(Gtk.Window):
                 self._refresh_insights()
         dlg.destroy()
 
-    def _export_json(self):
+    def _export_json(self, *_args, parent=None):
         chooser = Gtk.FileChooserDialog(
             title='Export Focusdesk History',
-            parent=self,
+            parent=parent or self,
             action=Gtk.FileChooserAction.SAVE,
         )
         chooser.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
         chooser.set_current_name(f'focusdesk-export-{dt.date.today().isoformat()}.json')
+        exported = False
         if chooser.run() == Gtk.ResponseType.OK:
             dest = chooser.get_filename()
             try:
                 export_history(self.app.db, dest)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 self.feedback('Could not export history', str(exc))
             else:
                 self.feedback('Export complete', dest, duration=5)
+                exported = True
         chooser.destroy()
+        return exported
+
+    def _reset_busy(self):
+        return bool(self.app.state or self.app.starting or getattr(self.app, '_queued_start', None))
+
+    def _clear_after_erase(self):
+        if self._draft_timeout is not None:
+            GLib.source_remove(self._draft_timeout)
+            self._draft_timeout = None
+        self._draft_pending = None
+        self._draft_id = None
+        self._forget_undo()
+        self._waiting_retry = None
+        self.timetable_page._undo_mark = None
+        self.app.recent_finish = None
+        self.app.resume_id = None
+        self.app.recovered_id = None
+        self._unmarked_cache = None
+        self._suggestion_candidates = []
+        self._suggestion_buttons = []
+        self._next_up_drag_key = None
+        self._saved_focus_entry = None
+        self._next_deadline = None
+        self._active_start = None
+        self._active_work_id = None
+        self._step_work_id = None
+        self._break_start = None
+        self._reset_epoch += 1
+        self.tasks_page._rendered_tasks = None
+        self.tasks_page._task_cards = {}
+        self.tasks_page._task_rows = {}
+        self.day_page._render_key = None
+        self.goals_page.last_update = 0
+        dismiss_popup()
+        self._select_work(None)
+        self.refresh_all()
 
     def _confirm_erase(self):
-        dlg = Gtk.MessageDialog(
+        if self._erase_dialog is not None:
+            self._erase_dialog.present()
+            return self._erase_dialog
+        if self._reset_busy():
+            self.feedback('Work in progress', 'End the current timer, break or pending start before resetting local work data.')
+            return None
+
+        snapshot = worklog.erase_snapshot(self.app.db)
+        state = {'snapshot': snapshot, 'submitting': False}
+
+        dlg = Gtk.Dialog(
+            title='Permanently reset local work data?',
             transient_for=self,
             modal=True,
-            message_type=Gtk.MessageType.WARNING,
-            buttons=Gtk.ButtonsType.NONE,
-            text='Delete saved local activity and session history?',
         )
-        dlg.format_secondary_text('This revokes planner keys and clears Trash, Day plans and routines, Focus drafts, goals and reminders, activity, results, attendance logs, assessments, study comparisons, events, steps and saved thoughts. Schedules in Settings, rules and your class timetable are preserved.')
-        dlg.add_buttons('Keep History', Gtk.ResponseType.CANCEL, 'Delete History', Gtk.ResponseType.OK)
-        if dlg.run() == Gtk.ResponseType.OK:
-            if self.app.state or self.app.starting:
-                dlg.destroy()
-                self.feedback('Work in progress', 'End the current timer or break before clearing history.')
+        dlg.set_default_size(520, -1)
+        self._erase_dialog = dlg
+
+        content = dlg.get_content_area()
+        content.set_border_width(0)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_propagate_natural_height(True)
+        scroll.set_max_content_height(460)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        body.set_border_width(16)
+        scroll.add(body)
+        content.pack_start(scroll, True, True, 0)
+
+        warning = Gtk.Label(
+            label='This cannot be undone. Review what will be erased before continuing.',
+            xalign=0,
+            wrap=True,
+        )
+        body.pack_start(styled(warning, 'fd-error'), False, False, 0)
+
+        counts_card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4), 'fd-card')
+        counts_card.pack_start(styled(Gtk.Label(label='Current local records', xalign=0), 'fd-section'), False, False, 0)
+        count_rows = (
+            ('open_tasks', 'Open tasks'),
+            ('all_tasks', 'All task records (including Trash)'),
+            ('sessions', 'Sessions'),
+            ('goals', 'Goals'),
+            ('assessments', 'Assessments'),
+            ('day_blocks', 'Day blocks'),
+            ('planner_clients', 'Paired clients'),
+        )
+        count_labels = {}
+        count_grid = Gtk.Grid(column_spacing=16, row_spacing=3)
+        for row_idx, (key, title) in enumerate(count_rows):
+            name_lbl = Gtk.Label(label=title, xalign=0)
+            val_lbl = Gtk.Label(label=str(snapshot[2][key]), xalign=1)
+            val_lbl.get_style_context().add_class('fd-goal-line')
+            count_grid.attach(name_lbl, 0, row_idx, 1, 1)
+            count_grid.attach(val_lbl, 1, row_idx, 1, 1)
+            count_labels[key] = val_lbl
+        counts_card.pack_start(count_grid, False, False, 0)
+        body.pack_start(counts_card, False, False, 0)
+
+        scope_card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 'fd-note-box')
+        for heading, detail in (
+            ('Permanently erased',
+             'Tasks, Trash, steps, saved thoughts, pins/order, drafts, work results, timer and pause history, '
+             'activity, events, study comparisons, goals, reminders, Day blocks and skips, routine proposal records, '
+             'attendance, class exceptions and assessments.'),
+            ('Reset or disconnected',
+             'Topic status and notes, course-to-goal links, planner pairings and receipts. '
+             'Connected planners will need new credentials.'),
+            ('Retained',
+             'Courses and regular class timetable, settings including daily routine configuration and dated overrides, '
+             'protection rules and configured schedules. Previously exported files remain on disk.'),
+        ):
+            scope_card.pack_start(styled(Gtk.Label(label=heading, xalign=0), 'fd-section'), False, False, 0)
+            scope_card.pack_start(Gtk.Label(label=detail, xalign=0, wrap=True), False, False, 0)
+        body.pack_start(scope_card, False, False, 0)
+
+        export_box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 'fd-card')
+        export_note = Gtk.Label(
+            label='Export is partial (up to 10,000 sessions and 50,000 activity rows) and has no automatic restore.',
+            xalign=0,
+            wrap=True,
+        )
+        export_box.pack_start(styled(export_note, 'fd-muted'), False, False, 0)
+        export_row = Gtk.Box(spacing=8)
+        export_btn = make_button('Export JSON…', lambda: None)
+        export_row.pack_start(export_btn, False, False, 0)
+        export_box.pack_start(export_row, False, False, 0)
+        body.pack_start(export_box, False, False, 0)
+
+        confirm_lbl = Gtk.Label(label='Type RESET to enable Reset permanently:', xalign=0, wrap=True)
+        body.pack_start(confirm_lbl, False, False, 0)
+        entry = Gtk.Entry()
+        entry.set_activates_default(False)
+        entry.set_placeholder_text('RESET')
+        entry.get_accessible().set_name('Type RESET to confirm')
+        body.pack_start(entry, False, False, 0)
+
+        notice_lbl = Gtk.Label(xalign=0, wrap=True)
+        notice_lbl.set_no_show_all(True)
+        body.pack_start(styled(notice_lbl, 'fd-error'), False, False, 0)
+
+        cancel_btn = dlg.add_button('Cancel', Gtk.ResponseType.CANCEL)
+        reset_btn = make_button('Reset permanently', lambda: None, 'destructive-action')
+        reset_btn.set_can_focus(True)
+        reset_btn.set_sensitive(False)
+        dlg.add_action_widget(reset_btn, Gtk.ResponseType.NONE)
+        dlg.set_default_response(Gtk.ResponseType.CANCEL)
+
+        dlg._count_labels = count_labels
+        dlg._confirm_entry = entry
+        dlg._export_btn = export_btn
+        dlg._cancel_btn = cancel_btn
+        dlg._reset_btn = reset_btn
+        dlg._notice_label = notice_lbl
+
+        def update_counts(counts):
+            for key, lbl in count_labels.items():
+                lbl.set_text(str(counts[key]))
+
+        def sync_reset_button(*_):
+            reset_btn.set_sensitive(not state['submitting'] and entry.get_text() == 'RESET')
+
+        def refresh_preview(new_snapshot, message):
+            state['snapshot'] = new_snapshot
+            update_counts(new_snapshot[2])
+            entry.set_text('')
+            notice_lbl.set_text(message)
+            notice_lbl.show()
+            sync_reset_button()
+
+        def on_export(*_):
+            if state['submitting']:
                 return
-            self._forget_undo()
-            self._waiting_retry = None
-            self.timetable_page._undo_mark = None
-            self.app.recent_finish = None
-            self._discard_draft()
-            worklog.erase(self.app.db)
-            self.app.resume_id = None
-            self.app.recovered_id = None
-            self._select_work(None)
-            self.refresh_all()
-        dlg.destroy()
+            entry.set_text('')
+            sync_reset_button()
+            exported = self._export_json(parent=dlg)
+            entry.set_text('')
+            current = worklog.erase_snapshot(self.app.db)
+            if current != state['snapshot']:
+                refresh_preview(current, 'Data changed during export. Review the updated counts and type RESET again.')
+            elif exported:
+                notice_lbl.set_text('Export saved. Type RESET to confirm resetting local work data.')
+                notice_lbl.show()
+            else:
+                notice_lbl.set_text('Export was not completed. No data was reset.')
+                notice_lbl.show()
+            sync_reset_button()
+
+        def validate_under_lock():
+            if entry.get_text() != 'RESET':
+                raise ValueError('Type RESET exactly to confirm.')
+            if self._reset_busy():
+                raise RuntimeError('Work in progress. End the current timer, break or pending start before resetting local work data.')
+
+        def attempt_reset(*_):
+            if state['submitting'] or not dlg.get_visible():
+                return
+            if entry.get_text() != 'RESET':
+                notice_lbl.set_text('Type RESET exactly to confirm.')
+                notice_lbl.show()
+                sync_reset_button()
+                return
+            if self._reset_busy():
+                entry.set_text('')
+                notice_lbl.set_text('Work in progress. End the current timer, break or pending start before resetting local work data.')
+                notice_lbl.show()
+                sync_reset_button()
+                return
+            state['submitting'] = True
+            reset_btn.set_sensitive(False)
+            try:
+                worklog.erase(self.app.db, expected_snapshot=state['snapshot'], validate=validate_under_lock)
+            except worklog.EraseChanged as exc:
+                state['submitting'] = False
+                refresh_preview(exc.snapshot, 'Data changed while this dialog was open. Review the updated counts and type RESET again.')
+                return
+            except (ValueError, RuntimeError) as exc:
+                state['submitting'] = False
+                entry.set_text('')
+                notice_lbl.set_text(str(exc))
+                notice_lbl.show()
+                sync_reset_button()
+                return
+            except worklog.EraseCompactError as exc:
+                dlg.destroy()
+                self._clear_after_erase()
+                self.feedback(
+                    'Local work data reset',
+                    f'Deletion committed, but database compaction failed: {exc}',
+                    duration=8,
+                )
+                return
+            except sqlite3.Error as exc:
+                state['submitting'] = False
+                entry.set_text('')
+                notice_lbl.set_text(f'Reset failed and was rolled back. No data was deleted. ({exc})')
+                notice_lbl.show()
+                sync_reset_button()
+                return
+            dlg.destroy()
+            self._clear_after_erase()
+            self.feedback('Local work data reset', 'Settings, protection rules and your class timetable were kept.', duration=5)
+
+        def on_response(_dialog, response_id):
+            if response_id == Gtk.ResponseType.NONE:
+                return
+            if not state['submitting']:
+                dlg.destroy()
+
+        def on_destroy(*_):
+            if self._erase_dialog is dlg:
+                self._erase_dialog = None
+
+        export_btn.connect('clicked', on_export)
+        entry.connect('changed', sync_reset_button)
+        entry.connect('activate', lambda *_: None)
+        reset_btn.connect('clicked', attempt_reset)
+        dlg.connect('response', on_response)
+        dlg.connect('destroy', on_destroy)
+
+        dlg.show_all()
+        cancel_btn.grab_focus()
+        return dlg
 
     # ------------------------------------------------------------------
     # Timeline Tab

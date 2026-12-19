@@ -1486,6 +1486,220 @@ class UiSmokeTests(unittest.TestCase):
                 dlg.destroy()
             parent.destroy()
 
+    def test_reset_data_relocation_safety_and_stale_callbacks(self):
+        import sqlite3
+        import agenda
+        import launcher
+        import planner
+
+        ok, _ = Gtk.init_check([])
+        if not ok:
+            self.skipTest('No graphical display available')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = desk.App(
+                conf_dir=root / 'conf',
+                data_dir=root / 'data',
+                run_dir=root / 'run',
+                guard_fn=lambda *_a, **_k: {'end': 0, 'domains': []},
+                enable_tray=False,
+                enable_desktop=False,
+                enable_timer=False,
+            )
+            app.desktop = FakeDesktop()
+            today = dt.date.today()
+            now_ts = int(dt.datetime.combine(today, dt.time(9, 0)).timestamp())
+            cid = academics.save_course(app.db, 'OS', code='CS 347', today=today)
+            academics.save_slot(app.db, cid, 0, '10:00', '11:00')
+            academics.save_assessment(app.db, cid, 'Quiz', due_day=(today + dt.timedelta(days=2)).isoformat())
+            gid = goals.save(app.db, 'Read papers', 'weekly', 'minutes', 90, today=today)
+            wid = worklog.create(app.db, 'Read chapter', 'research', goal_id=gid, now=now_ts)
+            trashed = worklog.create(app.db, 'Old draft', 'research', now=now_ts)
+            worklog.trash_task(app.db, trashed)
+            agenda.save_block(app.db, today, 'Plan block', '15:00', 30, 'focus')
+            _site, token = planner.pair(app.db, 'https://planner.example')
+            with app.db:
+                app.db.execute(
+                    'INSERT INTO sessions(start, finish, task, profile, status, work_id) VALUES (?,?,?,?,?,?)',
+                    (now_ts - 900, now_ts - 300, 'Read chapter', 'research', 'completed', wid),
+                )
+
+            app.dashboard()
+            win = app.window
+            try:
+                # A1: Review keeps Export JSON and has no reset/delete button; Setup holds collapsed Data & privacy.
+                review_page = win.notebook.get_nth_page(2)
+                review_buttons = [b.get_label() for b in _find_widgets(review_page, Gtk.Button) if b.get_label()]
+                self.assertIn('Export JSON', review_buttons)
+                self.assertNotIn('Delete history…', review_buttons)
+                self.assertNotIn('Reset local work data…', review_buttons)
+
+                win.notebook.set_current_page(2)
+                win._refresh_page(2)
+                win.notebook.set_current_page(4)
+                win._refresh_setup()
+                expander = win.data_privacy_expander
+                reset_btn_ref = win.reset_data_button
+                export_btn_ref = win.setup_export_button
+                self.assertFalse(expander.get_expanded())
+                expander.set_expanded(True)
+                win._refresh_setup()
+                win._refresh_browser_status([])
+                self.assertIs(win.data_privacy_expander, expander)
+                self.assertIs(win.reset_data_button, reset_btn_ref)
+                self.assertIs(win.setup_export_button, export_btn_ref)
+                self.assertTrue(expander.get_expanded())
+
+                palette = launcher.palette_items(app.db)
+                for item in palette:
+                    title = (item.get('title') or '').casefold()
+                    self.assertNotIn('reset local work', title)
+                    self.assertNotIn('delete history', title)
+
+                # Seed draft, pending timeout, undo, retry, recovery, and cached rows.
+                undo_called = []
+                win._select_work(worklog.get(app.db, wid))
+                win._draft_pending = (now_ts, wid, 'Unsaved title', 'Next step', 25, 'research', gid, 'Read chapter', '')
+                win._draft_timeout = GLib.timeout_add(60000, win._save_draft)
+                win.offer_undo('Undoable', lambda: undo_called.append(True) or True)
+                win._waiting_retry = (wid, now_ts, 'Blocked', 'Ask TA')
+                win.timetable_page._undo_mark = ({'day': today.isoformat()}, 'Present', '')
+                app.recent_finish = {'work_id': wid, 'task': 'Read chapter', 'elapsed': 120}
+                app.resume_id = wid
+                app.recovered_id = wid
+                win.tasks_page._rendered_tasks = ('stale',)
+                win.day_page._render_key = ('stale',)
+
+                # A2–A4: Dialog contents, defaults, no secret keys, and cancel leaves everything untouched.
+                dlg = win._confirm_erase()
+                self.assertEqual(dlg.get_title(), 'Permanently reset local work data?')
+                self.assertIs(dlg.get_default_widget(), dlg._cancel_btn)
+                self.assertEqual(dlg.get_response_for_widget(dlg.get_default_widget()), Gtk.ResponseType.CANCEL)
+                self.assertIs(dlg.get_focus(), dlg._cancel_btn)
+                self.assertFalse(dlg._reset_btn.get_sensitive())
+                self.assertEqual(dlg._confirm_entry.get_text(), '')
+                all_text = ' '.join(l.get_text() for l in _find_widgets(dlg, Gtk.Label))
+                self.assertIn('This cannot be undone.', all_text)
+                self.assertIn('Export is partial', all_text)
+                self.assertNotIn(token, all_text)
+                self.assertEqual(dlg._count_labels['open_tasks'].get_text(), '1')
+                self.assertEqual(dlg._count_labels['all_tasks'].get_text(), '2')
+                self.assertEqual(dlg._count_labels['sessions'].get_text(), '1')
+                self.assertEqual(dlg._count_labels['goals'].get_text(), '1')
+                self.assertEqual(dlg._count_labels['assessments'].get_text(), '1')
+                self.assertEqual(dlg._count_labels['day_blocks'].get_text(), '1')
+                self.assertEqual(dlg._count_labels['planner_clients'].get_text(), '1')
+
+                # Opening a second dialog returns the open one without confirming.
+                self.assertIs(win._confirm_erase(), dlg)
+
+                # Wrong text, Enter, and ResponseType.OK cannot confirm.
+                for bad_text in ('reset', 'RESET ', 'erase'):
+                    dlg._confirm_entry.set_text(bad_text)
+                    self.assertFalse(dlg._reset_btn.get_sensitive())
+                dlg._confirm_entry.set_text('RESET')
+                self.assertTrue(dlg._reset_btn.get_sensitive())
+                dlg._confirm_entry.emit('activate')
+                self.assertTrue(dlg.get_visible())
+                self.assertEqual(app.db.execute('SELECT count(*) FROM work_items').fetchone()[0], 2)
+
+                # Cancelled export clears confirmation and never continues into deletion.
+                with patch.object(win, '_export_json', return_value=False):
+                    dlg._export_btn.clicked()
+                self.assertEqual(dlg._confirm_entry.get_text(), '')
+                self.assertFalse(dlg._reset_btn.get_sensitive())
+                self.assertTrue(dlg.get_visible())
+
+                # No DB lock while dialog is open; external non-count edit forces refresh and clears entry.
+                ext = sqlite3.connect(root / 'data' / 'history.sqlite', timeout=0)
+                try:
+                    ext.execute('UPDATE work_items SET task=? WHERE id=?', ('Externally updated', wid))
+                    ext.commit()
+                finally:
+                    ext.close()
+                dlg._confirm_entry.set_text('RESET')
+                dlg._reset_btn.clicked()
+                self.assertTrue(dlg.get_visible())
+                self.assertEqual(dlg._confirm_entry.get_text(), '')
+                self.assertFalse(dlg._reset_btn.get_sensitive())
+                self.assertIn('changed', dlg._notice_label.get_text().casefold())
+                self.assertEqual(app.db.execute('SELECT count(*) FROM work_items').fetchone()[0], 2)
+
+                # Timer/start/queued handoff mid-dialog blocks reset.
+                for attr, val in (('state', {'phase': 'focus'}), ('starting', True), ('_queued_start', (object(), None))):
+                    setattr(app, attr, val)
+                    dlg._confirm_entry.set_text('RESET')
+                    dlg._reset_btn.clicked()
+                    self.assertTrue(dlg.get_visible())
+                    self.assertEqual(dlg._confirm_entry.get_text(), '')
+                    self.assertEqual(app.db.execute('SELECT count(*) FROM work_items').fetchone()[0], 2)
+                    setattr(app, attr, {} if attr == 'state' else False if attr == 'starting' else None)
+
+                # Cancel leaves draft, undo, retry, selection, and DB intact.
+                dlg.response(Gtk.ResponseType.CANCEL)
+                self.assertIsNone(win._erase_dialog)
+                self.assertIsNotNone(win._undo)
+                self.assertIsNotNone(win._draft_timeout)
+                self.assertIsNotNone(win._waiting_retry)
+                self.assertEqual(win.selected_work, wid)
+                self.assertEqual(app.db.execute('SELECT count(*) FROM work_items').fetchone()[0], 2)
+
+                # Transaction rollback keeps draft, undo, and all records intact.
+                dlg = win._confirm_erase()
+                dlg._confirm_entry.set_text('RESET')
+                with patch.object(worklog, 'erase', side_effect=sqlite3.OperationalError('locked')):
+                    dlg._reset_btn.clicked()
+                self.assertTrue(dlg.get_visible())
+                self.assertEqual(dlg._confirm_entry.get_text(), '')
+                self.assertIsNotNone(win._undo)
+                self.assertIsNotNone(win._draft_timeout)
+                self.assertEqual(win.selected_work, wid)
+                dlg.response(Gtk.ResponseType.CANCEL)
+
+                # Double activation calls erase only once; EraseCompactError still clears state and refreshes once.
+                dlg = win._confirm_erase()
+                dlg._confirm_entry.set_text('RESET')
+                erase_calls = []
+                orig_erase = worklog.erase
+                def commit_then_fail_compact(db, **kwargs):
+                    erase_calls.append(1)
+                    if len(erase_calls) == 1:
+                        # Re-enter clicked to verify repeat submission is ignored.
+                        dlg._reset_btn.clicked()
+                    orig_erase(db, **kwargs)
+                    raise worklog.EraseCompactError('compact failed')
+                with patch.object(worklog, 'erase', side_effect=commit_then_fail_compact), \
+                     patch.object(win, 'refresh_all', wraps=win.refresh_all) as refresh_spy:
+                    dlg._reset_btn.clicked()
+                    self.assertEqual(refresh_spy.call_count, 1)
+
+                self.assertEqual(len(erase_calls), 1)
+                self.assertIsNone(win._erase_dialog)
+                self.assertIsNone(win._draft_timeout)
+                self.assertIsNone(win._draft_pending)
+                self.assertIsNone(win._draft_id)
+                self.assertIsNone(win._undo)
+                self.assertIsNone(win._waiting_retry)
+                self.assertIsNone(win.timetable_page._undo_mark)
+                self.assertIsNone(app.recent_finish)
+                self.assertIsNone(app.resume_id)
+                self.assertIsNone(app.recovered_id)
+                self.assertIsNone(win.selected_work)
+                self.assertIsNone(win.tasks_page._rendered_tasks)
+                self.assertIsNone(win.day_page._render_key)
+                self.assertIn('compaction failed', win.inline_text.get_text().casefold())
+                # Stale draft callback cannot repopulate focus_draft.
+                win._save_draft()
+                self.assertEqual(app.db.execute('SELECT count(*) FROM focus_draft').fetchone()[0], 0)
+                self.assertEqual(app.db.execute('SELECT count(*) FROM work_items').fetchone()[0], 0)
+                self.assertEqual(app.db.execute('SELECT count(*) FROM planner_clients').fetchone()[0], 0)
+                self.assertEqual(len(academics.all_courses(app.db)), 1)
+                self.assertEqual(len(academics.list_slots(app.db, cid)), 1)
+                self.assertTrue(core.config(root / 'conf')['schedule'])
+            finally:
+                win.destroy()
+                app.db.close()
+
 
 if __name__ == '__main__':
     unittest.main()
