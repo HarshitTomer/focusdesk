@@ -116,17 +116,39 @@ Use the sections below as acceptance checks, including regression checks for wor
 
 ## 4 · P2 — Make semester decisions consistent
 
-- [ ] **Compare effort with time left.** Use the earlier of the personal and linked assessment deadlines. Deduct recorded timer and manual work once. Compare remaining effort with usable time before the deadline after class travel, meals, appointments, breaks and daily limits. Show unknown estimates as estimates. Use a shortfall to break ties within the same urgency group before considering wider ranking changes.
-- [ ] **Explain the shortage.** In the existing Study Plan row, show a concrete reason such as “90 min remaining · 40 min free before Fri 16:00 · 50 min short”. Keep direct task and assessment editors. Recompute Next Up, Study Plan and Radar after a save, completion or cancellation. Never change a deadline or book time automatically.
-- [ ] **Attendance.** Use the same 14-day lookback everywhere. Distinguish unknown attendance from absence. Show how many classes can be missed or must be attended to meet the target. Open the relevant occurrence from Attendance Watch. Preserve notes and undo.
+- [x] **Compare effort with time left.** Use the earlier of the personal and linked assessment deadlines. Deduct recorded timer and manual work once. Compare remaining effort with usable time before the deadline after class travel, meals, appointments, breaks and daily limits. Show unknown estimates as estimates. Use a shortfall to break ties within the same urgency group before considering wider ranking changes.
+- [x] **Explain the shortage.** In the existing Study Plan row, show a concrete reason such as “90 min remaining · 40 min free before Fri 16:00 · 50 min short”. Keep direct task and assessment editors. Recompute Next Up, Study Plan and Radar after a save, completion or cancellation. Never change a deadline or book time automatically.
+- [x] **Attendance.** Use the same 14-day lookback everywhere. Distinguish unknown attendance from absence. Show how many classes can be missed or must be attended to meet the target. Open the relevant occurrence from Attendance Watch. Preserve notes and undo.
 
 **Fixtures** — Check a cancelled lecture, back-to-back classes ending at 12:30, a 14:00–17:00 lab, an assessment with linked prep, overlapping commitments, a changed deadline and a course with no marked classes. Verify duplicate titles by ID. At 09:00 before a 09:30 class, a 25-minute suggestion still fits to 15 minutes. At 12:25 and 17:05 keep meal time free. Manual timers remain available.
 
+**Completed work.** Planning uses a shared config and plan. A larger shortfall breaks ties at equal urgency and effective ordering time only, and explicit manual order is preserved. Attendance uses the same lookback from today through 14 days ago inclusive for unmarked occurrences while keeping marked semester totals separate, opens the latest ended unmarked occurrence and then recent marked ones, and preserves class notes and Undo.
+
 ## 5 · P2 — Reduce refresh work and keep changes reviewable
 
-- [ ] Measure SQLite statement count, refresh time and widget rebuilds for idle ticks, minute changes, tab switches and edits. Use the same sample semester before and after. A steady countdown should update the clock without rebuilding task lists.
-- [ ] Start with the most expensive measured path. Invalidate only affected pages, retain midnight rollover and refresh visible time-sensitive content after wake. Keep draft state separate from rendered widgets.
-- [ ] Extract one cohesive part of `ui.py` at a time, beginning with the launcher or Ready controls. Keep lifecycle decisions in `desk.py` and ranking in `worklog.py`. Update installer and build identity lists for new desktop modules. Separate behavior changes from file moves.
+- [x] Measure SQLite statement count, refresh time and widget rebuilds for idle ticks, minute changes, tab switches and edits. Use the same sample semester before and after. A steady countdown should update the clock without rebuilding task lists.
+- [x] Start with the most expensive measured path. Invalidate only affected pages, retain midnight rollover and refresh visible time-sensitive content after wake. Keep draft state separate from rendered widgets.
+- [x] Extract one cohesive part of `ui.py` at a time, beginning with the launcher or Ready controls. Keep lifecycle decisions in `desk.py` and ranking in `worklog.py`. Update installer and build identity lists for new desktop modules. Separate behavior changes from file moves.
+
+**Completed work.** Ready uses a minute cache through class end or data change, clean Day is reused, invalidation is work-only where appropriate and dialog refresh runs once. `ui.py` shrank from 5138 to 4618 lines, and `launcher.py` and `overlays.py` are included in the installer and build ID.
+
+**Measured refresh profile (`90c7e8e` vs `c837198`).** Both commits ran the identical `tests/profile_refresh.py` harness (copied into the baseline) on virtual X GTK. Values are 5-sample medians on a synthetic fixture with 5 courses and 40 tasks and cached clients. `win.tick_update` excludes `App.step` and GTK drain, tab switches use `set_current_page`, and task edits call `App.update_work` on Tasks excluding the dialog. Timings are noisy. Columns show before `90c7e8e` (B) to after `c837198` (A) for synchronous ms, SQL statements, refresh calls (`pages`) and task rows (`trows`).
+
+| Event | Sync ms (B→A) | SQL (B→A) | Refresh calls (B→A) | Task rows (B→A) |
+| --- | ---: | ---: | ---: | ---: |
+| idle steady (p0) | 0.16 → 0.13 | 0 → 0 | 0 → 0 | 0 → 0 |
+| idle rollover (p0) | 18.68 → 16.63 | 83 → 38 | 1 → 1 | 0 → 0 |
+| Tasks rollover (p8) | 3.95 → 3.68 | 7 → 7 | 1 → 1 | 1 → 1 |
+| Day rollover (p9) | 14.86 → 14.77 | 23 → 23 | 1 → 1 | 0 → 0 |
+| clean tab Day (p9) | 15.63 → 0.93 | 23 → 0 | 1 → 0 | 0 → 0 |
+| dirty tab Day (p9) | 18.43 → 15.98 | 23 → 23 | 1 → 1 | 0 → 0 |
+| clean tab Tasks (p8) | 1.14 → 1.12 | 0 → 0 | 0 → 0 | 0 → 0 |
+| dirty tab Tasks (p8) | 3.02 → 2.63 | 7 → 7 | 1 → 1 | 0 → 0 |
+| task edit (update_work) | 9.08 → 8.53 | 10 → 10 | 1 → 1 | 1 → 1 |
+| active steady (p0) | 0.25 → 0.24 | 0 → 0 | 0 → 0 | 0 → 0 |
+| active rollover (p0) | 0.25 → 0.23 | 0 → 0 | 0 → 0 | 0 → 0 |
+
+**Verification.** 85 focused tests passed, including CSS on virtual X. The full suite was not run, and live COSMIC, Wayland and device checks remain outstanding.
 
 ## Delivery checklist
 
