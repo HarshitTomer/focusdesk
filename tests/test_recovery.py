@@ -29,6 +29,10 @@ class FakeGuard:
             self.end = int(self.now_fn()) + minutes * 60
             if not self.domains:
                 self.domains = ['youtube.com']
+        elif op == 'resume':
+            self.end = int(self.now_fn()) + minutes
+            if not self.domains:
+                self.domains = ['youtube.com']
         elif op == 'extend':
             self.end += minutes * 60
         elif op == 'stop':
@@ -463,6 +467,236 @@ class RecoveryTests(unittest.TestCase):
                 self.assertIsNone(entry['interruptions'])
             web_text = (self.run / 'web.json').read_text()
             self.assertNotIn('Private', web_text)
+
+    def test_outage_at_expiry_warns_and_preserves_alert_across_competing_prompts(self):
+        clock = FakeClock(int(dt.datetime.combine(dt.date.today(), dt.time(9, 30)).timestamp()))
+        guard = FakeGuard()
+        guard.now_fn = clock
+
+        with patch('desk.time.time', side_effect=clock), patch('worklog.time.time', side_effect=clock), \
+                patch('desk.locked', return_value=False):
+            app = self._new_app(guard)
+            app.desktop = type('D', (), {'ready': True, 'can_minimize': True, 'idle': False, 'app': 'code'})()
+            app.cfg['schedule'] = []
+            cid = academics.save_course(app.db, 'Systems', code='CS 301')
+            academics.save_slot(app.db, cid, dt.date.today().weekday(), '10:00', '11:00')
+            due_wid = worklog.create(app.db, 'Read spec', 'research', now=clock.now)
+            due_key = worklog.book(app.db, due_wid, clock.now + 601, False)
+
+            # Subcase A: outage right at expiry (gap < 120, now - end < 120) preserves warning over class/work prompts
+            app.start(overrides={'task': 'Proof', 'minutes': 10}, sync=True)
+            clock.advance(601)
+            app.last_tick = clock.now - 2
+            guard.error = OSError('guard offline')
+            with patch.object(desk, 'overlay') as popup:
+                app.step()
+            self.assertEqual(app.state, {})
+            self.assertFalse(app.guard_ok)
+            self.assertEqual([c.args[0] for c in popup.call_args_list], ['Blocking service unavailable'])
+            self.assertEqual(worklog.appointment(app.db, due_key)['decision'], 'planned')
+            self.assertEqual(app.db.execute('SELECT count(*) FROM slots').fetchone()[0], 0)
+
+            # After the alert window passes, class reminder fires and displaces the fresh work reminder to held
+            clock.advance(10)
+            with patch.object(desk, 'overlay') as popup:
+                app.step()
+            self.assertEqual([c.args[0] for c in popup.call_args_list], ['Class in 20 min'])
+            self.assertEqual(worklog.appointment(app.db, due_key)['decision'], 'held')
+
+            # Subcase B: outage starting at +180s and persisting past end + 120 (even with small gap) recovers at heartbeat
+            guard.error = None
+            app.start(overrides={'task': 'Code lab', 'minutes': 10}, sync=True)
+            wid_b = app.state['work_id']
+            start_b = app.state['start']
+            clock.advance(180)
+            app.step()  # heartbeat at +180s
+            clock.advance(5)
+            guard.error = OSError('guard offline')
+            with patch.object(desk, 'overlay') as popup:
+                app.step()
+            self.assertEqual([c.args[0] for c in popup.call_args_list], ['Blocking service unavailable'])
+            self.assertFalse(app.guard_ok)
+            # Simulate ticks continuing during outage past end + 120 with small gap
+            app.last_tick = start_b + 750
+            clock.now = start_b + 760
+            with patch.object(desk, 'overlay') as popup:
+                app.step()
+            self.assertEqual(app.state, {})
+            self.assertEqual(app.recovered_id, wid_b)
+            self.assertEqual([c.args[0] for c in popup.call_args_list], ['Blocking service unavailable'])
+            row_b = worklog.rows(app.db, 'SELECT * FROM sessions WHERE start=?', (start_b,))[0]
+            self.assertEqual(row_b['finish'], start_b + 185)
+            self.assertEqual(row_b['status'], 'stopped')
+            self.assertEqual(row_b['outcome'], '')
+
+            # Subcase C: guard already down before expiry still alerts once at expiry
+            guard.error = None
+            app.start(overrides={'task': 'Draft', 'minutes': 10}, sync=True)
+            clock.advance(30)
+            guard.error = OSError('guard offline')
+            with patch.object(desk, 'overlay') as popup:
+                app.step()
+            self.assertEqual([c.args[0] for c in popup.call_args_list], ['Blocking service unavailable'])
+            self.assertFalse(app.guard_ok)
+            clock.advance(571)
+            app.last_tick = clock.now - 1
+            with patch.object(desk, 'overlay') as popup:
+                app.step()
+            self.assertEqual(app.state, {})
+            self.assertEqual([c.args[0] for c in popup.call_args_list], ['Blocking service unavailable'])
+
+    def test_unrelated_lease_malformed_guard_stray_active_and_late_sleep_gap(self):
+        clock = FakeClock(1700000000)
+        guard = FakeGuard()
+        guard.now_fn = clock
+
+        with patch('desk.time.time', side_effect=clock), patch('worklog.time.time', side_effect=clock):
+            app = self._new_app(guard)
+            app.cfg['schedule'] = []
+
+            # Malformed non-dict guard reply during focus is treated as outage, not lease expiry
+            app.start(overrides={'task': 'Analyze', 'minutes': 10}, sync=True)
+            wid = app.state['work_id']
+            start = app.state['start']
+            clock.advance(30)
+            with patch.object(app, '_guard', return_value=None), patch.object(desk, 'overlay') as popup:
+                app.step()
+            self.assertEqual(app.state['phase'], 'focus')
+            self.assertFalse(app.guard_ok)
+            self.assertEqual([c.args[0] for c in popup.call_args_list], ['Blocking service unavailable'])
+
+            # Unrelated guard lease while running stops focus at heartbeat and never attaches foreign lease
+            guard.end = start + 99999
+            clock.advance(10)
+            with patch.object(desk, 'overlay') as popup:
+                app.step()
+            self.assertEqual(app.state, {})
+            self.assertFalse(app.guard_ok)
+            self.assertEqual(app.recovered_id, wid)
+            self.assertEqual([c.args[0] for c in popup.call_args_list], ['Focus stopped'])
+            row = worklog.rows(app.db, 'SELECT * FROM sessions WHERE start=?', (start,))[0]
+            self.assertEqual(row['status'], 'stopped')
+            self.assertEqual(row['outcome'], '')
+
+            # Finalize stray older active row on reconnect & guard extend_focus while reconciling
+            guard.end = 0
+            app.start(overrides={'task': 'Resume task', 'minutes': 10}, sync=True)
+            cur_start = app.state['start']
+            cur_end = app.state['end']
+            old_wid = worklog.create(app.db, 'Old stray', 'research', now=clock.now - 500)
+            with app.db:
+                app.db.execute(
+                    "INSERT INTO sessions(start, finish, task, profile, planned_minutes, work_id, status) VALUES(?,?,?,?,?,?,'active')",
+                    (cur_start - 500, cur_start - 200, 'Old stray', 'research', 5, old_wid),
+                )
+            app._needs_guard_reconcile = True
+            guard.calls.clear()
+            with patch.object(desk, 'overlay') as popup:
+                app.extend_focus(5)
+            self.assertEqual(guard.calls, [])
+            self.assertEqual([c.args[0] for c in popup.call_args_list], ['Checking focus timer'])
+            clock.advance(5)
+            guard.end = cur_end
+            app.step()
+            self.assertFalse(app._needs_guard_reconcile)
+            old_row = worklog.rows(app.db, 'SELECT * FROM sessions WHERE start=?', (cur_start - 500,))[0]
+            self.assertEqual(old_row['status'], 'stopped')
+
+            # _last_heartbeat includes focus_pauses resume timestamp when session.json was lost
+            clock.advance(20)
+            app.pause_focus()
+            pause_ts = clock.now
+            clock.advance(15)
+            app.resume_focus()
+            resume_ts = clock.now
+            cur_row = worklog.rows(app.db, 'SELECT * FROM sessions WHERE start=?', (cur_start,))[0]
+            self.assertGreaterEqual(app._last_heartbeat(cur_row, {}, {}, resume_ts + 5), resume_ts)
+            self.assertGreater(resume_ts, pause_ts)
+
+            # Long sleep spanning the final 60s before expiry recovers instead of inventing completion
+            app.stop()
+            app.start(overrides={'task': 'Final minute sleep', 'minutes': 10}, sync=True)
+            s_last = app.state['start']
+            end_last = app.state['end']
+            wid_last = app.state['work_id']
+            app.last_tick = end_last - 20
+            clock.now = end_last + 110  # gap = 130 >= 120, now - end = 110 < 120
+            guard.end = 0
+            with patch.object(desk, 'overlay') as popup:
+                app.step()
+            self.assertEqual(app.state, {})
+            self.assertEqual(app.recovered_id, wid_last)
+            popup.assert_not_called()
+            last_row = worklog.rows(app.db, 'SELECT * FROM sessions WHERE start=?', (s_last,))[0]
+            self.assertEqual(last_row['finish'], end_last - 20)
+            self.assertEqual(last_row['status'], 'stopped')
+            self.assertEqual(last_row['outcome'], '')
+
+    def test_stale_work_id_and_session_start_callbacks_rejected(self):
+        clock = FakeClock(1700000000)
+        guard = FakeGuard()
+        guard.now_fn = clock
+
+        with patch('desk.time.time', side_effect=clock), patch('worklog.time.time', side_effect=clock), \
+                patch('desk.locked', return_value=False):
+            app = self._new_app(guard)
+            app.desktop = type('D', (), {'ready': True, 'can_minimize': True, 'idle': False, 'app': 'code'})()
+            app.cfg.update(schedule=[], quiet_popups=False)
+            wid1 = worklog.create(app.db, 'Task A', 'research', resource='https://example.org/a', now=clock.now)
+            wid2 = worklog.create(app.db, 'Task B', 'research', now=clock.now)
+
+            # _enter_focus Open work callback rejected if work_id or start changed
+            with patch.object(desk, 'overlay') as popup, patch.object(app, 'clients', return_value=[{}]), \
+                    patch.object(desk.GLib, 'idle_add', side_effect=lambda fn: fn()):
+                app.start(overrides={'work_id': wid1, 'minutes': 10})
+            open_work = dict(popup.call_args.args[2])['Open work']
+            app.state['work_id'] = wid2
+            with patch.object(app, 'open_resource') as open_res:
+                open_work()
+                open_res.assert_not_called()
+            app.state['work_id'] = wid1
+
+            # rest() shortcuts rejected if work_id changes even with matching start
+            with patch.object(desk, 'overlay') as popup:
+                app.finish_early(take_break=True)
+            shortcuts = dict(popup.call_args.kwargs['shortcuts'])
+            break_actions = dict(popup.call_args.args[2])
+            app.state['work_id'] = wid2
+            shortcuts['Done']()
+            break_actions['End break']()
+            self.assertEqual(app.state['phase'], 'break')
+            self.assertEqual(worklog.get(app.db, wid1)['outcome'], '')
+            app.state['work_id'] = wid1
+            app.skip_break()
+
+            # _break_handoff callbacks rejected after another session starts and ends
+            with patch.object(desk, 'overlay') as popup:
+                app._break_handoff(clock.now, clock.now)
+            handoff_actions = dict(popup.call_args.args[2])
+            clock.advance(10)
+            with patch.object(desk, 'overlay'):
+                app.start(overrides={'work_id': wid2, 'minutes': 10}, sync=True)
+                app.stop()
+            with patch.object(app, 'start_after_break') as cont, patch.object(app, 'start_next') as nxt, \
+                    patch.object(desk, 'overlay'):
+                for fn in handoff_actions.values():
+                    fn()
+                cont.assert_not_called()
+                nxt.assert_not_called()
+
+            # _check_nudges Start 10 min callback rejected after session boundary changes
+            app.resume_id = wid1
+            app._break_ended_at = clock.now - 150
+            with patch.object(desk, 'overlay') as popup:
+                app._check_nudges(clock.now)
+            nudge_start = dict(popup.call_args.args[2])['Start 10 min']
+            clock.advance(5)
+            with patch.object(desk, 'overlay'):
+                app.start(overrides={'work_id': wid2, 'minutes': 10}, sync=True)
+                app.stop()
+            with patch.object(app, 'start_after_break') as cont, patch.object(desk, 'overlay'):
+                nudge_start()
+                cont.assert_not_called()
 
 
 if __name__ == '__main__':

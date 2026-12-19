@@ -871,6 +871,224 @@ class AppIntegrationTests(unittest.TestCase):
         win.nav_buttons[0].clicked()
         self.assertFalse(win.min_browsers_toggle.get_active())
 
+    @patch('desk.locked', return_value=False)
+    def test_prompt_priority_class_over_work_over_handoff_over_nudge(self, lock):
+        app = self.app
+        today = dt.date.today()
+        app.cfg.update(schedule=[], quiet_popups=False)
+        base = dt.datetime.combine(today, dt.time(9, 40))
+
+        # Level 1: class > fresh work > break handoff > nudge (displaced work retained as held)
+        cid = academics.save_course(app.db, 'OS', code='CS 344', start_day=today.isoformat(), today=today)
+        slot_id = academics.save_slot(app.db, cid, today.weekday(), '10:00', '11:00')
+        with patch('desk.time.time', return_value=base.timestamp()):
+            app.start(overrides={'task': 'Old work', 'minutes': 10}, sync=True)
+            app.finish_early(take_break=True)
+            due_ts = int(app.state['end'])
+            wid = worklog.create(app.db, 'Due work', 'research', now=base.timestamp())
+            key = worklog.book(app.db, wid, due_ts, False)
+            app.last_tick = due_ts - 10
+            app.last_sample = due_ts - 10
+            app.unbroken = 3600
+        with patch('desk.time.time', return_value=due_ts), patch.object(desk, 'overlay') as popup:
+            app.step()
+        self.assertEqual([c.args[0] for c in popup.call_args_list], ['Class in 15 min'])
+        self.assertEqual(worklog.appointment(app.db, key)['decision'], 'held')
+
+        # Level 2: fresh work > break handoff > nudge
+        academics.cancel_occurrence(app.db, cid, today.isoformat(), '10:00', '11:00', slot_id=slot_id)
+        with patch('desk.time.time', return_value=due_ts):
+            app.start(overrides={'task': 'Old work 2', 'minutes': 10}, sync=True)
+            app.finish_early(take_break=True)
+            due_ts2 = int(app.state['end'])
+            wid2 = worklog.create(app.db, 'Due work 2', 'research', now=due_ts)
+            key2 = worklog.book(app.db, wid2, due_ts2, False)
+            app.last_tick = due_ts2 - 10
+            app.last_sample = due_ts2 - 10
+            app.unbroken = 3600
+            app._reminder_until = 0
+        with patch('desk.time.time', return_value=due_ts2), patch.object(desk, 'overlay') as popup:
+            app.step()
+        self.assertEqual([c.args[0] for c in popup.call_args_list], ['Ready to start?'])
+        self.assertEqual(worklog.appointment(app.db, key2)['decision'], 'offered')
+
+        # Level 3: break handoff > nudge
+        with patch('desk.time.time', return_value=due_ts2):
+            app.start(overrides={'task': 'Old work 3', 'minutes': 10}, sync=True)
+            app.finish_early(take_break=True)
+            due_ts3 = int(app.state['end'])
+            app.last_tick = due_ts3 - 10
+            app.last_sample = due_ts3 - 10
+            app.unbroken = 3600
+            app._reminder_until = 0
+        with patch('desk.time.time', return_value=due_ts3), patch.object(desk, 'overlay') as popup:
+            app.step()
+        self.assertEqual([c.args[0] for c in popup.call_args_list], ['Break complete'])
+
+        # Level 4: nudge fires when no higher-priority prompt exists
+        with patch('desk.time.time', return_value=due_ts3 + 60):
+            app.last_tick = due_ts3 + 50
+            app.last_sample = due_ts3 + 50
+            app.unbroken = 3600
+            app._reminder_until = 0
+            with patch.object(desk, 'overlay') as popup:
+                app.step()
+        self.assertEqual([c.args[0] for c in popup.call_args_list], ['A moment away'])
+
+    @patch('desk.locked', return_value=False)
+    def test_automatic_schedule_class_pause_flag_and_no_overdue_replay(self, lock):
+        app = self.app
+        today = dt.date.today()
+        cid = academics.save_course(app.db, 'DBMS', code='CS 317', start_day=today.isoformat(), today=today)
+        academics.save_slot(app.db, cid, today.weekday(), '10:00', '11:00')
+
+        # pause_auto_during_classes=False allows on-time auto start in class, holds reminder-only and overdue auto
+        app.cfg['pause_auto_during_classes'] = False
+        app.cfg['schedule'] = []
+        in_class = dt.datetime.combine(today, dt.time(10, 15))
+        wid_rem = worklog.create(app.db, 'Reminder in class', 'research', now=in_class.timestamp())
+        key_rem = worklog.book(app.db, wid_rem, int(in_class.timestamp()), False)
+        wid_late = worklog.create(app.db, 'Overdue auto', 'research', now=in_class.timestamp())
+        key_late = worklog.book(app.db, wid_late, int(in_class.timestamp()) - 30, True)
+        with patch.object(app, 'start') as start, patch.object(app, '_offer') as offer:
+            app.schedule(in_class - dt.timedelta(seconds=90), 1)
+            offer.assert_not_called()  # no heads-up for reminder-only due in class
+            app.schedule(in_class, 1)
+            start.assert_not_called()
+            offer.assert_not_called()
+        self.assertEqual(worklog.appointment(app.db, key_rem)['decision'], 'held')
+        self.assertEqual(worklog.appointment(app.db, key_late)['decision'], 'held')
+
+        wid_on = worklog.create(app.db, 'On-time auto', 'research', now=in_class.timestamp())
+        key_on = worklog.book(app.db, wid_on, int(in_class.timestamp()) + 60, True)
+        with patch.object(app, 'start') as start:
+            app.schedule(in_class + dt.timedelta(seconds=60), 1)
+            start.assert_called_once_with({'work_id': wid_on, 'appointment': key_on})
+
+        # pause_auto_during_classes=True holds in-class auto start and does not replay after class
+        app.cfg['pause_auto_during_classes'] = True
+        wid_paused = worklog.create(app.db, 'Paused auto', 'research', now=in_class.timestamp())
+        key_paused = worklog.book(app.db, wid_paused, int(in_class.timestamp()) + 120, True)
+        with patch.object(app, 'start') as start:
+            app.schedule(in_class + dt.timedelta(seconds=120), 1)
+            app.schedule(dt.datetime.combine(today, dt.time(11, 5)), 1)
+            start.assert_not_called()
+        self.assertEqual(worklog.appointment(app.db, key_paused)['decision'], 'held')
+
+        # During a protection alert window, due auto slot is marked missed and never started
+        wid_alert = worklog.create(app.db, 'Alert auto', 'research', now=in_class.timestamp())
+        after = dt.datetime.combine(today, dt.time(14, 0))
+        key_alert = worklog.book(app.db, wid_alert, int(after.timestamp()), True)
+        app._protection_alert_until = after.timestamp() + 7
+        with patch.object(app, 'start') as start:
+            app.schedule(after, 1)
+            self.assertEqual(worklog.appointment(app.db, key_alert)['decision'], 'missed')
+            app._protection_alert_until = 0
+            app.schedule(after + dt.timedelta(seconds=10), 1)
+            start.assert_not_called()
+        self.assertEqual(worklog.appointment(app.db, key_alert)['decision'], 'offered')
+
+    def test_stale_schedule_and_class_closures_rejected(self):
+        import agenda
+        app = self.app
+        today = dt.date.today()
+        now = dt.datetime.combine(today, dt.time(9, 0))
+        with patch('desk.time.time', return_value=now.timestamp()), patch('worklog.time.time', return_value=now.timestamp()):
+            # Day block duration edit invalidates stale offer popup
+            bid = agenda.save_block(app.db, today, 'Deep block', '09:00', 25, 'focus', [today.weekday()])
+            slot = agenda.focus_slots(app.db, today, now)[0]
+            key = app.slot_key(today, slot)
+            appt = app.prepare_slot(key, slot)
+            with patch.object(desk, 'overlay') as popup:
+                app._offer(appt, 'Ready?')
+            actions = dict(popup.call_args.args[2])
+            with app.db:
+                app.db.execute('UPDATE day_blocks SET minutes=45 WHERE id=?', (bid,))
+            with patch.object(app, 'schedule_action') as sched:
+                actions['Start now']()
+                sched.assert_not_called()
+
+            # Goal reminder from yesterday is rejected after midnight
+            goals.save(app.db, 'Reading', 'daily', 'minutes', 10, str(today.weekday()), reminder='09:00')
+            gslot = goals.reminder_slots(app.db, now)[0]
+            gkey = app.slot_key(today, gslot)
+            gappt = app.prepare_slot(gkey, gslot)
+            with patch.object(desk, 'overlay') as popup:
+                app._offer(gappt, 'Ready?')
+            gactions = dict(popup.call_args.args[2])
+            tomorrow = dt.datetime.combine(today + dt.timedelta(days=1), dt.time(0, 5))
+            with patch('desk.time.time', return_value=tomorrow.timestamp()), patch.object(app, 'schedule_action') as sched:
+                gactions['Start now']()
+                sched.assert_not_called()
+
+            # Stale _offer after another session ran
+            wid_plain = worklog.create(app.db, 'Fresh', 'research', now=now.timestamp())
+            pkey = worklog.book(app.db, wid_plain, int(now.timestamp()), False)
+            pappt = worklog.appointment(app.db, pkey)
+            with patch.object(desk, 'overlay') as popup:
+                app._offer(pappt, 'Ready?')
+            pactions = dict(popup.call_args.args[2])
+            app.start(overrides={'task': 'Other', 'minutes': 10}, sync=True)
+            app.stop()
+            with patch.object(app, 'schedule_action') as sched:
+                pactions['Start now']()
+                sched.assert_not_called()
+
+            # Archived course appointment refused and cancelled by schedule_action
+            cid = academics.save_course(app.db, 'Old course', code='CS 100', start_day=today.isoformat(), today=today)
+            cwid = worklog.create(app.db, 'Prep', 'research', source='course', course_id=cid, now=now.timestamp())
+            ckey = worklog.book(app.db, cwid, int(now.timestamp()), False)
+            academics.archive_course(app.db, cid, True)
+            with patch.object(app, 'start') as start:
+                app.schedule_action(ckey, 'requested')
+                start.assert_not_called()
+            self.assertEqual(worklog.appointment(app.db, ckey)['decision'], 'cancelled')
+
+            # _class_reminder Cancel today rejects stale/marked/past/archived occurrences
+            cid2 = academics.save_course(app.db, 'Physics', code='PH 101', start_day=today.isoformat(), today=today)
+            sid2 = academics.save_slot(app.db, cid2, today.weekday(), '09:20', '10:20')
+            with patch.object(desk, 'overlay') as popup:
+                app._class_reminder(now)
+            cancel_cb = dict(popup.call_args.args[2])['Cancel today']
+            occ = academics.day_classes(app.db, today, now=now)[0]
+            app.mark_class_attendance(occ, 'Present')
+            with patch.object(app, 'cancel_class_today') as cancel_fn:
+                cancel_cb()
+                cancel_fn.assert_not_called()
+            academics.clear_attendance(app.db, cid2, today.isoformat(), '09:20', slot_id=sid2)
+            with patch('desk.time.time', return_value=occ['end_ts'] + 10), patch.object(app, 'cancel_class_today') as cancel_fn:
+                cancel_cb()
+                cancel_fn.assert_not_called()
+            academics.archive_course(app.db, cid2, True)
+            with patch.object(app, 'cancel_class_today') as cancel_fn:
+                cancel_cb()
+                cancel_fn.assert_not_called()
+
+    @patch('desk.locked', return_value=False)
+    def test_closed_coverage_warning_respects_desktop_ready_and_guard_outage(self, lock):
+        app = self.app
+        app.cfg.update(schedule=[], quiet_popups=False)
+        base = int(time.time())
+        with patch('desk.time.time', return_value=base), patch.object(app, 'clients', return_value=[{}]):
+            app.start(overrides={'task': 'Exam prep', 'minutes': 25, 'profile': 'closed'}, sync=True)
+            app.desktop.ready = False
+            app.last_tick = base
+            with patch.object(desk, 'overlay') as popup:
+                app.step()
+            self.assertEqual([c.args[0] for c in popup.call_args_list], ['Closed work coverage reduced'])
+            self.assertTrue(app.degraded)
+
+            # While guard is down, coverage warning does not overwrite Blocking service unavailable
+            app.stop()
+            app.desktop.ready = True
+            app.start(overrides={'task': 'Exam prep 2', 'minutes': 25, 'profile': 'closed'}, sync=True)
+            app.desktop.ready = False
+            app.last_guard = 0
+            with patch.object(app, '_guard', side_effect=OSError('offline')), patch.object(desk, 'overlay') as popup:
+                app.step()
+            self.assertEqual([c.args[0] for c in popup.call_args_list], ['Blocking service unavailable'])
+            self.assertFalse(app.degraded)
+
 
 if __name__ == '__main__':
     unittest.main()
