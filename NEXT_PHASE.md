@@ -80,8 +80,8 @@ Use the sections below as acceptance checks, including regression checks for wor
 ## 1 · P0 — Trust the timer through interruptions
 
 - [ ] **Establish a device baseline.** Record the build ID, COSMIC version, display scale, browser family and installation type. Use a disposable task, a short timer and a separate test profile. Run the matrix below before changing lifecycle code. Record pass, fail or untested and the exact transition that failed. Keep task text, URLs and personal activity out of diagnostics.
-- [ ] **Reconcile once on wake.** Trace `desk.py` through `_recover`, `step`, `_recover_expired_focus`, `schedule` and `_break_handoff`. Reconcile the guard and session before selecting a prompt. Use work ID and session start to reject callbacks from a previous attempt. Never infer Done from elapsed time.
-- [ ] **Resolve competing prompts.** Keep protection failures visible. For routine prompts, verify that an imminent class takes precedence over a fresh work reminder, followed by a break handoff and an optional nudge. Keep displaced work in Today’s log. Respect explicit automatic schedules and their class-pause setting. Never replay an overdue automatic start.
+- [x] **Reconcile once on wake.** Trace `desk.py` through `_recover`, `step`, `_recover_expired_focus`, `schedule` and `_break_handoff`. Reconcile the guard and session before selecting a prompt. Use work ID and session start to reject callbacks from a previous attempt. Never infer Done from elapsed time.
+- [x] **Resolve competing prompts.** Keep protection failures visible. For routine prompts, verify that an imminent class takes precedence over a fresh work reminder, followed by a break handoff and an optional nudge. Keep displaced work in Today’s log. Respect explicit automatic schedules and their class-pause setting. Never replay an overdue automatic start.
 
 | Device exercise | Expected result |
 | --- | --- |
@@ -97,11 +97,11 @@ Use the sections below as acceptance checks, including regression checks for wor
 
 ## 2 · P1 — Carry one task through the day
 
-- [ ] **Morning.** Reuse the Ready form and Next Up. Preserve typed text and an explicit selection first. Otherwise show an interrupted task with its saved next step, then a due commitment, then the highest-ranked ready item. Show a future reminder as upcoming until it is due. Reuse `worklog.next_up(ready_only=True)` for suggestions. Keep the generic shortcut free to choose the current priority.
-- [ ] **Starting.** Make the task, first step, protection profile and actual duration legible before activation. Keep **Just 10 min**, timetable fits and shortened Study Plan starts temporary. Check the next ordinary start and the saved CLI default after each. Preserve opt-in workspace opening for manual starts only.
-- [ ] **Finding work.** In `ui.py`, review `palette_items` and `_palette_match_score`. Put exact names and course codes ahead of partial matches. Use recent explicit selections to break ties. Distinguish identical titles with course, due date or next step. Keep query and highlighted ID stable across refreshes. Escape returns to the original field.
-- [ ] **Getting unstuck.** Check **Stuck? → Make it smaller** with an unsaved draft. Cancel leaves the previous step intact. **Waiting on…** removes work from suggestions until unblocked. Preserve text, cursor and selection through tab switches, minute ticks and cancelled dialogs. If a timer changes while a dialog is open, never apply it to another attempt.
-- [ ] **Evening.** Use **Today’s log → Tomorrow** to set one next action and an editable time. Keep automatic start off by default. Show an existing reminder before replacement. No mandatory wrap-up dialog.
+- [x] **Morning.** Reuse the Ready form and Next Up. Preserve typed text and an explicit selection first. Otherwise show an interrupted task with its saved next step, then a due commitment, then the highest-ranked ready item. Show a future reminder as upcoming until it is due. Reuse `worklog.next_up(ready_only=True)` for suggestions. Keep the generic shortcut free to choose the current priority.
+- [x] **Starting.** Make the task, first step, protection profile and actual duration legible before activation. Keep **Just 10 min**, timetable fits and shortened Study Plan starts temporary. Check the next ordinary start and the saved CLI default after each. Preserve opt-in workspace opening for manual starts only.
+- [x] **Finding work.** In `launcher.py` (extracted from `ui.py`), review `palette_items` and `_palette_match_score`. Put exact names and course codes ahead of partial matches. Use recent explicit selections to break ties. Distinguish identical titles with course, due date or next step. Keep query and highlighted ID stable across refreshes. Escape returns to the original field.
+- [x] **Getting unstuck.** Check **Stuck? → Make it smaller** with an unsaved draft. Cancel leaves the previous step intact. **Waiting on…** removes work from suggestions until unblocked. Preserve text, cursor and selection through tab switches, minute ticks and cancelled dialogs. If a timer changes while a dialog is open, never apply it to another attempt.
+- [x] **Evening.** Use **Today’s log → Tomorrow** to set one next action and an editable time. Keep automatic start off by default. Show an existing reminder before replacement. No mandatory wrap-up dialog.
 
 **Walkthrough** — Create two tasks named “Submit lab” in different courses. Start one, add a checklist step, record Progress, block it, switch tabs and restart. Unblock and continue, then schedule tomorrow. Reopen before and after the scheduled time. Expect one work ID, separate attempts, the original goal and workspace, intact saved notes, one pending reminder before it fires and no edits to the other task.
 
@@ -148,14 +148,18 @@ Use the sections below as acceptance checks, including regression checks for wor
 | active steady (p0) | 0.25 → 0.24 | 0 → 0 | 0 → 0 | 0 → 0 |
 | active rollover (p0) | 0.25 → 0.23 | 0 → 0 | 0 → 0 | 0 → 0 |
 
-**Verification.** 85 focused tests passed, including CSS on virtual X. The full suite was not run, and live COSMIC, Wayland and device checks remain outstanding.
+**Verification (at `c837198`).** 85 focused tests passed, including CSS on virtual X. The full suite was not run at that commit; see **Delivery checklist** below for the full-suite run at `54a5ebc`. Live COSMIC, Wayland and device checks remain outstanding.
 
 ## Delivery checklist
 
-- [ ] Use focused commits in the priority order above. Review diffs and update the daily guide wherever a control moves. Preserve the existing data and workflows. Use `PRAGMA table_info` for any required idempotent SQLite column migration.
-- [ ] Keep GTK3 CSS valid, Wayland overlays `ON_DEMAND`, and Chrome MV3 and Firefox MV2 compatible. Guard session storage with `api.storage && api.storage.session`. Preserve guard rollback, panel countdown, auto-hide and optional Closed Work browser minimization.
-- [ ] Run `python3 -m unittest discover -s tests -v` once after integration. Fix regressions and rerun affected checks. Record the tested commit, results, skipped checks and remaining device checks separately.
-- [ ] Keep calendar management with Muse. No post-class review popups, new dashboards, gamification or background telemetry. Keep the existing experiment below optional and outside the release criteria.
+- [x] Use focused commits in the priority order above (`02defd5`, `dff1d3c`, `54a5ebc`). Review diffs and update the daily guide wherever a control moves. Preserve the existing data and workflows. Use `PRAGMA table_info` for any required idempotent SQLite column migration.
+- [x] Keep GTK3 CSS valid, Wayland overlays `ON_DEMAND`, and Chrome MV3 and Firefox MV2 compatible. Guard session storage with `api.storage && api.storage.session`. Preserve guard rollback, panel countdown, auto-hide and optional Closed Work browser minimization.
+- [x] Run `python3 -m unittest discover -s tests -q` once after integration. Fix regressions and rerun affected checks. Record the tested commit, results, skipped checks and remaining device checks separately.
+- [x] Keep calendar management with Muse. No post-class review popups, new dashboards, gamification or background telemetry. Keep the existing experiment below optional and outside the release criteria.
+
+**Verification (tested code commit `54a5ebc`).** `python3 -m unittest discover -s tests -q` ran 256 tests in 81.331s in an isolated temporary `HOME` on virtual X11. **All 256 passed with no skips**. `git diff --check` was clean. Code coverage spans P0 reconciliation and prompt prioritization (`02defd5`), P1 Ready/draft/temporary-duration/dialog-guard workflows (`dff1d3c`), and P1 launcher ranking, disambiguation, selection and focus retention (`54a5ebc`).
+
+- [ ] Verify native COSMIC and Wayland behavior, panel controls and browser draft/navigation on the devices in the matrix above.
 
 ## Existing experiment · Does Focusdesk help me finish?
 
@@ -171,6 +175,8 @@ The first release records current work status. That status can change tomorrow. 
 **Acceptance checks** include a timer-free day, skipped reminders, snoozing across restart, completion after a deadline, unavailable reports, duplicate dates, export and deletion. No existing user is enrolled automatically.
 
 ### Personal trial
+
+- [ ] Run the optional personal experiment outside the release criteria.
 
 - **Test with five pairs.** Use work with similar scope, such as two paper summaries or two sets of problems. Compare results delivered on time. Inspect unknowns, non-starts, typical delay and interruptions before interpreting any difference. Record unusual deadlines or differences in task difficulty separately. Ten days give a personal signal with considerable uncertainty.
 - **Respond to the bottleneck.** If work still starts late, try a short, optional study-partner check-in. If work starts promptly but stalls, inspect blockers and reduce the first step. If reminders interrupt work, reduce them. Try one change at a time.
