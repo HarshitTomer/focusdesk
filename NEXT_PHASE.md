@@ -2,6 +2,214 @@
 
 **Goal** — Open Focusdesk, identify the next useful action in two seconds and start it in one deliberate action. After an interruption, come back to the same work without reconstructing context.
 
+## Active plan · Make today easy to trust
+
+**Planning only · baseline `f58f8a8`, v1.14.1.** Every unchecked item here is future work. Start here before the historical checklist below. Use the existing GTK3 desktop, database and planner permissions. The examples use sample data. No personal calendar or key is needed.
+
+The morning flow is **open Focus → see the next real commitment and its duration → start or move it**. During work, capture a checkpoint without losing the timer. After an interruption, resume the same task. At night, compare actual work with the plan and leave one next action. Spend the most screen space and implementation time on these paths. Frequency is a product assumption based on the reported friction, with no tracking added.
+
+### Implementation queue
+
+Work down the table in separate, reviewable changes. Each link gives the entry points, behavior and exit checks. Implement one ticket at a time. Preserve earlier decisions when a later ticket changes styling. Only check a ticket after recording the commit and the checks actually performed.
+
+| Order | Ticket | Priority | Depends on | User-visible result |
+| --- | --- | --- | --- | --- |
+| 1 | [A · Protect deletion](#a-protect-deletion) | P0 | None | Review is safe to explore. Reset requires deliberate confirmation. |
+| 2 | [B · Separate bookings and suggestions](#b-separate-bookings-and-suggestions) | P0 | None | The screenshot case shows one real booking. Optional ideas stay separate. |
+| 3 | [C · Share today's times](#c-share-todays-times) | P0 | B | Day, Tasks and Focus read the same local appointments. |
+| 4 | [D · Tasks by time](#d-tasks-by-time) | P0 | C | Today's work is visible in chronological order, even on a crowded semester list. |
+| 5 | [E · Focus dashboard](#e-focus-dashboard) | P1 | C, D | See what to do now, what comes next and how to continue. |
+| 6 | [F · Day and quick actions](#f-day-and-quick-actions) | P1 | C, D, E | Move, skip, find and resume work without recreating a task. |
+| 7 | [G · Appearance](#g-appearance) | P1 | A for Settings placement | Choose System, Light or Dark once. This ticket can ship independently of D–F. |
+| 8 | [H · Secondary pages and handoff](#h-secondary-pages-and-handoff) | P2 | A–G | Consistent language, accessibility and checks before release. |
+
+**First useful release cut** — A–D. Stop there to review the actual screenshot scenario before changing more layout. Keep separate commits for pure data logic and GTK rendering when a ticket touches both. A useful instruction for the next coding session is “Read the active plan in NEXT_PHASE.md, implement the first unchecked ticket only, follow its exit checks, update its status and report any unverified behavior.”
+
+### Findings and reproducible case
+
+| Finding | Evidence in this checkout | Consequence |
+| --- | --- | --- |
+| F1 · A forecast looks booked | `ui.py` places an expandable Study plan under Next Up. `planning_ui._block_row` draws a title, exact interval and step for each computed block. `render_plan` calls the group “Today”. | A person cannot tell whether Muse created appointments. Extra rows can have start actions but rendering them does not schedule work. |
+| F2 · The forecast changes at the due minute | `worklog.next_up` sets `not_before` for a future planned/snoozed reminder. At equality it stops qualifying. `planning._pending_appointments_by_day` still excludes its interval. `allocate_item` can then allocate the same effort after it in default-sized pieces. | A due reminder may be followed by a wall of suggestions for exactly that task. Even a future reserved forecast can be shorter than the booking because it is clipped to remaining effort. |
+| F3 · Time is hard to find | `academics.list_tasks` sorts by effective deadline and update time, and excludes some generated occurrences. `TasksPage.refresh` slices to 40 before grouping. `_task_row` puts a reminder start in metadata and uses `selected_minutes` for manual Start. | A 90-minute appointment without a deadline can appear under Backlog with “Start · 10 min”, or beyond the first page. The button really requests a manual timer. |
+| F4 · A destructive action is understated | `ui.py` puts Delete history beside Export JSON in Review. One warning leads to `worklog.erase`. | It permanently clears open work, plans and connections too. No typed confirmation or item counts. |
+| F5 · Totals have different meanings | `DayPage.refresh` sums logged timer slices and focus events. `planner._day` also adds eligible manual work to logged time. When a reminder is consumed it can leave the pending list. | Today's logged total can disagree with the API. A remaining schedule is a poor substitute for an original daily plan. |
+| F6 · Theme control is missing | `ui.install_style` already detects GTK appearance and provides two palettes. | An OS change can switch the app, but there is no saved user override. |
+
+**Reproduction on an isolated database.** An API report supplied for task 26 showed one 09:40–11:10 reminder. A synthetic case reproduced all five screenshot times with a single appointment. These inputs demonstrate a possible path. The actual estimate, deadline, reminder state, settings and origin of the 12:10 title on the laptop remain unknown.
+
+1. Follow `tests/test_planning.py` setup with `core.setup` in a temporary directory. Use local Monday 2024-04-01, no configured slots, no routine override, no classes. Let `t` be 09:40, `ts = int(t.timestamp())`.
+2. Create `Paper` with `worklog.create(db, 'Paper', 'research', estimate_minutes=40, due_at=ts+150*60, now=ts-3600)`. Book that ID with `worklog.book(db, wid, ts, False, minutes=90)`. Create a second open research task `Other` at `ts-3000` with no estimate or booking.
+3. Compare `planning.build_plan(db, now=now, minutes=10, break_minutes=5, daily_minutes=cap)` at 09:39, 09:40 and 09:41 with caps 120 and 480. Compare `agenda.day_events(db, t.date(), dict(schedule=[], minutes=10), now=now)` filtered to focus. Measure `db.total_changes` around reads only.
+4. Observed at 09:39, the forecast gives Paper 40 minutes at 09:40. At 09:40 and 09:41 it gives Paper 10 minutes at **11:10, 11:25, 11:40, 11:55** and Other 10 minutes at **12:10**. Both caps produce that pattern. Day has one 90-minute focus event. The reads made zero writes.
+
+The daily target limits allocation. A large target is unnecessary to trigger this. The planner uses the configured block and break lengths, which can differ from the temporary timer selection. Do not lower the target, hide all ten-minute work, create a quiet-time reservation, purge tasks or change Muse permissions to address this case.
+
+**Open question for later** — The due-time transition can affect shortfall estimates as well as displayed blocks. B fixes the visible repetition. Before altering ranking or budget math, compare future, due, held and missed reminders against known deadlines. Treat upcoming capacity, elapsed work and an unstarted past reminder separately. If a shortfall changes incorrectly, add a focused regression case and isolate the calculation fix from the layout work.
+
+### A Protect deletion
+
+- [ ] **A1 · Relocate the action and explain the scope.** In `ui.py` remove the erase button from `_build_insights_tab`. Keep **Export JSON** accessible. At the bottom of **Settings → Setup & version** add a collapsed **Data & privacy** section with Export and a separated **Reset local work data…** button. Keep the controls stable across `_refresh_setup` and connection status refreshes. Exclude reset from Ctrl+K, shortcuts, planner commands and routine menus.
+- [ ] **A2 · Give the owner an accurate preview.** Use a read-only count helper near `worklog.erase`. Show open tasks, all task records including Trash, sessions, goals, assessments, Day blocks and paired clients. Show zeroes. Do not display keys. Group the remaining scope below the counts. Use the current erase function as the authoritative list and add a scope test if it changes.
+
+| In the dialog | What to say |
+| --- | --- |
+| Permanently erased | Tasks, Trash, steps, saved thoughts, pins/order, drafts, work results, timer and pause history, activity, events, study comparisons, goals, reminders, Day blocks and skips, routine proposal records, attendance, class exceptions and assessments. |
+| Reset or disconnected | Topic status and notes, course-to-goal links, planner pairings and receipts. Connected planners will need new credentials. |
+| Retained | Courses and regular class timetable, settings including daily routine configuration and dated overrides, protection rules and configured schedules. Previously exported files remain on disk. |
+
+- [ ] **A3 · Confirm deliberately.** Dialog title **Permanently reset local work data?** Give **Cancel** initial focus and the default response. Include “This cannot be undone.” Offer **Export JSON…** first, with an explicit note that export is partial and has no automatic restore. `core.export_history` caps sessions at 10,000 and activity rows at 50,000. Never silently save a copy. Cancelled or failed export cannot continue into deletion. Clear any prior confirmation on return.
+- [ ] Require exact text `RESET` in an initially empty field and an explicit activation of **Reset permanently**. Allow keyboard focus and Space on the enabled button. Enter in the field, Escape, closing, opening another dialog or repeatedly clicking the original button cannot confirm. Recheck the text, current scope and idle state at activation. Block during a start, focus, pause, break or queued handoff. Snapshot the database change counter and counts when opening. If a planner or timer changed the data during review, refresh the preview and clear the entry even when counts match. Avoid a database lock while the dialog is open.
+- [ ] **A4 · Handle success and failure.** Reuse `_confirm_erase` and the single `worklog.erase` path. Disable repeat submission. Keep drafts and Undo after cancellation or transaction rollback. After committed deletion clear pending draft writes, undo/retry, selection, recovered work and cached rows, then refresh once. Check for stale callbacks repopulating deleted work. Distinguish failure of the post-commit `VACUUM` from a rollback. Report committed deletion even if compaction fails. Keep single-task Trash, Restore and Delete forever distinct. No change to existing grants or erasure scope.
+
+**Exit check** — Use a disposable database only. In `tests/test_ui_smoke.py` cover wrong text, an accidental Enter, double activation, external edit and a timer starting mid-dialog. In `tests/test_worklog.py` and `tests/test_planner.py` check preserved settings/timetable and revoked credentials after one successful reset. Opening Review, navigating away and all cancellation paths leave records untouched.
+
+### B Separate bookings and suggestions
+
+- [ ] **B1 · Fix the visible ambiguity first.** Rename the collapsed expander to **Study suggestions · optional**. At the top of `planning_ui.render_plan` show “Ideas for free time. Nothing here is booked or starts automatically.” Keep it closed on first load. Do not generate the seven-day plan just to populate the dashboard. Keep shortfalls accessible when suggestions are empty.
+- [ ] **B2 · Keep planning math separate from presentation.** In `planning.py` distinguish the reminder reservation produced by the first branch of `allocate_item` from ordinary gap allocations. Carry that distinction into `build_plan` without breaking `item_shortfall`, existing tuple consumers or `worklog.next_up` tie-breaking. A reservation in a forecast may be clipped. Never use that clipped interval as a saved booking. Keep the raw allocation available for capacity calculations and existing planner tests.
+- [ ] **B3 · Build a pure presentation helper.** Give it the raw plan, `now` and eligible appointments indexed by work ID and local day. Exclude reservation rows. For a task with a pending reminder on that day, suppress extra time suggestions for that ID on that day, including due, snoozed, offered, missed and held reminders. Link to the existing booking or review action. If the estimate exceeds the booking, show the remaining estimate and booked duration separately. Preserve any deadline warning. Never subtract scheduled minutes from actual effort. A missed or held reminder earns no completion credit.
+- [ ] For other work group by local date and `worklog.candidate_key(item)`, never title. Show one row per group with the first useful next step and optional **View suggested times (N)**. Expanded entries say **Suggested** beside each range. Keep individual ranges distinct across breaks. Show at most three groups at first, then **Show more**. Never hide distinct real appointments or intentional short reminders. Preserve shortfalls, edit links, tomorrow's collapsed groups and an explicit empty state.
+- [ ] **B4 · Make actions match their promises.** `DashboardWindow._start_block` currently resolves by candidate and day and can pick the first block for a repeated candidate. Offer just one **Start now · N min** per eligible group after checking the current free gap and existing fit rules. Expanded alternatives are informational. Recompute the visible group, deadline and permitted duration at click time. If the work, time or offered duration changed, refresh and require a fresh choice. Do not start a different interval silently. Keep future reminders out of suggested starts. Use the existing task editor for explicit scheduling.
+
+**Exit check** — Add the reproduction to `tests/test_planning.py` and the display expectations to `tests/test_planning_ui.py`. At all three times the actual schedule shows Paper once at 09:40–11:10. The four extra Paper rows disappear. Other can appear only inside optional suggestions. Verify two tasks sharing a name, a legitimate ten-minute appointment, a long estimate, an elapsed reminder, a deadline shortage and an empty day. Confirm no new appointments, tasks, guard requests or timer starts on expand, refresh or midnight rollover. Document any remaining forecast limitation separately from the schedule.
+
+### C Share today's times
+
+- [ ] **C1 · One read path.** Add a small GTK-free helper in `agenda.py` that projects existing `day_events(db, day, cfg, now, state)` into today's display rows. Pass one local `now` through the refresh. Accept already-fetched events so Day need not query twice. Use `agenda.open_times` for real available intervals. Leave `planner._day` response fields, permission checks and the scheduler unchanged. No HTTP call from the desktop to itself.
+- [ ] **C2 · Stable identity.** Return a row with a stable identity, kind, title, start, end, full end (`until`), continued flag, conflict, optional work ID, decision, automatic flag and the original event for actions. Use `agenda.event_key(event)` for appointments and slot previews. Preserve identity when a preview becomes an appointment. Keep work ID separately for opening details. Group deadlines by work ID. Actual attempts need their own session identity if made interactive. Never merge by title, nearest time or goal alone.
+- [ ] **C3 · Explicit meanings.** Use the following mapping everywhere. Use local 24-hour time, end exclusive, and an explicit day outside today. Keep start and end visible even with a long title. For overnight work, show “From yesterday” or “Until 00:30 tomorrow”. Clip daily totals to the displayed date. Never offer a second Start on a continuation.
+
+| Data | Visible copy | Schedule and action rule |
+| --- | --- | --- |
+| `kind=focus` with appointment | **Reminder** or **Auto-start** · 09:40–11:10 · 90 min | Use the booked minutes and key. Snoozed uses the revised due time. Use the current event duration fallback for legacy rows. |
+| `kind=focus` with slot only | **Routine** · time · Reminder or Auto-start | A configured occurrence exists without a work ID. Show it in Day and the Today schedule. Viewing it must never create a task. |
+| Held or missed appointment | **Needs review** · original time | Show one clear action to review, move or skip. Keep history and the scheduler's status. Avoid implying a running timer. |
+| `live` and `logged` | **Focusing**, **Paused**, **On break** or **Logged** | Only live state means a running session or break. Elapsed log slices do not reserve future time. |
+| Class, fixed time, meal, sleep, break | **Class**, **Busy**, actual meal name, **Sleep** or **Break** | Use Day's limits including travel. Show “Leave by” separately from the class start. Keep these out of the task count. |
+| Effective task deadline | **Due 16:00** | A deadline consumes no calendar time. It can coexist with a reminder on the same task. |
+| Study plan or Next Up | **Suggested** | Exclude from schedule, task counts, free-time subtraction, notifications, protection and API busy intervals. |
+
+- [ ] **C4 · Honest totals.** Distinguish **Logged today** (elapsed active seconds plus eligible manual minutes once, matching `planner._day`), **Remaining bookings** (union of future portions of scheduled focus intervals, ignoring held/missed and elapsed portions), **Open time** (Day gaps) and **Daily target** (preference). Reuse existing timer clipping and manual exclusions. Preserve conflicts as separate rows. Do not sum overlapping time twice. Show a live timer separately and document how the current attempt contributes. If fixed-time or class conflicts exist, show **Overlaps** even if the sum looks feasible. Do not claim to know the morning's original plan after bookings are consumed.
+- [ ] **C5 · Invalidate narrowly.** Reuse `ui.TASK_PAGES`, `_dirty_pages`, `tick_update` and existing `DayPage._sync_rows` behavior. Refresh visible data after a local or connected-planner edit, a reminder transition, timer change, wake, minute boundary or midnight. Batch-load linked work details. Do not query per widget, poll REST, re-render offscreen pages or compute the seven-day plan on a one-second tick. Cache only if existing profiling shows a need.
+
+- [ ] **C6 · Define one safe start path before wiring the buttons.** Reuse the validation in `agenda_ui.DayPage.act` and the `schedule_action` method in `desk.py`. Extract a helper that receives the event and its intended day explicitly. Re-read the current appointment or slot, current work, time, eligibility and timer state. If the key, minutes, mode or time changed, show the updated row and stop. Guard queued starts and double clicks. Only an explicit request may call the scheduler. For move actions remember that `DayPage._live_event` checks `self.day`. Navigate to the correct day before calling it or factor the validator to accept a date. A hidden Day tab may still point to next week. Keep the existing manual start and reminder recovery paths separate.
+
+**Exit check** — Compare visible time ranges and IDs to `planner._day` and Day on the same fixture, allowing for class travel in API busy starts and the API's distinct logged total. Cover a preview becoming a reminder, simultaneous bookings, 23:40–00:30, manual work, a pause, a cancelled repeat and a moved reminder. A preview must retain one row and no generated task merely from viewing. If a decision differs between current API busy semantics and the new “remaining” label, preserve the API and explain the label.
+
+### D Tasks by time
+
+- [ ] **D1 · Make Today the initial Tasks view.** Keep page 8. Add **Today** before **Open**. Put **Done** and **All** alongside when they fit. Group **Archived** and **Trash** under a labeled **More views** menu. Keep the active filter named on small screens. Preserve an explicit view until the window closes. A link that asks to reveal a specific task may switch views, with a route back to the previous query. Outside Today, keep Open as the complete backlog path.
+
+Proposed first screen at 09:40 with a due reminder and an idle timer
+
+```text
+Tasks                                          [+ New task]
+[Today]  Open  Done  All  [More views ▾]
+[Search tasks, courses or next steps…]       [All courses ▾]
+
+Scheduled today · 2                               [Open Day]
+09:40–11:10   Define the research deliverable   [Start 90 min] [⋯]
+90 min        Reminder · Research · Due 28 Dec
+              Next · Write the success metric
+14:00–14:30   Solve one graph problem                [Move…] [⋯]
+30 min        Reminder · Algorithms
+
+Due today · no time booked
+Due 17:00     Submit the lab report                [Schedule…] [⋯]
+
+[Earlier today ▸]                       [Browse open tasks]
+```
+
+- [ ] **D2 · Build the whole result before paging.** In `academics_ui.TasksPage.refresh`, fork Today before current pagination. Combine C's focus events with indexed task metadata and effective deadlines from `academics.list_tasks`. Some schedule/goal/study records are filtered by that function. Keep their events via the agenda even when task metadata is missing. Fetch missing linked records in a batch. Do not weaken the global filter or create placeholder work. Add matching of task IDs for direct links.
+- [ ] **D3 · Assign groups deterministically.** Show active work first, then outstanding held/missed reminders that need attention, then current/upcoming scheduled work by start and stable key. Put earlier actual work and elapsed appointments under **Earlier today** with clear status. Include unfinished tasks due today without today's appointment under **Due today** sorted by effective deadline then ID. Label a booking on another date if present. Add a compact **Overdue (N)** link to the existing deadline-sorted list. If a scheduled task is also due, show both times on its single row. Keep genuinely separate occurrences. Do not turn every attempt into a new task. Waiting items show **Unblock**. Completed, archived and trashed work cannot appear as actionable suggestions.
+- [ ] **D4 · Filter and page.** Apply search and course filters to all matching rows, then group and sort, then page in batches of 40. Count all distinct matches per section before slicing. Exclude undetermined courses under an explicit course filter. Reset pagination and scroll on a filter change. Preserve scroll, keyboard focus, open menus and query on a refresh. Include local date, status, start/end, changed course and relevant timer mode in the row signature. A slot preview needs a different key space from integer task IDs.
+- [ ] **D5 · Separate scheduled and manual starts on every Tasks view.** Display duration beside the interval. A scheduled Start must call the validated appointment path with its own key and minutes. Use **Start early · 90 min** with clear reminder consequences for a future appointment. A manual alternative belongs under **More → Quick start · 10 min** with the existing restore-reminder behavior. Unscheduled items can expose Quick start directly. Retain temporary minute choices, work profile and actual saved estimate. Do not silently convert a 90-minute booking to a ten-minute timer.
+- [ ] **D6 · Simplify rows.** Reserve a visually aligned time column. Put title first in the content column, one state line and at most one next action. Show whole-task effort, findings, steps, resources and secondary actions in details. Use “Logged 35 min of 2 h estimated” for lifetime effort. Zero estimate means unknown. Keep **Done** reachable and reversible. Use **Schedule…** or **Move…** only when supported for that record. Keep unsupported series edits in Day. Blank state **Nothing scheduled or due today** offers **Browse open tasks** and **New task**. Filtered empty state offers **Clear filters**.
+
+**Exit check** — Seed 80 open tasks with earlier deadlines plus a booked task with no deadline. Today shows the booking on page one without typing. Verify a same-name task in another course, a routine preview, a linked assessment with two deadlines, a booking also due today, a search beyond row 40 and a move to tomorrow. Start the 90-minute booking while the manual selector is 10. Check work ID, duration, profile and one reminder transition. Afterward, the ordinary manual selection is still 10.
+
+### E Focus dashboard
+
+- [ ] **E1 · Refactor in place.** Keep the Focus tab, page 0, existing header, emergency release, launcher and draft widgets. In `_build_focus_tab` and `_refresh_today_card`, use this order while idle. Replace duplicate upcoming lines below Next Up with the small schedule. Keep the Ready form available for capture and custom starts. Reuse widgets between layouts to protect unsaved text.
+
+```text
+Focus   Day   Tasks   Classes   Goals   Review   Settings      [Find]
+Today · Mon 1 Apr                09:40       Logged 35 min / Target 2 h
+
+REMINDER NOW                                  09:40–11:10 · 90 min
+Define the research deliverable
+Next · Write the success metric
+Research                             [Start 90 min] [Move…] [More]
+
+Later today                                              [Full day]
+12:30–13:15   Lunch
+14:00–14:30   Solve one graph problem · Reminder
+                                            [All today's tasks]
+
+[+ New task]  [Custom timer]  [Log work]
+[Next Up ▸]   [Study suggestions ▸]   [Today’s log ▸]
+```
+
+- [ ] **E2 · Select the primary action.** Live, paused and break screens have precedence. While idle preserve typed input and explicit selection. If another reminder arrives, show a clearly named alert without replacing input. Otherwise prioritize a due commitment, then recovery/resume, then the first eligible Next Up item for a free gap. Keep a future booking labeled **Next at 09:40** until it is due. Surface multiple simultaneous reminders with **View all**. In protected time name the current commitment and its end. Never start an unrequested timer. Preserve manual overrides, automatic schedule settings and existing alarm priorities.
+- [ ] **E3 · Limit visible content.** Use a single emphasized Start action with duration and profile, a next step, and the latest checkpoint when available. Show the next two real commitments of any kind plus **Full day** and **All today's tasks**. Exclude the featured event by key. Summarize more items as **N more**. If open, show “Open until 12:30” only from a verified gap. Empty day offers capture and the task list. Do not invent a default research title for a schedule. Retain an editable custom timer and existing presets one action away. Keep Next Up ranking, drag and keyboard ordering, Waiting on, Steps, Save a thought, attendance and shortfall warnings accessible without expanding the seven-day plan.
+- [ ] **E4 · During focus.** Put task, countdown, next step and protection state first. Primary controls **Pause / Resume**, **Finish** and **Checkpoint** remain visible. Keep Switch, Stuck, add time and thought capture reachable. Paused explains the frozen clock. A checkpoint can save a finding or next action independently. Show inline save feedback and preserve the current attempt. Leave the timer visible above any optional details. On break show remaining break time, **Continue**, **End break** and optional result/next-step fields. Never require a form or infer Done from expiry. Keep panel, overlay, keyboard and emergency paths working.
+- [ ] **E5 · Closing the day.** Put **Log work** and **Tomorrow** in the existing log. Show elapsed time, estimate and latest outcome in separate terms. Tomorrow should name any existing booking before replacement and preserve work ID. Keep the last unfinished action visible on return. No new daily review screen.
+
+**Exit check** — On a fresh open, identify the next commitment and whether it is automatic within two seconds. A due reminder can start in one deliberate action. On a day with no bookings, start available work without visiting Settings. Repeat with a draft, conflicting reminders, an active timer, a pause and a break. Switch tabs during unsaved text entry and while Muse moves the next event. No lost selection, duplicated task, surprising start or overwritten draft.
+
+### F Day and quick actions
+
+- [ ] **F1 · A readable Day.** Keep page 9 as the complete timeline. Preserve Today, date picker and arrows, move Daily routine into a labeled overflow only if needed, retain **+ Plan time**. Show one compact Now/Next line and C's time summary. Earlier today stays collapsed unless opened. Use a consistent time column for upcoming commitments. A gap is a quiet line with duration and **+ Plan**, never a task card. Current work gets a text label and a left accent. Show a travel boundary before class and label overlapping commitments. The most important actions must remain visible with a two-line title.
+- [ ] **F2 · Reuse the actual booking.** For **+ Plan** from a gap offer **Existing task** first, then **New task** and the existing Day block types. Pass the gap as a suggestion to the appropriate editor. If an existing task has a pending booking, show the original time and **Move existing reminder**. Require a save. Never silently fork an item or alter a repeating series. Keep existing single-date, future-repeat, cancellation and Undo rules. If the duration does not fit, show why and suggest another opening via `agenda.move_options` where supported.
+- [ ] **F3 · Make common actions discoverable.** Current eligible reminder gets **Start N min**. A future movable one gets **Move…**. If it overlaps, include the conflicting name and time as text. Other choices belong in **More** with specific labels like **Skip this occurrence** and **Edit future repeats**. After saving, show the new date and time and a route to it. When an open edit is stale, show “This booking changed. Review the new time.” and leave the newer data intact. Use **Connected planner** only where provenance is supported. A task's source alone cannot prove who last moved it. Keep routine proposals in the existing Day review with before/after and local Approve or Reject.
+- [ ] **F4 · Launcher.** In `launcher.palette_items` add **Today's tasks** and **Open today in Day** as navigation commands. In `ui._execute_palette_item` explicitly select Today or call `day_page.navigate(0)`. Preserve Ctrl+K, Ctrl+N, existing tab shortcuts and Ctrl+Shift+Enter. For work results put the next actual reminder time before due metadata, plus a course or step for duplicate names. Show what Enter will do. Route a scheduled start through C's validated action and keep manual timer behavior for unbooked work. While paused/active reuse the current switch dialog. A break must save its notes. Preserve waiting and blocked behavior. No destructive commands.
+- [ ] **F5 · Fast lookup.** Attach time metadata once at catalog creation or invalidation. Keep keystroke matching in memory, preserve selected identity across edits and page in both directions. Escape restores the source field, selection and scroll position. Do not create a second result for the same task just because it has a reminder.
+
+**Exit check** — Start in Day on a future date. Use Ctrl+K to show today's tasks. Move a booking, cancel a second move, then have a planner change it while the dialog is open. Verify a single current reminder, time parity across pages and no change to a similarly named task. Repeat with a recurring event, a conflict, an empty gap and a saved routine proposal. No new planner rights.
+
+### G Appearance
+
+- [ ] **G1 · Persist one choice.** In `core.BASE` add `theme` with value `system`. Normalize only `system`, `light`, `dark` in `validate_config`. Missing, invalid or non-string values safely fall back to System without disabling protection or rewriting the file at startup. Keep other settings intact. This is a desktop setting. No database migration, browser permission, REST field or connector setup.
+- [ ] **G2 · Visible control.** Put **Appearance → Theme** near the top of **Settings → Rules & schedule** above the long app lists. A single labeled three-choice control shows **System / Light / Dark**. In System show “Currently dark” or “Currently light”. Changing it applies immediately with `app.update_config`, independent of the behavior form's Save button. Avoid callbacks during initial binding, external reload or rollback. On save failure restore the persisted selection and colors and show an inline reason. Keep any other edited preferences untouched.
+- [ ] **G3 · One style provider.** Keep `ui._COLORS`, `_palette_css`, `_RULES`, `_paint` and the GTK3 provider. Split `install_style` into idempotent registration and a callable refresh that knows the current choice. The existing early return on a second installation must not swallow a user switch. Register the two GTK notifications only once. System follows actual GTK background and dark preference, including named dark themes. Explicit choices win over both notifications. Returning to System must re-read GTK immediately. Avoid changing desktop-wide settings or reading the app's own forced background as the system preference.
+- [ ] **G4 · Wire all entry points.** Use `desk.py` startup `style()`, successful `update_config` and the settings-file reload path. Compare the resolved palette before reloading CSS. Repaint custom Cairo surfaces, class tiles and visible overlays. Keep existing windows, the active session, entered text, scroll position and keyboard focus. Handle no-display startup. Inspect GTK native entries, selectors, menus, disabled controls, dialog buttons, selection colors and popovers against the opposite OS theme. Style app surfaces through scoped roles where the native theme leaks. Do not force browser pages or the desktop shell to follow an app-only choice.
+
+**Exit check** — With OS dark, choose Light, reopen the window and restart the process. Switch the OS and confirm forced mode holds. Repeat with OS light and Dark. Choose System and change the OS live. Repeat toggles during a paused timer and an unsaved draft, with invalid settings and a failed save. Verify no extra signal handlers, CSS errors, lost state or timer changes. Cover config in `tests/test_core.py`, styles in `tests/test_ui_smoke.py` and desktop reload in `tests/test_app.py`.
+
+### H Secondary pages and handoff
+
+- [ ] **H1 · Apply one visual hierarchy.** Use existing type and color roles. Start with 16–20 logical pixels of page padding, 12 between sections, 8 between related controls and 4 between title and helper text. Use tabular time digits where supported. Give each section a heading, a short explanation only if needed and one prominent action. Separate neighboring rows with a subtle rule. Use accent for the current action, warning for conflicts and danger for irreversible actions. Every state gets text. Avoid decorative charts, duplicate summaries and nested scroll areas. Keep blank, filtered, loading, saved, stale and error states distinguishable. Show an actionable error instead of a false empty state if a read fails.
+- [ ] **H2 · Adapt to width.** Above 1000 logical pixels allow the Focus schedule beside the current task if both retain readable text and a clear keyboard order. Otherwise stack them. Under 760 keep Focus, Day, Tasks, search and emergency access visible, use the existing More navigation, wrap controls and move secondary actions into menus. At 680×720 no horizontal scrolling outside the timetable grid. Preserve duration, start/end and the primary action before truncating metadata. Wrap long titles to two lines and make full text available through keyboard-accessible details. Use at least 32 logical pixels for common targets and larger primary buttons. Respect font scaling and reduced available height.
+- [ ] **H3 · Less-used surfaces.** Goals shows weekly progress, remaining target and the next linked task. Classes prioritizes the next class, travel and relevant assessment. Courses opens the existing linked prep task. Review separates work results, time and activity, retains export and links to the log for corrections. Settings groups appearance, notifications, rules and recurring schedules with clear headings. Keep connection diagnostics and planner permissions under Setup & version. Update help text, tooltips, launcher labels and `docs/daily-use.md` in the same change as each moved control. Avoid a navigation rewrite, a second dashboard, mandatory logging, a new calendar, cloud dependencies or changes to guard policy.
+- [ ] **H4 · Keyboard and accessibility.** Preserve physical notebook page IDs and `NAV_TAB_ORDER`. Keep named accessible buttons for icon-only actions, with the task and time in the accessible name. Make focus visible and stable through a minute tick, edit and theme switch. Tab follows visible reading order. Escape cancels the innermost action first. Never rely on hover or color alone. Target at least 4.5:1 normal text contrast and 3:1 for important control boundaries and focus indicators in each theme.
+
+### Release checks for the implementer
+
+These are proposed acceptance checks. Prior measurements later in this file describe older builds. Capture a fresh baseline on the same machine before implementing the affected ticket.
+
+| Frequent job | Before or risk | Required result |
+| --- | --- | --- |
+| Check the morning plan | Forecast can repeat Paper four times after the reminder | One 09:40–11:10 booking. No later Paper entries in the schedule. No writes from viewing. |
+| Find today's tasks | Deadline grouping and the 40-row cutoff | One navigation action from Focus, no search or extra filter on first open. Timed work visible before backlog. |
+| Start and resume | Manual default can obscure the appointment duration | One explicit action for a due booking. Same work ID, correct minutes, profile and recovery behavior. |
+| Capture and continue | Long forms or refresh can interrupt thought | Ctrl+N accepts a title alone. Checkpoint remains optional. Return to the same task and next step. |
+| Resolve a clash | A stale edit could apply to a moved reminder | One identified conflict, direct Move when supported, confirmation, and no duplicate booking. |
+| Review safely | A single warning precedes a broad erase | No reset in Review. Reset needs scope review, typed confirmation and deliberate activation. |
+| Change appearance | Follows desktop only | System / Light / Dark works live and persists without affecting drafts or protection. |
+
+1. **For each ticket** use temporary data and only the relevant checks. For example, run `PYTHONPATH=.:tests /usr/bin/python3 -m unittest test_planning test_planning_ui` for B on a display with GTK3. For C–F use relevant cases in `test_daily_workflows`, `test_task_capture`, `test_ui_smoke`, `test_launcher`, `test_refresh` and `test_planner_api`. Add one regression per confirmed defect. Do not erase, schedule or start anything in the owner's live profile.
+2. **At the A–D review** compare the reproduction before and after at 09:39, 09:40, 09:41 and after 11:10. Include a no-deadline reminder, an auto-start slot and a reminder moved by a planner. Use a test double for protection. Record the exact saved keys, displayed times and actions. If a real extra appointment exists, investigate its source separately. Never hide it with title deduplication.
+3. **Before integration** use `tests/profile_refresh.py` and `tests/profile_launcher.py` with the same 300-task sample and five-run medians. Compare SQL counts, widgets rebuilt, cold open, unchanged minute, a single edit, clean tab switch and selection past result 40. Keep zero SQL per search keystroke, no full-list rebuilds on countdown ticks and no fresh queries for clean Day switches. Investigate median regressions over 20% when also over 5 ms. Record callback times separately from actual painting.
+4. **Before release** walk Ready, Active, Paused, Break, Tasks, Day and Settings at 680×720, 1024×768 and 1366×768, light and dark, 100% and native 150% scaling on COSMIC. Include long names, keyboard-only navigation, OS appearance changes, sleep/wake and midnight. Verify Alt+E still reaches emergency release. Compare anonymized screenshots using the same data. List virtual checks separately from native desktop checks. Update the guide and record unresolved issues before marking the phase complete.
+5. Keep desktop changes local to existing modules where practical. If adding a runtime module, update `install.sh` and `version.DESKTOP_FILES`. Keep each ticket independently revertible. Roll back the presentation change if necessary without modifying the user's tasks, configured schedules, theme-independent settings or planner permissions.
+
+---
+
+## Earlier implementation and regression reference
+
+The notes below describe previous releases, outstanding device checks and longer-term experiments. Preserve these behaviors unless a ticket above deliberately revises the presentation or safety flow. Use the active queue above for implementation order.
+
 ## Current implementation
 
 The [daily guide](docs/daily-use.md) covers the changed controls. The ten changes below are implemented in the checkout. Native COSMIC verification is still open. Use the scenarios in `tests/test_daily_workflows.py` when changing any of them.
@@ -71,7 +279,7 @@ The [daily guide](docs/daily-use.md) covers the changed controls. The ten change
 
 **Verification.** At `4bec79e`, 118 targeted checks passed across daily workflows, planning, goals, academics, browser logic and affected app actions. The GTK3 CSS parsing smoke check also passed. The virtual GTK walkthrough covered the routine preview, cleanup and keyboard loop. See section 3 for display coverage.
 
-## Next work in priority order
+## Outstanding device checks from earlier releases
 
 1. **Desktop verification.** Check real COSMIC panel actions, a lock during reminder delivery, sleep across a timer boundary and the guard going offline. In Chromium and Firefox, test draft memory pressure, cancelling reload, history-disabled forms and restoring a previous tab without recording form data.
 
