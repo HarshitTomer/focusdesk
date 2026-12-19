@@ -20,6 +20,7 @@ import core
 import goals
 import academics
 import academics_ui
+import planning
 import planning_ui
 import worklog
 import study
@@ -1177,8 +1178,10 @@ class UiSmokeTests(unittest.TestCase):
                 'item': {'title': 'Tomorrow slot', 'kind': 'work', 'work_id': 3},
                 'step': '',
             }
-            planning_ui.render_plan(plan_box, {'blocks': [b_active, b_later, b_tmrw], 'shortfalls': []},
-                                    started_blocks.append, now=now_dt)
+            presented_sample = planning.present_plan(
+                {'blocks': [b_active, b_later, b_tmrw], 'shortfalls': []}, now=now_dt
+            )
+            planning_ui.render_plan(plan_box, presented_sample, started_blocks.append, now=now_dt)
             self.assertEqual(_find_widgets(plan_box, Gtk.ScrolledWindow), [])
             today_btns = [b for b in _find_widgets(plan_box, Gtk.Button)
                           if not b.get_ancestor(Gtk.Expander)]
@@ -1186,30 +1189,50 @@ class UiSmokeTests(unittest.TestCase):
             self.assertIn('fd-pill-active', today_btns[0].get_style_context().list_classes())
             self.assertIn('fd-plain', today_btns[1].get_style_context().list_classes())
             today_btns[1].clicked()
-            self.assertEqual(started_blocks, [b_later])
-            # Start early must use the current free interval, including after a refresh.
+            self.assertEqual([g['key'] for g in started_blocks], [('work', 2)])
+            # Start early must match the refreshed free interval and never fall back on stale or legacy targets.
             available = dict(b_active, minutes=15)
             duration = win.selected_minutes
+            stale_group = next(g for g in presented_sample['today_groups'] if g['key'] == ('work', 2))
+            self.assertEqual(stale_group['start_minutes'], 45)
             with patch.object(ui, 'dt', wraps=dt) as clock, \
                     patch.object(win, '_study_plan', return_value={'blocks': [available, b_later]}), \
                     patch.object(app, 'start_next') as start:
                 clock.datetime.now.return_value = now_dt
-                win._start_block(b_later)
-                start.assert_called_once_with(candidate=b_later['item'], minutes=15)
-                self.assertEqual(win.selected_minutes, duration)
-                start.reset_mock()
-                win._study_plan.return_value = {'blocks': [b_later], 'free_minutes': 18}
-                win._start_block(b_later)
-                start.assert_called_once_with(candidate=b_later['item'], minutes=18)
-                start.reset_mock()
-                win._study_plan.return_value['free_minutes'] = 0
+                # Legacy raw block dict cannot bypass B5 revalidation.
                 win._start_block(b_later)
                 start.assert_not_called()
+                # Stale 45-minute snapshot refreshes to 15 minutes instead of starting silently.
+                win._start_block(stale_group)
+                start.assert_not_called()
+                refreshed_btns = [b for b in _find_widgets(win.plan_box, Gtk.Button)
+                                  if b.get_ancestor(Gtk.Expander) is win.plan_expand]
+                self.assertEqual([b.get_label() for b in refreshed_btns],
+                                 ['Start now · 15 min', 'Start now · 15 min'])
+                refreshed_btns[1].clicked()
+                start.assert_called_once_with(candidate=b_later['item'], minutes=15)
+                self.assertEqual(win.selected_minutes, duration)
+
+                start.reset_mock()
+                win._study_plan.return_value = {'blocks': [b_later], 'free_minutes': 18}
+                refreshed_btns[1].clicked()
+                start.assert_not_called()
+                refreshed_btns = [b for b in _find_widgets(win.plan_box, Gtk.Button)
+                                  if b.get_ancestor(Gtk.Expander) is win.plan_expand]
+                self.assertEqual([b.get_label() for b in refreshed_btns], ['Start now · 18 min'])
+                refreshed_btns[0].clicked()
+                start.assert_called_once_with(candidate=b_later['item'], minutes=18)
+
+                start.reset_mock()
+                win._study_plan.return_value['free_minutes'] = 0
+                refreshed_btns[0].clicked()
+                start.assert_not_called()
+                self.assertEqual([b for b in _find_widgets(win.plan_box, Gtk.Button)
+                                  if b.get_ancestor(Gtk.Expander) is win.plan_expand], [])
             exps = _find_widgets(plan_box, Gtk.Expander)
             self.assertEqual(len(exps), 1)
             exps[0].set_expanded(True)
-            planning_ui.render_plan(plan_box, {'blocks': [b_active, b_later, b_tmrw], 'shortfalls': []},
-                                    started_blocks.append, now=now_dt)
+            planning_ui.render_plan(plan_box, presented_sample, started_blocks.append, now=now_dt)
             self.assertTrue(_find_widgets(plan_box, Gtk.Expander)[0].get_expanded())
 
     def test_attendance_watch_row_focus_save_undo_and_stale(self):

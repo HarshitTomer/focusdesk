@@ -826,7 +826,7 @@ class DashboardWindow(Gtk.Window):
             ('Pause or resume  ·  Ctrl+Space', 'Use Focusdesk or the floating timer to pause or resume focus and blocking. Pause tracking stops activity recording. Alt+E focuses Emergency stop. Press Space to release.'),
             ('Break', 'Choose Done, Progress or Blocked. In the dashboard, 1, 2 or 3 also work when you’re outside a text field. On Wayland, click a transition prompt to interact with it.'),
             ('Classes', 'Save an exam or quiz as an assessment. Start prep to create its linked task once.'),
-            ('Study plan', 'Expand this under Next Up for suggested times around classes. Nothing starts automatically.'),
+            ('Study suggestions', 'Expand this under Next Up for optional ideas in free time. Nothing here is booked or starts automatically.'),
             ('Goals', 'Optional targets for repeated work, such as three hours of reading per week.'),
             ('Saved thoughts  ·  Ctrl+P', 'Capture an interruption now. Use Make task later if it needs action.'),
             ('Review', 'Check this week’s coverage, attendance and deadlines. Log offline work from Today’s log.'),
@@ -1216,7 +1216,7 @@ class DashboardWindow(Gtk.Window):
         self.next_goal = self.next_up_box
         suggestions.add(self.next_up_box)
         self.today_card.pack_start(suggestions, False, False, 0)
-        self.plan_expand = Gtk.Expander(label='Study plan · Today and the next six days')
+        self.plan_expand = Gtk.Expander(label='Study suggestions · optional')
         self.plan_box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 'fd-card')
         self.plan_expand.add(self.plan_box)
         self.plan_expand.connect('notify::expanded', lambda *_: self._refresh_plan())
@@ -3422,11 +3422,35 @@ class DashboardWindow(Gtk.Window):
                 plan['manual_minutes'] = window['available_minutes'] if window else core.MAX_FOCUS_MINUTES
         return plan
 
+    def _present_plan(self, raw_plan, now):
+        today = now.date()
+        last_day = today + dt.timedelta(days=planning._PLAN_DAYS - 1)
+        appointments = planning.pending_appointments_by_work_day(
+            self.app.db, today, last_day, self.app.cfg['minutes'], now=now
+        )
+        window, _ = planning.manual_window(self.app.db, now, self.app.cfg)
+        return planning.present_plan(raw_plan, now=now, appointments=appointments, window=window)
+
     def _refresh_plan(self):
         if not self.app.state and self.plan_expand.get_expanded():
             now = dt.datetime.now()
-            planning_ui.render_plan(self.plan_box, self._study_plan(now), self._start_block,
-                                    now=now, on_edit=self._edit_shortfall)
+            presented = self._present_plan(self._study_plan(now), now)
+            planning_ui.render_plan(
+                self.plan_box, presented, self._start_block,
+                now=now, on_edit=self._edit_shortfall, on_open_booking=self._open_booking,
+            )
+
+    def _open_booking(self, booking):
+        wid = booking.get('work_id')
+        item = worklog.get(self.app.db, wid) if wid is not None else None
+        if not item:
+            self.refresh_all()
+            self.feedback('Suggestions refreshed', 'This booking is no longer available.')
+            return
+        if booking.get('needs_review') or booking.get('decision') in ('held', 'missed'):
+            self._work_dialog(item)
+        else:
+            self._reminder_dialog(item)
 
     def _edit_shortfall(self, kind, ident):
         if kind == 'work':
@@ -3442,22 +3466,40 @@ class DashboardWindow(Gtk.Window):
         self.refresh_all()
         self.feedback('Plan refreshed', 'This item is no longer available.')
 
-    def _start_block(self, block):
+    _SUGGESTION_GROUP_FIELDS = ('key', 'day', 'due_at', 'start_block', 'start_minutes', 'blocks')
+
+    def _start_block(self, target):
         if self.app.state or self.app.starting:
             return
         now = dt.datetime.now()
-        # Re-check time, deadlines and availability after a sleep or edit.
-        plan = self._study_plan(now)
-        current = next((b for b in plan['blocks'] if b['start'] <= now < b['end']), None)
-        key = worklog.candidate_key(block['item'])
-        selected = next((b for b in plan['blocks'] if worklog.candidate_key(b['item']) == key
-                         and b['start'].date() == now.date() and now < b['end']), None)
-        available = current['minutes'] if current else plan.get('manual_minutes', plan.get('free_minutes', 0))
-        if selected and (current or available >= 10):
-            self.app.start_next(candidate=selected['item'], minutes=min(available, selected['minutes']))
+        # Recompute the visible group, deadline and permitted duration at click time.
+        raw_plan = self._study_plan(now)
+        presented = self._present_plan(raw_plan, now)
+        is_group = (
+            isinstance(target, dict)
+            and all(field in target for field in self._SUGGESTION_GROUP_FIELDS)
+            and not target.get('is_future_reminder')
+        )
+        matched = (
+            next((g for g in presented['today_groups'] if g['key'] == target['key']), None)
+            if is_group else None
+        )
+        if (
+            matched
+            and not matched['is_future_reminder']
+            and matched['start_minutes'] > 0
+            and matched['day'] == target['day']
+            and matched['due_at'] == target['due_at']
+            and matched['start_minutes'] == target['start_minutes']
+            and planning.same_interval(target['start_block'], matched['start_block'])
+        ):
+            self.app.start_next(candidate=matched['item'], minutes=matched['start_minutes'])
             return
-        planning_ui.render_plan(self.plan_box, plan, self._start_block, now=now, on_edit=self._edit_shortfall)
-        self.feedback('Plan refreshed', 'Check today’s available time and tasks.')
+        planning_ui.render_plan(
+            self.plan_box, presented, self._start_block, now=now,
+            on_edit=self._edit_shortfall, on_open_booking=self._open_booking,
+        )
+        self.feedback('Suggestions refreshed', 'The task, time or available duration changed. Choose again to start.')
 
     def _move_next_up(self, key, target):
         if self.app.state or self.app.starting or key == target:

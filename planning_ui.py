@@ -1,4 +1,4 @@
-"""Compact GTK3 view helpers for adaptive study plans and weekly summaries."""
+"""Compact GTK3 view helpers for optional study suggestions and weekly summaries."""
 import datetime as dt
 
 import gi
@@ -9,6 +9,8 @@ from gi.repository import Gtk
 from academics_ui import button, label, short_minutes
 
 MAX_PLAN_HEIGHT = 320
+INITIAL_GROUP_LIMIT = 3
+SUGGESTIONS_INTRO = 'Ideas for free time. Nothing here is booked or starts automatically.'
 
 
 def _coerce_now(now):
@@ -25,20 +27,19 @@ def _local_dt(value):
     return value.astimezone() if value.tzinfo is not None else value
 
 
-def _aware_dt(value):
-    return value.astimezone()
-
-
-def _is_eligible(start, end, now_dt):
-    if (start.tzinfo is None) == (end.tzinfo is None) == (now_dt.tzinfo is None):
-        return start <= now_dt < end
-    return _aware_dt(start) <= _aware_dt(now_dt) < _aware_dt(end)
-
-
 def _clear_box(box):
     for child in list(box.get_children()):
         box.remove(child)
         child.destroy()
+
+
+def _collect_opened_expanders(widget, opened):
+    if isinstance(widget, Gtk.Expander):
+        if widget.get_expanded() and widget.get_name():
+            opened.add(widget.get_name())
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            _collect_opened_expanders(child, opened)
 
 
 def _day_heading(day, today_date):
@@ -56,13 +57,35 @@ def _block_minutes(block, start_local, end_local):
     return max(0, int((end_local - start_local).total_seconds() // 60))
 
 
-def _block_row(block, eligible, on_start, *, can_start_early=False, early_label='Start early'):
+def _format_range(block):
     start_local = _local_dt(block['start'])
     end_local = _local_dt(block['end'])
     minutes = _block_minutes(block, start_local, end_local)
-    item = block.get('item') or {}
-    title = str(item.get('title') or 'Untitled task')
-    step = str(block.get('step') or '').strip()
+    return f"{start_local.strftime('%H:%M')}–{end_local.strftime('%H:%M')} · {short_minutes(minutes)}"
+
+
+def _format_deadline(due_value, today_date):
+    if isinstance(due_value, (int, float)):
+        dl = dt.datetime.fromtimestamp(due_value)
+    else:
+        dl = _local_dt(due_value)
+    fmt = '%a %H:%M' if 0 <= (dl.date() - today_date).days < 7 else '%a %d %b, %H:%M'
+    return dl.strftime(fmt)
+
+
+def _expander_key(prefix, day, group_key):
+    if isinstance(group_key, tuple) and len(group_key) == 2:
+        return f'{prefix}:{day.isoformat()}:{group_key[0]}:{group_key[1]}'
+    return f'{prefix}:{day.isoformat()}:{group_key}'
+
+
+def _booked_row(booking, today_date, on_open_booking, on_edit):
+    title = str(booking.get('title') or 'Untitled task')
+    start_local = _local_dt(booking['start'])
+    end_local = _local_dt(booking['end'])
+    minutes = max(0, int(booking.get('minutes') or 0))
+    needs_review = bool(booking.get('needs_review') or booking.get('decision') in ('held', 'missed'))
+    status = 'Needs review' if needs_review else ('Auto-start' if booking.get('automatic') else 'Booked')
 
     row = Gtk.Box(spacing=8)
     row.get_style_context().add_class('fd-row')
@@ -70,52 +93,124 @@ def _block_row(block, eligible, on_start, *, can_start_early=False, early_label=
     text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
     text_box.pack_start(label(title, 'fd-goal-line', max_chars=52), False, False, 0)
 
-    time_text = f"{start_local.strftime('%H:%M')}–{end_local.strftime('%H:%M')} · {short_minutes(minutes)}"
-    time_style = 'fd-badge-focus' if eligible else 'fd-muted'
-    text_box.pack_start(label(time_text, time_style, max_chars=52), False, False, 0)
+    range_text = (
+        f"{start_local.strftime('%H:%M')}–{end_local.strftime('%H:%M')}"
+        f" · {short_minutes(minutes)} · {status}"
+    )
+    text_box.pack_start(label(range_text, 'fd-badge-focus' if needs_review else 'fd-muted', max_chars=56),
+                        False, False, 0)
+
+    rem_est = booking.get('remaining_estimate')
+    if rem_est is not None:
+        text_box.pack_start(
+            label(
+                f"{short_minutes(rem_est)} remaining estimate · {short_minutes(minutes)} booked",
+                'fd-muted', max_chars=56,
+            ),
+            False, False, 0,
+        )
+
+    due_at = booking.get('due_at')
+    if due_at is not None:
+        text_box.pack_start(
+            label(f"Due {_format_deadline(due_at, today_date)}", 'fd-muted', max_chars=56),
+            False, False, 0,
+        )
+
+    row.pack_start(text_box, True, True, 0)
+    wid = booking.get('work_id')
+    if on_open_booking is not None:
+        caption = 'Review' if needs_review else 'Open booking'
+        row.pack_end(button(caption, lambda b=booking: on_open_booking(b), 'fd-mini'), False, False, 0)
+    elif on_edit is not None and wid is not None:
+        caption = 'Review' if needs_review else 'Open booking'
+        row.pack_end(button(caption, lambda i=wid: on_edit('work', i), 'fd-mini'), False, False, 0)
+    return row
+
+
+def _group_row(group, on_start, opened, *, allow_start=False, break_notice=None, today_date=None):
+    blocks = list(group.get('blocks') or ())
+    if not blocks:
+        return None
+    title = str(group.get('title') or (group.get('item') or {}).get('title') or 'Untitled task')
+    step = str(group.get('step') or '').strip()
+    count = len(blocks)
+    total_mins = int(group.get('total_minutes') or 0)
+    is_future_reminder = bool(group.get('is_future_reminder'))
+    start_minutes = int(group.get('start_minutes') or 0)
+    start_active = bool(group.get('start_active'))
+
+    container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    row = Gtk.Box(spacing=8)
+    row.get_style_context().add_class('fd-row')
+
+    text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    text_box.pack_start(label(title, 'fd-goal-line', max_chars=52), False, False, 0)
+
+    first_range = _format_range(blocks[0])
+    if count > 1:
+        time_text = f"{first_range} · +{count - 1} more ({short_minutes(total_mins)} total) · Suggested"
+    else:
+        time_text = f"{first_range} · Suggested"
+    time_style = 'fd-badge-focus' if start_active else 'fd-muted'
+    text_box.pack_start(label(time_text, time_style, max_chars=60), False, False, 0)
 
     if step:
         text_box.pack_start(label(f'Next · {step}', 'fd-muted', max_chars=52), False, False, 0)
 
+    due_at = group.get('due_at')
+    if due_at is not None and today_date is not None:
+        text_box.pack_start(
+            label(f"Due {_format_deadline(due_at, today_date)}", 'fd-muted', max_chars=52),
+            False, False, 0,
+        )
+
+    reason = str(group.get('start_reason') or '').strip()
+    if reason and allow_start and start_minutes > 0:
+        text_box.pack_start(label(reason, 'fd-muted', max_chars=52), False, False, 0)
+
     row.pack_start(text_box, True, True, 0)
-    if (eligible or can_start_early) and on_start is not None and not item.get('not_before'):
-        btn_style = 'fd-pill-active' if eligible else 'fd-plain'
-        caption = 'Start' if eligible else early_label
-        row.pack_end(button(caption, lambda: on_start(block), btn_style), False, False, 0)
-    return row
+    if (allow_start and on_start is not None and not is_future_reminder
+            and start_minutes > 0 and group.get('start_block') is not None):
+        btn_style = 'fd-pill-active' if start_active else 'fd-plain'
+        prefix = 'Start anyway' if break_notice else 'Start now'
+        caption = f'{prefix} · {start_minutes} min'
+        row.pack_end(button(caption, lambda g=group: on_start(g), btn_style), False, False, 0)
+    container.pack_start(row, False, False, 0)
+
+    if count > 1:
+        exp_name = _expander_key('times', group['day'], group['key'])
+        exp = Gtk.Expander(label=f'View suggested times ({count})')
+        exp.set_name(exp_name)
+        exp.set_expanded(exp_name in opened)
+        exp.set_margin_start(12)
+        times_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        for blk in blocks:
+            times_box.pack_start(label(f'{_format_range(blk)} · Suggested', 'fd-muted', max_chars=56),
+                                 False, False, 0)
+        exp.add(times_box)
+        container.pack_start(exp, False, False, 0)
+
+    return container
 
 
-def render_plan(box, plan, on_start, now=None, *, on_edit=None):
-    """Clear and populate a vertical Gtk.Box from a read-only study plan dict."""
-    # A minute tick refreshes the plan. Keep the day being inspected open.
+def render_plan(box, plan, on_start, now=None, *, on_edit=None, on_open_booking=None):
+    """Clear and populate a vertical Gtk.Box from a presented study-suggestions dict."""
     opened = set()
     for child in box.get_children():
-        if isinstance(child, Gtk.ScrolledWindow):
-            child = child.get_child().get_child()
-        if isinstance(child, Gtk.Expander) and child.get_expanded():
-            opened.add(child.get_name())
-        elif isinstance(child, Gtk.Container):
-            for row in child.get_children():
-                if isinstance(row, Gtk.Expander) and row.get_expanded():
-                    opened.add(row.get_name())
+        _collect_opened_expanders(child, opened)
     _clear_box(box)
     now_dt = _coerce_now(now)
     today_date = _local_dt(now_dt).date()
 
     plan_data = plan or {}
-    raw_blocks = list(plan_data.get('blocks') or ())
+    today_groups = list(plan_data.get('today_groups') or ())
+    future_days = dict(plan_data.get('future_days') or {})
+    booked = list(plan_data.get('booked') or ())
     shortfalls = list(plan_data.get('shortfalls') or ())
+    break_notice = plan_data.get('break_notice')
 
-    ordered = sorted(raw_blocks, key=lambda b: (_aware_dt(b['start']), _aware_dt(b['end'])))
-    today_blocks = []
-    future_days = {}
-    for block in ordered:
-        eligible = _is_eligible(block['start'], block['end'], now_dt)
-        day = _local_dt(block['start']).date()
-        if day == today_date or (day < today_date and eligible):
-            today_blocks.append((block, eligible))
-        elif day > today_date:
-            future_days.setdefault(day, []).append((block, False))
+    box.pack_start(label(SUGGESTIONS_INTRO, 'fd-muted'), False, False, 0)
 
     budget = plan_data.get('budget')
     if budget:
@@ -128,48 +223,71 @@ def render_plan(box, plan, on_start, now=None, *, on_edit=None):
         elif budget.get('bedtime') and _local_dt(now_dt).time() < budget['bedtime'].time():
             box.add(label(f"Work before bedtime ({budget['bedtime']:%H:%M}) counts toward today."))
 
-    if not today_blocks and not future_days and not shortfalls:
-        box.pack_start(label('No study blocks planned yet.', 'fd-muted'), False, False, 0)
+    if not today_groups and not future_days and not booked and not shortfalls:
+        box.pack_start(label('No optional suggestions right now.', 'fd-muted'), False, False, 0)
         box.show_all()
         return
 
     content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
 
-    if today_blocks or future_days:
-        content.pack_start(label('Today', 'fd-eyebrow'), False, False, 0)
-        if today_blocks:
-            notice = plan_data.get('break_notice')
-            if notice:
-                content.add(label(notice))
-            free_now = bool(notice) or plan_data.get('free_minutes', 0) >= 10 or any(active for _, active in today_blocks)
-            if not free_now and any(_aware_dt(b['start']) > _aware_dt(now_dt) for b, _ in today_blocks):
-                content.add(label('Start early becomes available in a free gap of at least 10 minutes.'))
-            for block, eligible in today_blocks:
-                later = _aware_dt(block['start']) > _aware_dt(now_dt)
-                row = _block_row(block, eligible, on_start, can_start_early=free_now and later,
-                                 early_label='Start anyway' if notice else 'Start early')
-                content.pack_start(row, False, False, 0)
-        else:
-            content.pack_start(label('No study blocks left today.', 'fd-muted'), False, False, 0)
+    if booked:
+        bk_head = label('Already booked today', 'fd-eyebrow')
+        content.pack_start(bk_head, False, False, 0)
+        for booking in booked:
+            content.pack_start(_booked_row(booking, today_date, on_open_booking, on_edit), False, False, 0)
 
-        for day, entries in future_days.items():
-            total_mins = sum(
-                _block_minutes(b, _local_dt(b['start']), _local_dt(b['end']))
-                for b, _ in entries
-            )
-            count = len(entries)
-            noun = 'block' if count == 1 else 'blocks'
-            heading = f'{_day_heading(day, today_date)} · {count} {noun} · {short_minutes(total_mins)}'
+    if today_groups or future_days:
+        sug_head = label('Suggested for today', 'fd-eyebrow')
+        if booked:
+            sug_head.set_margin_top(6)
+        content.pack_start(sug_head, False, False, 0)
+        if today_groups:
+            if break_notice:
+                content.add(label(break_notice))
+            any_startable = any(g.get('start_minutes', 0) > 0 for g in today_groups)
+            if not any_startable and any(not g.get('is_future_reminder') for g in today_groups):
+                content.add(label('Start now becomes available in a free gap of at least 10 minutes.'))
+
+            visible_groups = today_groups[:INITIAL_GROUP_LIMIT]
+            extra_groups = today_groups[INITIAL_GROUP_LIMIT:]
+            for group in visible_groups:
+                widget = _group_row(group, on_start, opened, allow_start=True,
+                                    break_notice=break_notice, today_date=today_date)
+                if widget is not None:
+                    content.pack_start(widget, False, False, 0)
+            if extra_groups:
+                more_name = '__more_today__'
+                more_exp = Gtk.Expander(label=f'Show more ({len(extra_groups)})')
+                more_exp.set_name(more_name)
+                more_exp.set_expanded(more_name in opened)
+                more_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                for group in extra_groups:
+                    widget = _group_row(group, on_start, opened, allow_start=True,
+                                        break_notice=break_notice, today_date=today_date)
+                    if widget is not None:
+                        more_box.pack_start(widget, False, False, 0)
+                more_exp.add(more_box)
+                content.pack_start(more_exp, False, False, 0)
+        else:
+            content.pack_start(label('No optional suggestions left today.', 'fd-muted'), False, False, 0)
+
+        for day, groups in future_days.items():
+            total_blocks = sum(len(g.get('blocks') or ()) for g in groups)
+            total_mins = sum(int(g.get('total_minutes') or 0) for g in groups)
+            noun = 'block' if total_blocks == 1 else 'blocks'
+            heading = f'{_day_heading(day, today_date)} · {total_blocks} {noun} · {short_minutes(total_mins)}'
             exp = Gtk.Expander(label=heading)
             exp.set_name(day.isoformat())
             exp.set_expanded(day.isoformat() in opened)
             day_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            for block, eligible in entries:
-                day_box.pack_start(_block_row(block, eligible, on_start), False, False, 0)
+            for group in groups:
+                widget = _group_row(group, on_start, opened, allow_start=False, today_date=today_date)
+                if widget is not None:
+                    day_box.pack_start(widget, False, False, 0)
             exp.add(day_box)
             content.pack_start(exp, False, False, 0)
     else:
-        content.pack_start(label('No open study slots right now.', 'fd-muted'), False, False, 0)
+        content.pack_start(label('No optional suggestions right now.', 'fd-muted'), False, False, 0)
 
     if shortfalls:
         sf_head = label('Unscheduled work', 'fd-eyebrow')
@@ -186,11 +304,7 @@ def render_plan(box, plan, on_start, now=None, *, on_edit=None):
                 rem = max(0, int(sf['remaining_minutes']))
                 free = max(0, int(sf['free_minutes']))
                 est = ' (estimated)' if sf.get('estimated') else ''
-                before = ''
-                if sf.get('deadline'):
-                    dl = _local_dt(sf['deadline'])
-                    fmt = '%a %H:%M' if 0 <= (dl.date() - today_date).days < 7 else '%a %d %b, %H:%M'
-                    before = f' before {dl:{fmt}}'
+                before = f" before {_format_deadline(sf['deadline'], today_date)}" if sf.get('deadline') else ''
                 detail = f'{rem} min remaining{est} · {free} min free{before} · {sf_mins} min short'
             else:
                 detail = f'{short_minutes(sf_mins)} left'
@@ -206,7 +320,8 @@ def render_plan(box, plan, on_start, now=None, *, on_edit=None):
                         row.pack_start(edit, False, False, 0)
             content.pack_start(row, False, False, 0)
 
-    if len(today_blocks) > 8:
+    total_rows = len(today_groups) + len(booked) + len(shortfalls)
+    if total_rows > 8:
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.set_propagate_natural_height(True)
