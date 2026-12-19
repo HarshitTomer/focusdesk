@@ -362,3 +362,50 @@ class WorkLogTests(unittest.TestCase):
         self.db.rollback()
         self.assertIn('CHECK(id=1)', self.db.execute("SELECT sql FROM sqlite_master WHERE name='focus_draft'").fetchone()[0])
         self.assertEqual(self.db.execute('SELECT id, title FROM focus_draft').fetchall(), [(1, 'Draft 1')])
+
+    def test_next_up_shortfall_tie_break_keeps_buckets_order_and_low_sql(self):
+        import planning
+
+        fri = dt.date(2024, 4, 5)
+        now = dt.datetime.combine(fri, dt.time(15, 20))
+        now_ts = int(now.timestamp())
+        due_1545 = int(dt.datetime.combine(fri, dt.time(15, 45)).timestamp())
+        due_1600 = int(dt.datetime.combine(fri, dt.time(16, 0)).timestamp())
+        due_4d = int(dt.datetime.combine(fri + dt.timedelta(days=4), dt.time(16, 0)).timestamp())
+
+        # Without ties, next_up avoids calendar/planning SQL queries.
+        worklog.create(self.db, 'Earlier', 'research', due_at=due_1545, estimate_minutes=10, now=now_ts)
+        queries = []
+        self.db.set_trace_callback(queries.append)
+        try:
+            worklog.next_up(self.db, now=now, ready_only=True)
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertFalse(any(t in q for q in queries for t in ('class_slots', 'day_blocks', 'focus_pauses')))
+
+        # Tied deadline 16:00: Zebra (90m remaining -> 60m short) beats Alpha (30m remaining -> 0m short).
+        alpha = worklog.create(self.db, 'Alpha', 'research', due_at=due_1600, estimate_minutes=90, now=now_ts)
+        self.db.execute(
+            'INSERT INTO sessions(start, finish, task, profile, work_id, status) VALUES (?,?,?,?,?,?)',
+            (now_ts - 3600, now_ts, 'Alpha', 'research', alpha, 'completed'),
+        )
+        zebra = worklog.create(self.db, 'Zebra', 'research', due_at=due_1600, estimate_minutes=90, now=now_ts)
+        # Explicit reminder today stays ahead of a later medium-urgency task even with large estimate.
+        sched = worklog.create(self.db, 'Scheduled', 'research', source='plan', now=now_ts)
+        worklog.book(self.db, sched, due_1545, False)
+        worklog.create(self.db, 'Far big', 'research', due_at=due_4d, estimate_minutes=900, now=now_ts)
+
+        ranked = worklog.next_up(self.db, now=now, limit=None, ready_only=True, break_minutes=0)
+        self.assertEqual([i['title'] for i in ranked], ['Earlier', 'Zebra', 'Alpha', 'Far big'])
+        all_ranked = worklog.next_up(self.db, now=now, limit=None, break_minutes=0)
+        self.assertEqual([i['title'] for i in all_ranked], ['Earlier', 'Zebra', 'Alpha', 'Scheduled', 'Far big'])
+
+        plan = planning.build_plan(self.db, now=now, break_minutes=0)
+        self.assertEqual([b['item']['title'] for b in plan['blocks'][:2]], ['Earlier', 'Zebra'])
+        self.assertEqual([sf['work_id'] for sf in plan['shortfalls'][:2]], [zebra, alpha])
+
+        worklog.set_next_up_order(self.db, [('work', alpha), ('work', zebra)])
+        manual = worklog.next_up(self.db, now=now, limit=2, ready_only=True, break_minutes=0)
+        self.assertEqual([i['work_id'] for i in manual], [alpha, zebra])
+        auto = worklog.next_up(self.db, now=now, limit=3, ready_only=True, respect_order=False, break_minutes=0)
+        self.assertEqual([i['title'] for i in auto], ['Earlier', 'Zebra', 'Alpha'])

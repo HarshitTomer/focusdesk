@@ -178,9 +178,20 @@ def render_plan(box, plan, on_start, now=None, *, on_edit=None):
             row.get_style_context().add_class('fd-row')
             text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             text.pack_start(label(sf_title, 'fd-goal-line', max_chars=44), False, False, 0)
-            detail = f'{short_minutes(sf_mins)} left'
-            if sf.get('deadline'):
-                detail += f" · Due {_local_dt(sf['deadline']):%a %d %b, %H:%M}"
+            if 'remaining_minutes' in sf and 'free_minutes' in sf:
+                rem = max(0, int(sf['remaining_minutes']))
+                free = max(0, int(sf['free_minutes']))
+                est = ' (estimated)' if sf.get('estimated') else ''
+                before = ''
+                if sf.get('deadline'):
+                    dl = _local_dt(sf['deadline'])
+                    fmt = '%a %H:%M' if 0 <= (dl.date() - today_date).days < 7 else '%a %d %b, %H:%M'
+                    before = f' before {dl:{fmt}}'
+                detail = f'{rem} min remaining{est} · {free} min free{before} · {sf_mins} min short'
+            else:
+                detail = f'{short_minutes(sf_mins)} left'
+                if sf.get('deadline'):
+                    detail += f" · Due {_local_dt(sf['deadline']):%a %d %b, %H:%M}"
             text.pack_start(label(detail, 'fd-muted'), False, False, 0)
             row.pack_start(text, True, True, 0)
             if on_edit:

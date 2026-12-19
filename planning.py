@@ -188,41 +188,73 @@ def _open_subtasks_by_work(db):
     return out
 
 
-def _item_plan_spec(db, item, work_by_id, assess_by_id, spent_by_work, topics_cache, subtasks_by_work, block_minutes):
-    """Determine (needed_minutes, deadline_dt, steps, fallback) for one Next Up item."""
+def _session_totals(db, upper_ts, today_start_ts, bedtime_ts=None):
+    """Batch-load elapsed seconds per work item, today total, and pre-bedtime total."""
+    rows = db.execute(
+        """SELECT s.work_id, s.start, s.finish, b.paused, b.resumed
+           FROM sessions s LEFT JOIN timer_breaks b ON b.session=s.start
+           WHERE coalesce(s.outcome, '') != ? AND s.start < ?""",
+        ("Didn't start", upper_ts),
+    ).fetchall()
+    gaps = defaultdict(list)
+    for offset in range(0, len(rows), 500):
+        starts = [r[1] for r in rows[offset:offset + 500]]
+        places = ','.join('?' for _ in starts)
+        for session, begin, end in db.execute(
+            f'SELECT session, paused, resumed FROM focus_pauses WHERE session IN ({places})', starts
+        ):
+            gaps[session].append((begin, end))
+    spent_by_work = defaultdict(int)
+    today_sec = early_sec = 0
+    for wid, start, finish, paused, resumed in rows:
+        spans = list(worklog._active_intervals(
+            start, finish, paused, resumed, start, upper_ts, list(gaps.get(start, ()))
+        ))
+        if wid is not None:
+            spent_by_work[wid] += sum(b - a for a, b in spans)
+        if finish is None or finish > today_start_ts:
+            today_sec += sum(max(0, min(b, upper_ts) - max(a, today_start_ts)) for a, b in spans)
+            if bedtime_ts is not None:
+                early_sec += sum(max(0, min(b, bedtime_ts) - max(a, today_start_ts)) for a, b in spans)
+    return spent_by_work, today_sec, early_sec
+
+
+def _item_effort(db, item, ctx):
+    """Return (needed_minutes, deadline_dt, estimated, topics) for one Next Up item."""
     wid = item.get('work_id')
     aid = item.get('assessment_id')
     cid = item.get('course_id')
-    w = work_by_id.get(wid) if wid is not None else None
-    a = assess_by_id.get(aid) if aid is not None else None
+    w = ctx['work_by_id'].get(wid) if wid is not None else None
+    a = ctx['assess_by_id'].get(aid) if aid is not None else None
 
-    stamp = academics.effective_deadline(w or {}, a)
+    stamp = academics.effective_deadline(w or {}, a) if (w or a) else item.get('due_at')
     deadline = dt.datetime.fromtimestamp(stamp) if stamp is not None else None
 
+    has_estimate = bool(w and (w.get('estimate_minutes') or 0) > 0)
     topics = []
-    if aid is not None and cid is not None:
-        if cid not in topics_cache:
-            topics_cache[cid] = academics.unfinished_topics(db, cid, limit=3)
-        topics = topics_cache[cid]
+    if aid is not None and cid is not None and (ctx.get('load_topics') or not has_estimate):
+        if cid not in ctx['topics_cache']:
+            ctx['topics_cache'][cid] = academics.unfinished_topics(db, cid, limit=3)
+        topics = ctx['topics_cache'][cid]
 
-    if w and (w.get('estimate_minutes') or 0) > 0:
-        spent_sec = spent_by_work.get(wid, 0)
+    if has_estimate:
+        spent_sec = ctx['spent_by_work'].get(wid, 0)
         if w.get('manual_minutes') and w.get('outcome') != "Didn't start":
             spent_sec += w['manual_minutes'] * 60
         needed = max(0, w['estimate_minutes'] - spent_sec // 60)
+        estimated = False
     elif aid is not None:
-        needed = max(1, len(topics)) * block_minutes
+        needed = max(1, len(topics)) * ctx['block_minutes']
+        estimated = True
     else:
-        needed = block_minutes
+        needed = ctx['block_minutes']
+        estimated = True
 
-    # Put the saved next action and checklist ahead of topic suggestions.
-    steps = [(w or {}).get('action', ''), *subtasks_by_work.get(wid, [])]
-    steps.extend(topic['title'] for topic in topics)
-    steps = list(dict.fromkeys(step for step in steps if step))
-    fallback = item.get('action') or worklog.smaller_step(item['title'])
-    if item.get('remaining_minutes') and item['kind'] == 'goal':
+    if item.get('remaining_minutes') and item.get('kind') == 'goal':
         needed = min(needed, item['remaining_minutes'])
-    return needed, deadline, steps, fallback
+        if needed == item['remaining_minutes']:
+            estimated = False
+    return needed, deadline, estimated, topics
 
 
 def _take_slot(free_list, day_budget, chunk, deadline, rest):
@@ -242,8 +274,10 @@ def _take_slot(free_list, day_budget, chunk, deadline, rest):
     return None
 
 
-def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_minutes=5, meals=None, routine=None):
-    """Build a read-only 7-day study plan from Next Up, timetable, goals, and constraints."""
+def build_context(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_minutes=5,
+                  meals=None, routine=None, *, work_items=None, assessments=None,
+                  include_calendar=True, load_topics=True, load_spent=True):
+    """Prefetch shared planning state for Study Plan and Next Up shortfall tie-breaking."""
     block_minutes = int(minutes)
     if block_minutes <= 0:
         raise ValueError('minutes must be positive.')
@@ -257,12 +291,23 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
     days = [today + dt.timedelta(days=i) for i in range(_PLAN_DAYS)]
     horizon_end = dt.datetime.combine(today + dt.timedelta(days=_PLAN_DAYS), dt.time.min)
 
-    work_items = worklog.list_work(db)
-    work_by_id = {w['id']: w for w in work_items}
-    assess_by_id = {a['id']: a for a in academics.list_assessments(db)}
-    subtasks_by_work = _open_subtasks_by_work(db)
+    work_items = worklog.list_work(db) if work_items is None else work_items
+    assessments = academics.list_assessments(db) if assessments is None else assessments
 
-    timer_today_sec = sum(sec for _, _, _, sec in _elapsed_sessions(db, today_start_ts, now_ts))
+    bedtime = bedtime_ts = None
+    if routine and include_calendar:
+        # Match calendar-day totals in Goals and report early timer work before bedtime.
+        yesterday = today - routines.DAY
+        _, bed = routines.awake(yesterday, routines.profile(routine, yesterday))
+        if bed.date() == today and bed.time() > dt.time():
+            bedtime = bed
+            bedtime_ts = min(now_ts, int(bed.timestamp()))
+
+    if include_calendar or load_spent:
+        spent_by_work, timer_today_sec, early_sec = _session_totals(db, now_ts, today_start_ts, bedtime_ts)
+    else:
+        spent_by_work, timer_today_sec, early_sec = {}, 0, 0
+
     manual_today_min = sum(
         w['manual_minutes']
         for w in work_items
@@ -270,102 +315,134 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
     )
     done_today_min = timer_today_sec // 60 + manual_today_min
     day_budgets = [max(0, daily_cap - done_today_min)] + [daily_cap] * (_PLAN_DAYS - 1)
-
-    # A routine can straddle midnight. Match the calendar-day totals in
-    # Goals and explain the early part of today's total without charging it twice.
     budget = dict(limit=daily_cap, logged=done_today_min, remaining=day_budgets[0])
-    if routine:
-        yesterday = today - routines.DAY
-        _, bedtime = routines.awake(yesterday, routines.profile(routine, yesterday))
-        if bedtime.date() == today and bedtime.time() > dt.time():
-            until = min(now_ts, int(bedtime.timestamp()))
-            early = sum(sec for *_, sec in _elapsed_sessions(db, today_start_ts, until))
-            budget.update(bedtime=bedtime, before_bed=early // 60)
-
-    spent_by_work = defaultdict(int)
-    for wid, _, _, sec in _elapsed_sessions(db, None, now_ts):
-        if wid is not None:
-            spent_by_work[wid] += sec
+    if bedtime is not None:
+        budget.update(bedtime=bedtime, before_bed=early_sec // 60)
 
     schedule = list(schedule or ())
-    appts_by_day = _pending_appointments_by_day(db, days[0], days[-1], block_minutes)
+    appts_by_day = _pending_appointments_by_day(db, days[0], days[-1], block_minutes) if include_calendar else {}
     day_free = [
         _day_free_intervals(db, day, now_dt, block_minutes, schedule, appts_by_day, meals, routine)
         for day in days
-    ]
+    ] if include_calendar else [[] for _ in days]
 
-    # Capture availability before the planner consumes slots. Suggestions
-    # use the default 08:00 limit until a routine is configured.
+    # Capture availability before clipping day 0 to the default 08:00 start.
     free_now = next((int((end - now_dt).total_seconds() // 60)
                      for start, end in day_free[0] if start == now_dt), 0)
-    morning = dt.datetime.combine(today, dt.time() if routine else _DAY_START)
-    day_free[0] = [(max(start, morning), end) for start, end in day_free[0] if end > morning]
+    if include_calendar:
+        morning = dt.datetime.combine(today, dt.time() if routine else _DAY_START)
+        day_free[0] = [(max(start, morning), end) for start, end in day_free[0] if end > morning]
 
-    queue = worklog.next_up(db, now=now_dt, ready_only=True, limit=None, respect_order=False, planning=True)
-    topics_cache = {}
-    blocks = []
-    shortfalls = []
+    return {
+        'now_dt': now_dt, 'now_ts': now_ts, 'days': days, 'horizon_end': horizon_end,
+        'block_minutes': block_minutes, 'daily_cap': daily_cap,
+        'rest': dt.timedelta(minutes=max(0, break_minutes)),
+        'schedule': schedule, 'meals': meals, 'routine': routine,
+        'work_items': work_items, 'work_by_id': {w['id']: w for w in work_items},
+        'assessments': assessments, 'assess_by_id': {a['id']: a for a in assessments},
+        'spent_by_work': spent_by_work, 'topics_cache': {}, 'load_topics': load_topics,
+        'appts_by_day': appts_by_day, 'bounds_by_day': {}, 'day_free': day_free,
+        'day_budgets': day_budgets, 'free_minutes': free_now, 'budget': budget,
+    }
 
-    rest = dt.timedelta(minutes=max(0, break_minutes))
-    reserved = set()
-    for item in queue:
-        remaining, deadline, steps, fallback = _item_plan_spec(
-            db, item, work_by_id, assess_by_id, spent_by_work, topics_cache, subtasks_by_work, block_minutes
-        )
-        # One block per day first, then fill gaps before the deadline.
-        # Bound the search by available time even for very large estimates.
-        slots = []
-        earliest = dt.datetime.fromtimestamp(item['not_before']) if item.get('not_before') else None
-        if earliest and earliest.date() in days and earliest not in reserved:
-            # Reserve the reminder's own first block once. Never count time
-            # during classes/meals, after the deadline or beyond the daily cap.
-            idx = days.index(earliest.date())
-            bounds = _day_free_intervals(db, earliest.date(), now_dt, block_minutes, schedule, {}, meals, routine)
-            end = next((b for a, b in bounds if a <= earliest < b), earliest)
-            spans = appts_by_day[earliest.date()]
-            if any(a < earliest < b for a, b in spans):
-                end = earliest
-            other = [a for a, b in spans if a > earliest]
-            until = min(t for t in (end, deadline, *other) if t is not None)
-            duration = work_by_id[item['work_id']]['reminder_minutes'] or block_minutes
-            size = min(remaining, duration, day_budgets[idx],
-                       int((until - earliest).total_seconds() // 60))
-            if size > 0 and (routine or earliest.time() >= _DAY_START):
-                reserved.add(earliest)
-                occupied = earliest + dt.timedelta(minutes=size)
-                slots.append((earliest, occupied, size))
-                day_free[idx] = [(max(a, occupied + rest) if a >= earliest else a, b)
-                                 for a, b in day_free[idx] if a < earliest or b > occupied + rest]
+
+def allocate_item(db, ctx, item, day_free, day_budgets, reserved):
+    """Allocate one item into mutable day_free/day_budgets under current constraints."""
+    needed, deadline, estimated, topics = _item_effort(db, item, ctx)
+    if not needed or (deadline is not None and deadline <= ctx['now_dt']):
+        return [], needed, needed, estimated, deadline, topics
+    days = ctx['days']
+    block_minutes = ctx['block_minutes']
+    daily_cap = ctx['daily_cap']
+    rest = ctx['rest']
+    remaining = needed
+    # One block per day first, then fill gaps before the deadline.
+    slots = []
+    earliest = dt.datetime.fromtimestamp(item['not_before']) if item.get('not_before') else None
+    if earliest and earliest.date() in days and earliest not in reserved:
+        # Reserve the reminder's own first block once without ignoring constraints.
+        idx = days.index(earliest.date())
+        if idx not in ctx['bounds_by_day']:
+            ctx['bounds_by_day'][idx] = _day_free_intervals(
+                db, earliest.date(), ctx['now_dt'], block_minutes, ctx['schedule'], {}, ctx['meals'], ctx['routine']
+            )
+        end = next((b for a, b in ctx['bounds_by_day'][idx] if a <= earliest < b), earliest)
+        spans = ctx['appts_by_day'].get(earliest.date(), ())
+        if any(a < earliest < b for a, b in spans):
+            end = earliest
+        other = [a for a, b in spans if a > earliest]
+        until = min(t for t in (end, deadline, *other) if t is not None)
+        duration = (ctx['work_by_id'].get(item.get('work_id')) or {}).get('reminder_minutes') or block_minutes
+        size = min(remaining, duration, day_budgets[idx], int((until - earliest).total_seconds() // 60))
+        if size > 0 and (ctx['routine'] or earliest.time() >= _DAY_START):
+            reserved.add(earliest)
+            occupied = earliest + dt.timedelta(minutes=size)
+            slots.append((earliest, occupied, size))
+            day_free[idx] = [(max(a, occupied + rest) if a >= earliest else a, b)
+                             for a, b in day_free[idx] if a < earliest or b > occupied + rest]
+            day_budgets[idx] -= size
+            remaining -= size
+    for spread in (True, False):
+        for idx, free in enumerate(day_free):
+            if earliest and days[idx] < earliest.date():
+                continue
+            if earliest and days[idx] == earliest.date():
+                free = [span for span in free if span[0] >= earliest]
+            while remaining and day_budgets[idx]:
+                size = min(remaining, block_minutes, daily_cap)
+                slot = _take_slot(free, day_budgets[idx], size, deadline, rest)
+                if not slot and deadline and not spread:
+                    # Rescue usable gaps before a deadline, leaving tiny gaps free.
+                    gap = max((int((min(end, deadline) - start).total_seconds() // 60)
+                               for start, end in free), default=0)
+                    size = min(size, day_budgets[idx], gap)
+                    if size >= 10:
+                        slot = _take_slot(free, day_budgets[idx], size, deadline, rest)
+                if not slot:
+                    break
                 day_budgets[idx] -= size
                 remaining -= size
-        for spread in (True, False):
-            for idx, free in enumerate(day_free):
-                if earliest and days[idx] < earliest.date():
-                    continue
-                if earliest and days[idx] == earliest.date():
-                    # Existing appointments already split these free intervals.
-                    free = [span for span in free if span[0] >= earliest]
-                while remaining and day_budgets[idx]:
-                    size = min(remaining, block_minutes, daily_cap)
-                    slot = _take_slot(free, day_budgets[idx], size, deadline, rest)
-                    if not slot and deadline and not spread:
-                        # Rescue usable gaps before a deadline, leaving tiny gaps free.
-                        gap = max((int((min(end, deadline) - start).total_seconds() // 60)
-                                   for start, end in free), default=0)
-                        size = min(size, day_budgets[idx], gap)
-                        if size >= 10:
-                            slot = _take_slot(free, day_budgets[idx], size, deadline, rest)
-                    if not slot:
-                        break
-                    day_budgets[idx] -= size
-                    remaining -= size
-                    slots.append((*slot, size))
-                    if spread:
-                        break
+                slots.append((*slot, size))
+                if spread:
+                    break
+            if earliest and days[idx] == earliest.date():
+                day_free[idx] = [span for span in day_free[idx] if span[0] < earliest] + free
+    return slots, needed, remaining, estimated, deadline, topics
 
-                if earliest and days[idx] == earliest.date():
-                    day_free[idx] = [span for span in day_free[idx] if span[0] < earliest] + free
 
+def item_shortfall(db, ctx, item, day_free, day_budgets, reserved):
+    """Return shortfall minutes within the 7-day plan horizon for one candidate."""
+    _, _, remaining, _, deadline, _ = allocate_item(db, ctx, item, day_free, day_budgets, reserved)
+    return remaining if remaining and deadline is not None and deadline <= ctx['horizon_end'] else 0
+
+
+def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_minutes=5, meals=None, routine=None):
+    """Build a read-only 7-day study plan from Next Up, timetable, goals, and constraints."""
+    ctx = build_context(db, now=now, minutes=minutes, daily_minutes=daily_minutes,
+                        schedule=schedule, break_minutes=break_minutes, meals=meals, routine=routine)
+    subtasks_by_work = _open_subtasks_by_work(db)
+    queue = worklog.next_up(db, now=ctx['now_dt'], ready_only=True, limit=None, respect_order=False,
+                            planning=True, minutes=minutes, daily_minutes=daily_minutes,
+                            schedule=schedule, break_minutes=break_minutes, meals=meals, routine=routine,
+                            plan_context=ctx)
+    day_free = ctx['day_free']
+    day_budgets = ctx['day_budgets']
+    horizon_end = ctx['horizon_end']
+    blocks = []
+    shortfalls = []
+    reserved = set()
+    for item in queue:
+        slots, needed, remaining, estimated, deadline, topics = allocate_item(
+            db, ctx, item, day_free, day_budgets, reserved
+        )
+        wid = item.get('work_id')
+        w = ctx['work_by_id'].get(wid) if wid is not None else None
+        # Put the saved next action and checklist ahead of topic suggestions.
+        steps = list(dict.fromkeys(
+            step for step in [(w or {}).get('action', ''), *subtasks_by_work.get(wid, []),
+                              *(topic['title'] for topic in topics)] if step
+        ))
+        fallback = item.get('action') or worklog.smaller_step(item['title'])
         for idx, (start, end, size) in enumerate(sorted(slots)):
             blocks.append({
                 'start': start, 'end': end, 'minutes': size, 'item': item,
@@ -373,12 +450,14 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
             })
         if remaining and deadline is not None and deadline <= horizon_end:
             shortfalls.append({
-                'title': item['title'], 'minutes': remaining, 'deadline': deadline,
-                'work_id': item.get('work_id'), 'assessment_id': item.get('assessment_id'),
+                'title': item['title'], 'minutes': remaining,
+                'remaining_minutes': needed, 'free_minutes': needed - remaining,
+                'estimated': estimated, 'deadline': deadline,
+                'work_id': wid, 'assessment_id': item.get('assessment_id'),
             })
 
     blocks.sort(key=lambda b: (b['start'], b['end']))
-    return {'blocks': blocks, 'shortfalls': shortfalls, 'free_minutes': free_now, 'budget': budget}
+    return {'blocks': blocks, 'shortfalls': shortfalls, 'free_minutes': ctx['free_minutes'], 'budget': ctx['budget']}
 
 
 def weekly_review(db, now=None):

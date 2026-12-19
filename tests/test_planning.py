@@ -218,7 +218,9 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual(len(tight_blocks), 1)
         self.assertLessEqual(tight_blocks[0]['end'], dt.datetime.combine(self.monday, dt.time(10, 0)))
         self.assertEqual(plan['shortfalls'], [{
-            'title': 'Submit proof', 'minutes': 50, 'deadline': dt.datetime.fromtimestamp(tight_due),
+            'title': 'Submit proof', 'minutes': 50,
+            'remaining_minutes': 75, 'free_minutes': 25, 'estimated': False,
+            'deadline': dt.datetime.fromtimestamp(tight_due),
             'work_id': tight_wid, 'assessment_id': None,
         }])
 
@@ -356,3 +358,50 @@ class PlanningTests(unittest.TestCase):
         with patch('worklog.next_up', return_value=[dict(item, not_before=rem_ts)]):
             blocks = planning.build_plan(self.db, now=now)['blocks']
         self.assertEqual((blocks[0]['start'], blocks[0]['end'], blocks[0]['minutes']), (rem_dt, rem_dt + dt.timedelta(minutes=30), 30))
+
+    def test_shortfall_numbers_completed_effort_overlaps_breaks_and_estimated(self):
+        fri = dt.date(2024, 4, 5)
+        now = dt.datetime.combine(fri, dt.time(13, 30))
+        now_ts = int(now.timestamp())
+        due_1600 = int(dt.datetime.combine(fri, dt.time(16, 0)).timestamp())
+        cid = academics.save_course(self.db, 'Algorithms', code='CS 218', start_day='2024-01-01', today=fri)
+        academics.save_slot(self.db, cid, 4, '14:00', '15:00')  # Buffer 13:50-15:00 overlaps lunch 12:30-14:00
+        appt_wid = worklog.create(self.db, 'Office hours', 'research', now=now_ts)
+        worklog.book(self.db, appt_wid, int(dt.datetime.combine(fri, dt.time(15, 0)).timestamp()), False, minutes=20)
+
+        # 125m estimate - 20m completed timer - 15m manual today = 90m remaining (Didn't start excluded).
+        wid = worklog.create(self.db, 'Lab report', 'research', due_at=due_1600, estimate_minutes=125, now=now_ts)
+        t_start = int(dt.datetime.combine(fri, dt.time(11, 0)).timestamp())
+        self.db.execute(
+            'INSERT INTO sessions(start, finish, task, profile, outcome, work_id, status) VALUES (?,?,?,?,?,?,?)',
+            (t_start, t_start + 1200, 'Lab report', 'research', 'Done', wid, 'completed'),
+        )
+        self.db.execute(
+            'INSERT INTO sessions(start, finish, task, profile, outcome, work_id, status) VALUES (?,?,?,?,?,?,?)',
+            (t_start + 1800, t_start + 3600, 'Lab report', 'research', "Didn't start", wid, 'stopped'),
+        )
+        worklog.update(self.db, wid, outcome='Progress', manual_day=fri.isoformat(), manual_minutes=15)
+
+        plan = planning.build_plan(self.db, now=now, minutes=25, daily_minutes=120, break_minutes=0)
+        self.assertEqual(plan['budget']['logged'], 35)
+        self.assertEqual(plan['shortfalls'], [{
+            'title': 'Lab report', 'minutes': 50, 'remaining_minutes': 90, 'free_minutes': 40,
+            'estimated': False, 'deadline': dt.datetime.fromtimestamp(due_1600),
+            'work_id': wid, 'assessment_id': None,
+        }])
+        with_break = planning.build_plan(self.db, now=now, minutes=25, daily_minutes=120, break_minutes=5)
+        self.assertEqual((with_break['shortfalls'][0]['free_minutes'], with_break['shortfalls'][0]['minutes']), (35, 55))
+
+        # Linked prep with unknown estimate uses earlier assessment deadline once and flags estimated=True.
+        academics.add_topics_bulk(self.db, cid, 'Graphs\nFlows', now=now_ts)
+        aid = academics.save_assessment(self.db, cid, 'Quiz', due_day=fri.isoformat(), due_time='16:00', now=now_ts)
+        prep_wid = academics.create_prep_task(self.db, aid)
+        worklog.update(self.db, prep_wid, due_at=int(dt.datetime.combine(fri, dt.time(20, 0)).timestamp()))
+        est_plan = planning.build_plan(self.db, now=now, minutes=25, daily_minutes=50, break_minutes=0)
+        prep_sfs = [sf for sf in est_plan['shortfalls'] if sf['assessment_id'] == aid]
+        self.assertEqual(len(prep_sfs), 1)
+        self.assertEqual(
+            (prep_sfs[0]['remaining_minutes'], prep_sfs[0]['estimated'], prep_sfs[0]['deadline']),
+            (50, True, dt.datetime.fromtimestamp(due_1600)),
+        )
+        self.assertLessEqual(sum(b['minutes'] for b in est_plan['blocks']), 15)

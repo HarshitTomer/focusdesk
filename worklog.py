@@ -665,7 +665,85 @@ def suggestion_minutes(item, window, minutes, now=None):
     return suggestion_fit(item, window, minutes, now)[0]
 
 
-def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True, planning=False):
+def _break_shortfall_ties(db, entries, limit, now_dt, now_ts, horizon_end_ts, *, work_items, assessments,
+                          minutes, daily_minutes, schedule, break_minutes, meals, routine, plan_context):
+    """Break ties strictly inside matching urgency/deadline buckets using Study Plan shortfall."""
+    if len(entries) < 2:
+        return entries
+    groups = []
+    start = 0
+    while start < len(entries):
+        key = entries[start][0][:3]
+        end = start + 1
+        while end < len(entries) and entries[end][0][:3] == key:
+            end += 1
+        groups.append((start, end))
+        start = end
+    cutoff = len(entries) if limit is None else min(len(entries), limit)
+    tie_indices = [
+        idx for idx, (s, e) in enumerate(groups)
+        if s < cutoff and e - s > 1
+        and any(item.get('due_at') is not None and item['due_at'] <= horizon_end_ts
+                for _, item in entries[s:e])
+    ]
+    if not tie_indices:
+        return entries
+    import planning
+
+    last_tie = tie_indices[-1]
+    need_calendar = any(
+        item.get('due_at') is not None and now_ts < item['due_at'] <= horizon_end_ts
+        for idx in tie_indices
+        for _, item in entries[groups[idx][0]:groups[idx][1]]
+    )
+    if plan_context is not None:
+        ctx = plan_context
+        day_free = [list(spans) for spans in ctx['day_free']]
+        day_budgets = list(ctx['day_budgets'])
+    else:
+        work_by_id = {w['id']: w for w in work_items}
+        load_spent = any(
+            item.get('work_id') is not None
+            and (work_by_id.get(item['work_id']) or {}).get('estimate_minutes', 0) > 0
+            for idx in tie_indices
+            for _, item in entries[groups[idx][0]:groups[idx][1]]
+        )
+        ctx = planning.build_context(
+            db, now=now_dt, minutes=minutes, daily_minutes=daily_minutes, schedule=schedule,
+            break_minutes=break_minutes, meals=meals, routine=routine,
+            work_items=work_items, assessments=assessments,
+            include_calendar=need_calendar, load_topics=False, load_spent=load_spent,
+        )
+        day_free = ctx['day_free']
+        day_budgets = ctx['day_budgets']
+    reserved = set()
+    result = []
+    for idx, (s, e) in enumerate(groups):
+        group = entries[s:e]
+        if idx in tie_indices:
+            scored = []
+            for skey, item in group:
+                due = item.get('due_at')
+                if due is not None and due <= horizon_end_ts:
+                    sf = planning.item_shortfall(
+                        db, ctx, item,
+                        [list(spans) for spans in day_free], list(day_budgets), set(reserved),
+                    )
+                else:
+                    sf = 0
+                scored.append((-sf, skey, item))
+            scored.sort(key=lambda row: (row[0], row[1]))
+            group = [(skey, item) for _, skey, item in scored]
+        result.extend(group)
+        if need_calendar and idx < last_tie:
+            for _, item in group:
+                planning.allocate_item(db, ctx, item, day_free, day_budgets, reserved)
+    return result
+
+
+def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True, planning=False,
+            minutes=25, daily_minutes=120, schedule=(), break_minutes=5, meals=None, routine=None,
+            plan_context=None):
     """Build a deduplicated, urgency-ranked queue across work items, assessments, and goals."""
     if limit is not None and limit <= 0:
         return []
@@ -673,8 +751,8 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True, plan
         now_dt = dt.datetime.now()
         now_ts = int(now_dt.timestamp())
     elif isinstance(now, dt.datetime):
-        now_dt = now
-        now_ts = int(now.timestamp())
+        now_dt = now.astimezone().replace(tzinfo=None) if now.tzinfo is not None else now
+        now_ts = int(now_dt.timestamp())
     else:
         now_ts = int(now)
         now_dt = dt.datetime.fromtimestamp(now_ts)
@@ -683,6 +761,7 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True, plan
     horizon_48h = now_ts + 48 * 3600
     horizon_7d = now_ts + 7 * 86400
     horizon_14d = now_ts + 14 * 86400
+    plan_horizon_ts = int(dt.datetime.combine(today + dt.timedelta(days=7), dt.time.min).timestamp())
 
     has_courses = _has_table(db, 'courses')
     has_assessments = _has_table(db, 'assessments')
@@ -701,7 +780,7 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True, plan
     assessment_by_work = {}
     if has_assessments:
         import academics
-        assessments = academics.list_assessments(db)
+        assessments = plan_context['assessments'] if plan_context is not None else academics.list_assessments(db)
         for a in assessments:
             if a.get('work_id') and a['work_id'] not in assessment_by_work:
                 assessment_by_work[a['work_id']] = a
@@ -720,10 +799,11 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True, plan
         and goal['period'] == 'daily' and goal['unit'] == 'minutes'
     }
 
+    work_items = plan_context['work_items'] if plan_context is not None else list_work(db)
     candidates = []
     open_work_ids = set()
     deferred_goals = set()
-    for w in list_work(db):
+    for w in work_items:
         if w['archived']:
             open_work_ids.add(w['id'])
             continue
@@ -905,13 +985,13 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True, plan
         }))
 
     candidates.sort(key=lambda entry: entry[0])
-    result = []
+    entries = []
     seen_work = set()
     seen_assessments = set()
     covered_goals = set()
     goal_kind_seen = set()
 
-    for _skey, src, entry in candidates:
+    for skey, src, entry in candidates:
         if src == 'goal reminder' and entry['goal_id'] in linked_goals:
             continue
         wid = entry['work_id']
@@ -938,10 +1018,19 @@ def next_up(db, now=None, limit=6, *, ready_only=False, respect_order=True, plan
                 goal_kind_seen.add(gid)
         if gid in daily_minutes_left:
             entry['remaining_minutes'] = daily_minutes_left[gid]
-        result.append(entry)
+        entries.append((skey, entry))
 
-    if respect_order:
-        result = _apply_manual_order(result, _next_up_order(db))
+    order = _next_up_order(db) if respect_order else []
+    tie_limit = None if (respect_order and order) else limit
+    entries = _break_shortfall_ties(
+        db, entries, tie_limit, now_dt, now_ts, plan_horizon_ts,
+        work_items=work_items, assessments=assessments,
+        minutes=minutes, daily_minutes=daily_minutes, schedule=schedule,
+        break_minutes=break_minutes, meals=meals, routine=routine, plan_context=plan_context,
+    )
+    result = [entry for _, entry in entries]
+    if order:
+        result = _apply_manual_order(result, order)
     return result[:limit]
 
 

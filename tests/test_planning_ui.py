@@ -265,6 +265,28 @@ class PlanningUiRenderTests(unittest.TestCase):
             btn.clicked()
         self.assertEqual(opened, [7, 12])
 
+    def test_render_plan_concrete_shortfall_estimated_and_editors_by_id(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        now = dt.datetime(2026, 12, 14, 10, 0)
+        fri_1600 = dt.datetime(2026, 12, 18, 16, 0)
+        shortfalls = [
+            {'title': 'Quiz', 'minutes': 50, 'remaining_minutes': 90, 'free_minutes': 40,
+             'estimated': False, 'deadline': fri_1600, 'work_id': 11, 'assessment_id': None},
+            {'title': 'Quiz', 'minutes': 25, 'remaining_minutes': 50, 'free_minutes': 25,
+             'estimated': True, 'deadline': fri_1600, 'work_id': None, 'assessment_id': 22},
+        ]
+        edited = []
+        planning_ui.render_plan(
+            box, {'blocks': [], 'shortfalls': shortfalls}, None, now=now,
+            on_edit=lambda kind, ident: edited.append((kind, ident)),
+        )
+        texts = [lbl.get_text() for lbl in _collect(box, Gtk.Label)]
+        self.assertIn('90 min remaining · 40 min free before Fri 16:00 · 50 min short', texts)
+        self.assertIn('50 min remaining (estimated) · 25 min free before Fri 16:00 · 25 min short', texts)
+        for btn in _collect(box, Gtk.Button):
+            btn.clicked()
+        self.assertEqual(edited, [('work', 11), ('assessment', 22)])
+
 
 if __name__ == '__main__':
     unittest.main()
