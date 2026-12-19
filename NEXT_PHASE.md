@@ -4,7 +4,7 @@
 
 ## Active plan · Make today easy to trust
 
-**Planning only · baseline `f58f8a8`, v1.14.1.** Every unchecked item here is future work. Start here before the historical checklist below. Use the existing GTK3 desktop, database and planner permissions. The examples use sample data. No personal calendar or key is needed.
+**Virtual implementation complete (`A`–`H`) · baseline `f58f8a8`, v1.14.1 · native checks and experiment remain open.** This is not a phase release claim. All active tickets A–H have passed virtual verification; native COSMIC desktop checks, 150% native scaling, live OS appearance switches, sleep/wake, midnight rollover, anonymized screenshots and the optional experiment remain unchecked. Start here before the historical checklist below. Use the existing GTK3 desktop, database and planner permissions. The examples use sample data. No personal calendar or key is needed.
 
 The morning flow is **open Focus → see the next real commitment and its duration → start or move it**. During work, capture a checkpoint without losing the timer. After an interruption, resume the same task. At night, compare actual work with the plan and leave one next action. Spend the most screen space and implementation time on these paths. Frequency is a product assumption based on the reported friction, with no tracking added.
 
@@ -18,12 +18,12 @@ Work down the table in separate, reviewable changes. Each link gives the entry p
 | 2 | [B · Separate bookings and suggestions](#b-separate-bookings-and-suggestions) | P0 | None | The screenshot case shows one real booking in Day. Optional ideas stay separate. |
 | 3 | [C · Share today's times](#c-share-todays-times) | P0 | B | Day, Tasks and Focus read the same local appointments. |
 | 4 | [D · Tasks by time](#d-tasks-by-time) | P0 | C | Today's work is visible in chronological order, even on a crowded semester list. |
-| 5 | [E · Focus dashboard](#e-focus-dashboard) | P1 | C, D | See what to do now, what comes next and how to continue. |
-| 6 | [F · Day and quick actions](#f-day-and-quick-actions) | P1 | C, D, E | Move, skip, find and resume work without recreating a task. |
-| 7 | [G · Appearance](#g-appearance) | P1 | A for Settings placement | Choose System, Light or Dark once. This ticket can ship independently of D–F. |
+| 5 | [G · Appearance](#g-appearance) | P1 | A for Settings placement | Choose System, Light or Dark once. Shipped independently ahead of E–F. |
+| 6 | [E · Focus dashboard](#e-focus-dashboard) | P1 | C, D | See what to do now, what comes next and how to continue. |
+| 7 | [F · Day and quick actions](#f-day-and-quick-actions) | P1 | C, D, E | Move, skip, find and resume work without recreating a task. |
 | 8 | [H · Secondary pages and handoff](#h-secondary-pages-and-handoff) | P2 | A–G | Consistent language, accessibility and checks before release. |
 
-**First release** — A–D. Stop there to review the actual screenshot scenario before changing more layout. Keep separate commits for pure data logic and GTK rendering when a ticket touches both. A useful instruction for the next coding session is “Read the active plan in NEXT_PHASE.md, implement the first unchecked ticket only, follow its exit checks, update its status and report any unverified behavior.”
+**Implementation order** — Actual implementation sequence was **A, B, C, D, G, E, F, H**. Keep separate commits for pure data logic and GTK rendering when a ticket touches both. Native desktop checks and the optional experiment remain open before any phase release.
 
 ### Findings and reproducible case
 
@@ -259,10 +259,64 @@ Later today                                              [Full day]
 
 ### H Secondary pages and handoff
 
-- [ ] **H1 · Apply one visual hierarchy.** Use existing type and color roles. Start with 16–20 logical pixels of page padding, 12 between sections, 8 between related controls and 4 between title and helper text. Use tabular time digits where supported. Give each section a heading, a short explanation only if needed and one prominent action. Separate neighboring rows with a subtle rule. Use accent for the current action, warning for conflicts and danger for irreversible actions. Every state gets text. Avoid decorative charts, duplicate summaries and nested scroll areas. Keep blank, filtered, loading, saved, stale and error states distinguishable. Show an actionable error instead of a false empty state if a read fails.
-- [ ] **H2 · Adapt to width.** Above 1000 logical pixels allow the Focus schedule beside the current task if both retain readable text and a clear keyboard order. Otherwise stack them. Under 760 keep Focus, Day, Tasks, search and emergency access visible, use the existing More navigation, wrap controls and move secondary actions into menus. At 680×720 no horizontal scrolling outside the timetable grid. Preserve duration, start/end and the primary action before truncating metadata. Wrap long titles to two lines and make full text available through keyboard-accessible details. Use at least 32 logical pixels for common targets and larger primary buttons. Respect font scaling and reduced available height.
-- [ ] **H3 · Less-used surfaces.** Goals shows weekly progress, remaining target and the next linked task. Classes prioritizes the next class, travel and relevant assessment. Courses opens the existing linked prep task. Review separates work results, time and activity, retains export and links to the log for corrections. Settings groups appearance, notifications, rules and recurring schedules with clear headings. Keep connection diagnostics and planner permissions under Setup & version. Update help text, tooltips, launcher labels and `docs/daily-use.md` in the same change as each moved control. Avoid a navigation rewrite, a second dashboard, mandatory logging, a new calendar, cloud dependencies or changes to guard policy.
-- [ ] **H4 · Keyboard and accessibility.** Preserve physical notebook page IDs and `NAV_TAB_ORDER`. Keep named accessible buttons for icon-only actions, with the task and time in the accessible name. Make focus visible and stable through a minute tick, edit and theme switch. Tab follows visible reading order. Escape cancels the innermost action first. Never rely on hover or color alone. Target at least 4.5:1 normal text contrast and 3:1 for important control boundaries and focus indicators in each theme.
+- [x] **H1 · Apply one visual hierarchy.** Use existing type and color roles. Start with 16–20 logical pixels of page padding, 12 between sections, 8 between related controls and 4 between title and helper text. Use tabular time digits where supported. Give each section a heading, a short explanation only if needed and one prominent action. Separate neighboring rows with a subtle rule. Use accent for the current action, warning for conflicts and danger for irreversible actions. Every state gets text. Avoid decorative charts, duplicate summaries and nested scroll areas. Keep blank, filtered, loading, saved, stale and error states distinguishable. Show an actionable error instead of a false empty state if a read fails.
+- [x] **H2 · Adapt to width.** Above 1000 logical pixels allow the Focus schedule beside the current task if both retain readable text and a clear keyboard order. Otherwise stack them. Under 760 keep Focus, Day, Tasks, search and emergency access visible, use the existing More navigation, wrap controls and move secondary actions into menus. At 680×720 no horizontal scrolling outside the timetable grid. Preserve duration, start/end and the primary action before truncating metadata. Wrap long titles to two lines and make full text available through keyboard-accessible details. Use at least 32 logical pixels for common targets and larger primary buttons. Respect font scaling and reduced available height.
+- [x] **H3 · Less-used surfaces.** Goals shows weekly progress, remaining target and the next linked task. Classes prioritizes the next class, travel and relevant assessment. Courses opens the existing linked prep task. Review separates work results, time and activity, retains export and links to the log for corrections. Settings groups appearance, notifications, rules and recurring schedules with clear headings. Keep connection diagnostics and planner permissions under Setup & version. Update help text, tooltips, launcher labels and `docs/daily-use.md` in the same change as each moved control. Avoid a navigation rewrite, a second dashboard, mandatory logging, a new calendar, cloud dependencies or changes to guard policy.
+- [x] **H4 · Keyboard and accessibility.** Preserve physical notebook page IDs and `NAV_TAB_ORDER`. Keep named accessible buttons for icon-only actions, with the task and time in the accessible name. Make focus visible and stable through a minute tick, edit and theme switch. Tab follows visible reading order. Escape cancels the innermost action first. Never rely on hover or color alone. Target at least 4.5:1 normal text contrast and 3:1 for important control boundaries and focus indicators in each theme.
+
+**Status · Implemented (virtual checks passed; native checks and experiment remain unchecked)**
+- Data commit: `79825e4` (`academics.py`, `goals.py`, `tests/test_academics.py`, `tests/test_goals.py`)
+- GTK commit: `b60adf9` (`academics_ui.py`, `goal_ui.py`, `ui.py`, `tests/test_ui_smoke.py`)
+- Verified: `git diff --check`
+- Verified (disposable `HOME`/XDG dirs, private `dbus-run-session`, virtual `xvfb-run -a GDK_BACKEND=x11`, 40 passed):
+  `PYTHONPATH=.:tests /usr/bin/python3 -m unittest -q test_goals test_academics test_ui_smoke.UiSmokeTests.test_css_loads_cleanly test_ui_smoke.UiSmokeTests.test_palette_contrast_light_and_dark test_ui_smoke.UiSmokeTests.test_ticket_h_secondary_pages_responsive_and_keyboard test_ui_smoke.UiSmokeTests.test_keyboard_shortcuts_headless test_ui_smoke.UiSmokeTests.test_goal_setup_log_and_timer test_ui_smoke.UiSmokeTests.test_dashboard_interactive_callbacks_and_tabs test_ui_smoke.UiSmokeTests.test_class_banner_timetable_live_and_edit_course test_ui_smoke.UiSmokeTests.test_theme_provider_single_registration_and_os_override test_ui_smoke.UiSmokeTests.test_appearance_theme_control_live_switch_and_rollback test_ui_smoke.UiSmokeTests.test_reset_data_relocation_safety_and_stale_callbacks`
+- Verified (targeted H unit tests on disposable virtual Xvfb, private `dbus-run-session`, `Ran 4 tests in 1.724s — OK`):
+  `PYTHONPATH=.:tests /usr/bin/python3 -m unittest -q test_academics.AcademicsTests.test_course_prep_tasks_and_next_class_overview test_goals.GoalTests.test_next_linked_tasks_prioritizes_ready_scheduled_and_excludes_archived_done test_ui_smoke.UiSmokeTests.test_css_loads_cleanly test_ui_smoke.UiSmokeTests.test_ticket_h_secondary_pages_responsive_and_keyboard`
+
+#### Handoff · Virtual verification vs deferred checks
+
+Not a phase release claim. Virtual checks for A–H passed on disposable Xvfb with private D-Bus and mocked protection. Deferred outside virtual scope: native COSMIC desktop checks, native 150% scaling, live OS appearance switches, sleep/wake, midnight rollover, anonymized visual screenshots and the optional personal experiment.
+
+#### 300-task profile comparison (`1c79505` vs `b60adf9`)
+
+- **Method**: 5-sample medians on isolated `git archive` copies of `1c79505` and `b60adf9`. `tests/profile_refresh.py` was copied to `tests/profile300.py` with only the seed changed from `range(40)` to `range(300)`. Run on disposable `HOME`/XDG dirs and private `dbus-run-session` / Xvfb via `/usr/bin/python3 tests/profile300.py` and `/usr/bin/python3 tests/profile_launcher.py`.
+- **Launcher (`profile_launcher.py`)**: `1c79505` median `11.74 ms`, 40 rows, selected task visible `5/5`; `b60adf9` median `11.43 ms`, 40 rows, selected task visible `5/5`.
+
+| Event | `1c79505` ms | `b60adf9` ms | `1c79505` sql | `b60adf9` sql | `1c79505` pages | `b60adf9` pages | `1c79505` trows | `b60adf9` trows | `1c79505` drows | `b60adf9` drows |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| idle steady (p0) | 0.12 | 0.13 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| idle rollover (p0) | 120.15 | 124.13 | 38 | 64 | 1 | 1 | 0 | 0 | 0 | 0 |
+| Tasks rollover (p8) | 7.69 | 7.73 | 7 | 34 | 1 | 1 | 1 | 0 | 0 | 0 |
+| Day rollover (p9) | 1.48 | 2.29 | 24 | 27 | 1 | 1 | 0 | 0 | 0 | 0 |
+| clean tab Day (p9) | 2.28 | 1.55 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| dirty tab Day (p9) | 3.71 | 4.25 | 24 | 27 | 1 | 1 | 0 | 0 | 0 | 0 |
+| clean tab Tasks (p8) | 3.25 | 1.43 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| dirty tab Tasks (p8) | 7.82 | 9.08 | 7 | 34 | 1 | 1 | 0 | 0 | 0 | 0 |
+| task edit (update_work) | 12.34 | 14.60 | 10 | 37 | 1 | 1 | 1 | 0 | 0 | 0 |
+| active steady (p0) | 0.26 | 0.23 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| active rollover (p0) | 0.23 | 0.22 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+#### Cold-open dashboard callback (300 tasks, 5 samples, paint excluded)
+
+- **Setup**: Isolated `git archive 1c79505` and `git archive b60adf9` copies seeded using the same `tests/profile_refresh.py` structure scaled to 300 tasks (`295` open, `5` done), measuring synchronous `app.dashboard()` callback time and SQLite statement count before any `Gtk.main_iteration_do` drain on disposable Xvfb with private `dbus-run-session`.
+
+| Commit | Median ms (min–max) | Median SQL (min–max) |
+| --- | ---: | ---: |
+| `1c79505` | `262.70` (`254.74–273.28`) | `158` (`158–158`) |
+| `b60adf9` | `287.45` (`283.78–292.16`) | `187` (`187–187`) |
+| **Delta** | **`+24.75 ms` (`+9.4%`)** | **`+29` (`+18.4%`)** |
+
+Within the 20% median regression threshold (not investigated further).
+
+#### Virtual GTK walkthrough (`b60adf9`)
+
+- **Scope**: Ready, Active, Paused, Break, Tasks (p8), Day (p9), Settings (p3) at `680x720`, `1024x768`, `1366x768` in both `light` and `dark` palettes (42 checks) with synthetic long course/task/step/block names and mocked guard on private Xvfb; windows closed programmatically via `win.destroy()`.
+- **Window sizes & allocations**: `win.get_size()` matched every requested size (`680x720`, `1024x768`, `1366x768`). Actual GTK allocations included normal CSD frame/shadow padding: `690x778`–`690x779` (for `680x720`), `1034x826`–`1034x827` (for `1024x768`), `1376x826`–`1376x827` (for `1366x768`).
+- **Minimum widths (`get_preferred_width`)**: At `680x720`, Ready/Break/Tasks/Day = `456`, Settings = `469`, Paused = `588`, Active = `595` (all `< 680`). At `1024x768`/`1366x768`, Ready/Break/Tasks/Day/Settings = `578`, Active/Paused = `687`.
+- **Navigation & split**: `0` nav issues (`more_nav` visible only at `< 760`; Focus/Day/Tasks/Find visible at all sizes); `0` split issues (`focus_split` horizontal at `> 1000`, vertical otherwise).
+- **Horizontal overflow**: `41/42` clean on first pass. The 1 flagged item (`dark 680x720 Ready`, `upper=1004.0, page_size=680.0`) occurred immediately after shrinking from `light 1366x768 Settings`; a focused re-check after the resize transition settled confirmed `orient=vertical`, `upper=680.0`, `page=680.0` (`0` overflow).
+- **Accessible `Alt+E`**: `12/12` passed on Active and Paused across both palettes and all 3 sizes (`visible=True`, `a11y_name="Emergency stop"`, `handled=True`, `focused=True`). On Break (`6/6`), `emergency_btn` is hidden and `Alt+E` returns `False` by design (`ui.py:1932`, `ui.py:2791`).
+- **Unverified**: native COSMIC desktop checks, 150% native scaling, live OS appearance switches, sleep/wake, midnight rollover, anonymized visual screenshots and the optional personal experiment remain unchecked.
 
 ### Release checks for the implementer
 
