@@ -102,6 +102,11 @@ class UiSmokeTests(unittest.TestCase):
             for bg in ('page', 'surface'):
                 ring_r = ratio(ui._COLORS['ring'][idx], ui._COLORS[bg][idx])
                 self.assertGreaterEqual(ring_r, 3.0, f'{mode} ring on {bg}: {ring_r:.2f}:1')
+                edge_r = ratio(ui._COLORS['edge'][idx], ui._COLORS[bg][idx])
+                self.assertGreaterEqual(edge_r, 3.0, f'{mode} edge on {bg}: {edge_r:.2f}:1')
+            for boundary in ('danger_edge', 'rest_edge'):
+                b_r = ratio(ui._COLORS[boundary][idx], ui._COLORS['surface'][idx])
+                self.assertGreaterEqual(b_r, 3.0, f'{mode} {boundary} on surface: {b_r:.2f}:1')
 
     def test_theme_provider_single_registration_and_os_override(self):
         if not Gtk.init_check([])[0]:
@@ -1980,6 +1985,162 @@ class UiSmokeTests(unittest.TestCase):
                 self.assertEqual(len(academics.all_courses(app.db)), 1)
                 self.assertEqual(len(academics.list_slots(app.db, cid)), 1)
                 self.assertTrue(core.config(root / 'conf')['schedule'])
+            finally:
+                win.destroy()
+                app.db.close()
+
+    def test_ticket_h_secondary_pages_responsive_and_keyboard(self):
+        from unittest import mock
+        ok, _ = Gtk.init_check([])
+        if not ok:
+            self.skipTest('No graphical display available')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = desk.App(
+                conf_dir=root / 'conf',
+                data_dir=root / 'data',
+                run_dir=root / 'run',
+                guard_fn=lambda *_a, **_k: {'end': 0, 'domains': []},
+                enable_tray=False,
+                enable_desktop=False,
+                enable_timer=False,
+            )
+            app.desktop = FakeDesktop()
+            now = dt.datetime.now().replace(second=0, microsecond=0)
+            today = now.date()
+            gid = goals.save(app.db, 'Algorithms Practice', 'weekly', 'minutes', 180, today=today)
+            cid = academics.save_course(
+                app.db, 'Algorithms and Data Structures With A Long Title', code='CS 213',
+                room='LC 202', start_day=today.isoformat(), today=today,
+            )
+            academics.save_slot(app.db, cid, today.weekday(), '23:30', '23:55', kind='Lecture', room='LC 202')
+            aid = academics.save_assessment(
+                app.db, cid, 'Midterm Exam', kind='Exam',
+                due_day=(today + dt.timedelta(days=3)).isoformat(), due_time='15:00',
+            )
+            prep_wid = academics.create_prep_task(app.db, aid)
+            goal_wid = worklog.create(app.db, 'Solve graph problem', 'research', goal_id=gid)
+            worklog.update(app.db, goal_wid, action='Write BFS traversal')
+            win = ui.DashboardWindow(app)
+            def drain():
+                while Gtk.events_pending():
+                    Gtk.main_iteration()
+            try:
+                self.assertEqual(ui.NAV_TAB_ORDER, (0, 6, 7, 8, 5, 2, 3, 1, 4))
+                self.assertEqual(win.notebook.get_n_pages(), 10)
+                self.assertTrue(win.palette_btn.get_accessible().get_name())
+
+                def collect_texts(widget):
+                    out = []
+                    if isinstance(widget, Gtk.Label):
+                        out.append(widget.get_text())
+                    elif isinstance(widget, Gtk.Button):
+                        lbl = widget.get_label()
+                        if lbl:
+                            out.append(lbl)
+                    if isinstance(widget, Gtk.Container):
+                        for ch in widget.get_children():
+                            out.extend(collect_texts(ch))
+                    return out
+
+                def wait_for_allocation(width, height, timeout=2.0):
+                    win.notebook.set_current_page(0)
+                    win.resize(width, height)
+                    deadline = time.monotonic() + timeout
+                    display = Gdk.Display.get_default()
+                    while time.monotonic() < deadline:
+                        if display is not None:
+                            display.sync()
+                        drain()
+                        cur_w, cur_h = win.get_size()
+                        alloc_w = win.get_allocated_width()
+                        scroll_w = win.focus_scroll.get_allocated_width()
+                        if (
+                            (cur_w, cur_h) == (width, height)
+                            and abs(alloc_w - width) <= 24
+                            and abs(scroll_w - width) <= 24
+                        ):
+                            drain()
+                            return
+                        time.sleep(0.01)
+                    self.fail(
+                        f'Window did not reach allocation {width}x{height} '
+                        f'(size={win.get_size()}, alloc={win.get_allocated_width()}x{win.get_allocated_height()}, '
+                        f'scroll_w={win.focus_scroll.get_allocated_width()})'
+                    )
+
+                for theme in ('light', 'dark'):
+                    ui.refresh_style(theme, force=True)
+                    for width, height in ((680, 720), (1024, 768), (1366, 768)):
+                        wait_for_allocation(width, height)
+                        compact = width < 760
+                        self.assertEqual(win.more_nav.get_visible(), compact)
+                        for nav_page in (0, 9, 8):
+                            self.assertTrue(win.nav_buttons[nav_page].get_visible())
+                        self.assertTrue(win.palette_btn.get_visible())
+                        self.assertEqual(win.emergency_btn.get_visible(), bool(app.state))
+                        if width > 1000:
+                            self.assertEqual(win.focus_split.get_orientation(), Gtk.Orientation.HORIZONTAL)
+                        else:
+                            self.assertEqual(win.focus_split.get_orientation(), Gtk.Orientation.VERTICAL)
+                        h_adj = win.focus_scroll.get_hadjustment()
+                        self.assertLessEqual(h_adj.get_upper(), h_adj.get_page_size() + 1)
+
+                # Goals shows weekly progress, remaining target, and next linked task
+                win.notebook.set_current_page(5)
+                drain()
+                goal_texts = ' '.join(collect_texts(win.goals_page))
+                self.assertIn('Algorithms Practice', goal_texts)
+                self.assertIn('Solve graph problem', goal_texts)
+                self.assertIn('Open task', goal_texts)
+
+                # Classes shows next class, travel boundary, and relevant assessment
+                win.notebook.set_current_page(6)
+                drain()
+                class_texts = ' '.join(collect_texts(win.timetable_page))
+                self.assertIn('Next class', class_texts)
+                self.assertIn('Leave by', class_texts)
+                self.assertIn('Midterm Exam', class_texts)
+                self.assertIn('Open prep', class_texts)
+
+                # Courses opens the existing linked prep task
+                win.notebook.set_current_page(7)
+                drain()
+                course_texts = ' '.join(collect_texts(win.courses_page))
+                self.assertIn('Open prep task', course_texts)
+                self.assertTrue(prep_wid)
+
+                # Review separates sections and renders actionable error card on read failure
+                win.notebook.set_current_page(2)
+                drain()
+                review_texts = ' '.join(collect_texts(win.notebook.get_nth_page(2)))
+                for heading in ('Work results', 'Time & rhythm', 'Activity', 'Export JSON'):
+                    self.assertIn(heading, review_texts)
+                with mock.patch('ui.metrics', side_effect=RuntimeError('db busy')):
+                    win._refresh_insights()
+                    drain()
+                self.assertTrue(win.insights_error.get_visible())
+                self.assertIn('Retry', ' '.join(collect_texts(win.insights_error)))
+
+                # Goals error card on read failure
+                with mock.patch('goals.reports', side_effect=RuntimeError('goal read failed')):
+                    win.goals_page.refresh()
+                    drain()
+                self.assertIn('Retry', ' '.join(collect_texts(win.goals_page)))
+
+                # Keyboard: Alt+E focuses Emergency stop when protection is active
+                app.state = {'phase': 'focus', 'task': 'Test', 'profile': 'research',
+                             'start': int(now.timestamp()), 'end': int(now.timestamp()) + 600,
+                             'seconds': 600, 'work_id': goal_wid}
+                win.emergency_btn.set_visible(True)
+                win.notebook.set_current_page(0)
+                drain()
+                ev = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+                ev.keyval = Gdk.KEY_e
+                ev.state = Gdk.ModifierType.MOD1_MASK
+                self.assertTrue(win._on_key_press(win, ev))
+                self.assertIs(win.get_focus(), win.emergency_btn)
+                app.state = {}
             finally:
                 win.destroy()
                 app.db.close()

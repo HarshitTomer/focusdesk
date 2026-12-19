@@ -60,7 +60,7 @@ _COLORS = {
     'text': ('#252943', '#eff0ff'),
     'muted': ('#575d75', '#c2c6df'),
     'line': ('#dfe0ec', '#454961'),
-    'edge': ('#c6c6dd', '#686e8b'),
+    'edge': ('#7d809c', '#757b99'),
     'field': ('#fafafd', '#1e2130'),
     'soft': ('#f1f2f7', '#31354b'),
     'tint': ('#ebe9ff', '#423b6a'),
@@ -69,10 +69,10 @@ _COLORS = {
     'warning_bg': ('#fff1da', '#543921'),
     'danger': ('#99273e', '#ffc1ce'),
     'danger_bg': ('#ffe8e7', '#542b40'),
-    'danger_edge': ('#efc6ce', '#8e526c'),
+    'danger_edge': ('#bd687b', '#a56681'),
     'rest': ('#106656', '#94ebcc'),
     'rest_bg': ('#e1f5ef', '#193f3c'),
-    'rest_edge': ('#a7d9cc', '#42887b'),
+    'rest_edge': ('#5b9687', '#42887b'),
     'track': ('#e5e5f5', '#414761'),
     'ring': ('#5645bd', '#bcb1ff'),
     'selection': ('#594aca', '#594aca'),
@@ -127,8 +127,9 @@ label { color: @fd_text; text-shadow: none; }
 .fd-section-row { border-top: 1px solid @fd_line; padding: 3px 0; }
 .fd-row { padding: 9px 4px; border-top: 1px solid @fd_line; }
 .fd-note-box { background-color: @fd_tint; border-radius: 10px; padding: 12px; color: @fd_accent; }
-.fd-timer { font-family: "Fira Mono", monospace; font-size: 30px; color: @fd_text; font-weight: 500; }
-.fd-kpi-value { font-size: 21px; font-weight: 600; color: @fd_accent; }
+.fd-timer { font-family: "Fira Mono", monospace; font-size: 30px; color: @fd_text; font-weight: 500;
+    font-feature-settings: "tnum"; }
+.fd-kpi-value { font-size: 21px; font-weight: 600; color: @fd_accent; font-feature-settings: "tnum"; }
 .fd-badge { font-size: 12px; color: @fd_muted; font-weight: 600; padding: 4px 9px;
     background: @fd_soft; border-radius: 9px; }
 .fd-badge.fd-badge-focus { background: @fd_tint; }
@@ -140,7 +141,7 @@ label { color: @fd_text; text-shadow: none; }
 .fd-nav { padding: 3px; background: @fd_soft; border-radius: 11px; }
 .fd-subnav { padding: 8px; }
 button, button.text-button {
-    border: 1px solid @fd_line;
+    border: 1px solid @fd_edge;
     background: @fd_surface;
     color: @fd_text;
     border-radius: 9px;
@@ -152,10 +153,11 @@ button, button.text-button {
     box-shadow: none;
 }
 button label { color: inherit; }
-button:hover, button.text-button:hover { background: @fd_soft; color: @fd_accent; border-color: @fd_edge; }
+button:hover, button.text-button:hover { background: @fd_soft; color: @fd_accent; border-color: @fd_accent; }
 button:active { background: @fd_tint; }
 button:disabled { color: @fd_disabled; background: @fd_disabled_bg; border-color: @fd_line; }
-button:focus, checkbutton:focus, expander:focus, notebook tab:focus {
+button:focus, checkbutton:focus, expander:focus, notebook tab:focus,
+combobox button:focus, menubutton:focus, list row:focus, listbox row:focus {
     outline: 2px solid @fd_ring; outline-offset: -3px;
 }
 button.suggested-action:focus, .fd-mini-timer button:focus { outline-color: white; }
@@ -173,7 +175,8 @@ button.fd-options { background: @fd_soft; border-color: @fd_edge; color: @fd_acc
 button.fd-options:hover, button.fd-options:checked { background: @fd_tint; border-color: @fd_edge; }
 .fd-dayline { background: @fd_soft; border-radius: 8px; padding: 2px 8px; margin-bottom: 4px; }
 .fd-focus-summary { background: @fd_soft; border-radius: 10px; padding: 8px 12px; }
-.fd-focus-clock { font-family: "Fira Mono", monospace; font-size: 14px; font-weight: 600; color: @fd_text; }
+.fd-focus-clock { font-family: "Fira Mono", monospace; font-size: 14px; font-weight: 600; color: @fd_text;
+    font-feature-settings: "tnum"; }
 .fd-focus-primary { border-color: @fd_edge; }
 .fd-focus-title { color: @fd_text; font-size: 20px; font-weight: 700; }
 .fd-focus-alert { background: @fd_warning_bg; border: 1px solid @fd_warning; border-radius: 10px; padding: 8px 12px; }
@@ -184,14 +187,16 @@ button.fd-options:hover, button.fd-options:checked { background: @fd_tint; borde
 .fd-suggestions .fd-row .fd-goal-line { color: @fd_text; font-weight: 600; }
 .fd-hero-break button:disabled { background: transparent; color: @fd_muted; border-color: transparent; }
 .fd-error { color: @fd_danger; font-size: 13px; }
+.fd-error-card { background: @fd_danger_bg; border: 1px solid @fd_danger_edge; border-radius: 10px; padding: 12px; }
+.fd-error-card label { color: @fd_danger; }
 .fd-goal-line { color: @fd_accent; font-weight: 500; }
 .fd-day-item { background: @fd_surface; border: 1px solid @fd_line; border-left: 4px solid @fd_edge;
                border-radius: 10px; padding: 10px 12px; }
 .fd-day-current { background: @fd_rest_bg; border-left-color: #20836c; }
 .fd-day-gap { border: 1px dashed @fd_edge; border-radius: 10px; padding: 6px 12px; }
-.fd-day-time { min-width: 68px; }
+.fd-day-time { min-width: 68px; font-feature-settings: "tnum"; }
 .fd-task-row { padding: 9px 6px; border-top: 1px solid @fd_line; }
-.fd-time-col { min-width: 96px; }
+.fd-time-col { min-width: 96px; font-feature-settings: "tnum"; }
 .fd-time-col .fd-goal-line { color: @fd_text; font-weight: 600; font-size: 13px; }
 .fd-task-current { background: @fd_rest_bg; border-left: 3px solid @fd_rest_edge; border-radius: 6px; padding-left: 9px; }
 .fd-task-warn { background: @fd_warning_bg; border-left: 3px solid @fd_warning; border-radius: 6px; padding-left: 9px; }
@@ -222,7 +227,7 @@ button.destructive-action { background: @fd_danger_bg; color: @fd_danger; border
 button.destructive-action:hover { background: @fd_danger_bg; color: @fd_danger; }
 button.destructive-action:disabled { color: @fd_disabled; background: @fd_disabled_bg; border-color: @fd_line; }
 entry, spinbutton, textview, combobox button {
-    background: @fd_field; color: @fd_text; border: 1px solid @fd_line;
+    background: @fd_field; color: @fd_text; border: 1px solid @fd_edge;
     border-radius: 9px; padding: 6px 10px; min-height: 27px;
     caret-color: @fd_ring; box-shadow: none;
 }
@@ -299,7 +304,7 @@ list, listbox { background-color: @fd_surface; color: @fd_text; }
 .fd-palette-row:selected, .fd-palette-row:selected label { background: @fd_selection; color: white; }
 .fd-palette-kind { background: @fd_tint; color: @fd_accent; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 600; }
 .fd-palette-row:selected .fd-palette-kind { background: rgba(0,0,0,0.10); color: white; }
-.fd-tt-time { font-size: 12px; color: @fd_muted; padding: 6px; }
+.fd-tt-time { font-size: 12px; color: @fd_muted; padding: 6px; font-feature-settings: "tnum"; }
 .fd-tt-lunch { background: @fd_warning_bg; border-radius: 8px; padding: 6px 10px; color: @fd_warning; font-weight: 600; }
 button.fd-tt-empty { background: @fd_field; border: 1px dashed @fd_line; border-radius: 8px; min-height: 60px; color: @fd_muted; }
 button.fd-tt-empty:hover { background: @fd_soft; border-color: @fd_edge; color: @fd_accent; }
@@ -1012,10 +1017,24 @@ class DashboardWindow(Gtk.Window):
         self.focus_scroll = scroll
 
         def center_content(_, allocation):
-            gutter = max(0, (allocation.width - 850) // 2)
+            wide = allocation.width > 1000
+            max_w = 1080 if wide else 850
+            gutter = max(0, (allocation.width - max_w) // 2)
             if box.get_margin_start() != gutter:
                 box.set_margin_start(gutter)
                 box.set_margin_end(gutter)
+            desired = Gtk.Orientation.HORIZONTAL if wide else Gtk.Orientation.VERTICAL
+            if self.focus_split.get_orientation() != desired:
+                self.focus_split.set_orientation(desired)
+                self.focus_split.set_spacing(12 if wide else 10)
+                if wide:
+                    self.focus_later_box.set_size_request(320, -1)
+                    self.focus_later_box.set_hexpand(False)
+                    self.focus_primary_box.set_hexpand(True)
+                else:
+                    self.focus_later_box.set_size_request(-1, -1)
+                    self.focus_later_box.set_hexpand(True)
+                    self.focus_primary_box.set_hexpand(True)
         scroll.connect('size-allocate', center_content)
 
         # 1. Ready Hero Box
@@ -1042,13 +1061,17 @@ class DashboardWindow(Gtk.Window):
         self.focus_alert_box.set_no_show_all(True)
         self.focus_dashboard_box.pack_start(self.focus_alert_box, False, False, 0)
 
+        self.focus_split = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.focus_primary_box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), 'fd-card')
         self.focus_primary_box.get_style_context().add_class('fd-focus-primary')
-        self.focus_dashboard_box.pack_start(self.focus_primary_box, False, False, 0)
+        self.focus_primary_box.set_valign(Gtk.Align.START)
+        self.focus_split.pack_start(self.focus_primary_box, True, True, 0)
 
         self.focus_later_box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 'fd-card')
         self.focus_later_box.get_style_context().add_class('fd-compact')
-        self.focus_dashboard_box.pack_start(self.focus_later_box, False, False, 0)
+        self.focus_later_box.set_valign(Gtk.Align.START)
+        self.focus_split.pack_start(self.focus_later_box, False, True, 0)
+        self.focus_dashboard_box.pack_start(self.focus_split, False, False, 0)
 
         self.focus_quick_row = styled(Gtk.Box(spacing=8), 'fd-focus-actions')
         self.focus_new_btn = make_button('+ New task', self._capture_task, 'fd-pill')
@@ -1476,24 +1499,43 @@ class DashboardWindow(Gtk.Window):
         adv_head.get_style_context().add_class('fd-section')
         adv_card.pack_start(adv_head, False, False, 0)
 
-        num_row = Gtk.Box(spacing=10)
-        num_row.pack_start(Gtk.Label(label='Idle (min):', xalign=0), False, False, 0)
+        num_row = Gtk.FlowBox()
+        num_row.set_selection_mode(Gtk.SelectionMode.NONE)
+        num_row.set_max_children_per_line(3)
+        num_row.set_min_children_per_line(1)
+        num_row.set_column_spacing(10)
+        num_row.set_row_spacing(6)
         self.idle_spin = Gtk.SpinButton.new_with_range(1, 30, 1)
         self.idle_spin.set_value(self.app.cfg.get('idle_minutes', 3))
-        num_row.pack_start(self.idle_spin, False, False, 0)
+        self.idle_spin.get_accessible().set_name('Idle minutes')
+        idle_box = Gtk.Box(spacing=6)
+        idle_box.pack_start(Gtk.Label(label='Idle (min):', xalign=0), False, False, 0)
+        idle_box.pack_start(self.idle_spin, False, False, 0)
+        num_row.add(idle_box)
 
-        num_row.pack_start(Gtk.Label(label='Daily goal (min):', xalign=0), False, False, 0)
         self.daily_goal_spin = Gtk.SpinButton.new_with_range(15, 600, 15)
         self.daily_goal_spin.set_value(self.app.cfg.get('daily_goal_minutes', 120))
-        num_row.pack_start(self.daily_goal_spin, False, False, 0)
+        self.daily_goal_spin.get_accessible().set_name('Daily goal minutes')
+        goal_box = Gtk.Box(spacing=6)
+        goal_box.pack_start(Gtk.Label(label='Daily goal (min):', xalign=0), False, False, 0)
+        goal_box.pack_start(self.daily_goal_spin, False, False, 0)
+        num_row.add(goal_box)
 
-        num_row.pack_start(Gtk.Label(label='Early exit delay (s):', xalign=0), False, False, 0)
         self.cooldown_spin = Gtk.SpinButton.new_with_range(0, 30, 1)
         self.cooldown_spin.set_value(self.app.cfg.get('stop_cooldown_seconds', core.BASE['stop_cooldown_seconds']))
-        num_row.pack_start(self.cooldown_spin, False, False, 0)
+        self.cooldown_spin.get_accessible().set_name('Early exit delay seconds')
+        cool_box = Gtk.Box(spacing=6)
+        cool_box.pack_start(Gtk.Label(label='Early exit delay (s):', xalign=0), False, False, 0)
+        cool_box.pack_start(self.cooldown_spin, False, False, 0)
+        num_row.add(cool_box)
         adv_card.pack_start(num_row, False, False, 0)
 
-        nudge_row = Gtk.Box(spacing=10)
+        nudge_row = Gtk.FlowBox()
+        nudge_row.set_selection_mode(Gtk.SelectionMode.NONE)
+        nudge_row.set_max_children_per_line(3)
+        nudge_row.set_min_children_per_line(1)
+        nudge_row.set_column_spacing(10)
+        nudge_row.set_row_spacing(4)
         self.halfway_chk = Gtk.CheckButton(label='Halfway checkpoint')
         self.halfway_chk.set_active(self.app.cfg.get('halfway_nudge', core.BASE['halfway_nudge']))
         self.winddown_chk = Gtk.CheckButton(label='5m wind-down')
@@ -1501,7 +1543,7 @@ class DashboardWindow(Gtk.Window):
         self.drift_chk = Gtk.CheckButton(label='Rapid-switching drift alerts')
         self.drift_chk.set_active(self.app.cfg.get('drift_alerts', core.BASE['drift_alerts']))
         for chk in (self.halfway_chk, self.winddown_chk, self.drift_chk):
-            nudge_row.pack_start(chk, False, False, 0)
+            nudge_row.add(chk)
         adv_card.pack_start(nudge_row, False, False, 0)
         self.overlay_chk = Gtk.CheckButton(label='Centered focus transitions, breaks, invitations and drift checks')
         adv_card.pack_start(self.overlay_chk, False, False, 0)
@@ -1607,15 +1649,27 @@ class DashboardWindow(Gtk.Window):
     def _build_insights_tab(self):
         scroll, box = self._scrolled_tab()
 
+        self.insights_error = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 'fd-error-card')
+        self.insights_error.set_no_show_all(True)
+        box.pack_start(self.insights_error, False, False, 0)
+
         top_bar = Gtk.Box(spacing=8)
+        top_bar.pack_start(styled(Gtk.Label(label='Review', xalign=0), 'fd-title'), True, True, 0)
         self.period_btns = {}
         for days, label in ((1, 'Today'), (7, '7 Days'), (30, '30 Days')):
             btn = make_button(label, lambda d=days: self._set_insights_days(d), 'fd-pill')
+            btn.get_accessible().set_name(f'Review period: {label}')
             self.period_btns[days] = btn
             top_bar.pack_start(btn, False, False, 0)
         box.pack_start(top_bar, False, False, 0)
 
-        kpi_grid = Gtk.Box(spacing=8, homogeneous=True)
+        kpi_grid = Gtk.FlowBox()
+        kpi_grid.set_selection_mode(Gtk.SelectionMode.NONE)
+        kpi_grid.set_homogeneous(True)
+        kpi_grid.set_min_children_per_line(2)
+        kpi_grid.set_max_children_per_line(5)
+        kpi_grid.set_column_spacing(8)
+        kpi_grid.set_row_spacing(8)
         self.kpi_labels = {}
         for key, title in (
             ('results', 'Results done'),
@@ -1634,8 +1688,13 @@ class DashboardWindow(Gtk.Window):
             card.pack_start(val, False, False, 0)
             card.pack_start(lbl, False, False, 0)
             self.kpi_labels[key] = val
-            kpi_grid.pack_start(card, True, True, 0)
+            kpi_grid.add(card)
         box.pack_start(kpi_grid, False, False, 0)
+
+        results_head = Gtk.Box(spacing=8)
+        results_head.pack_start(styled(Gtk.Label(label='Work results', xalign=0), 'fd-section'), True, True, 0)
+        results_head.pack_end(make_button('Open log', lambda: self.notebook.set_current_page(3), 'fd-mini'), False, False, 0)
+        box.pack_start(results_head, False, False, 0)
 
         self.outcome_summary = Gtk.Label(xalign=0, wrap=True)
         self.outcome_summary.get_style_context().add_class('fd-note-box')
@@ -1653,6 +1712,8 @@ class DashboardWindow(Gtk.Window):
         history = Gtk.Expander(label='Work log')
         history.add(self.history_box)
         box.pack_start(history, False, False, 0)
+
+        box.pack_start(styled(Gtk.Label(label='Time & rhythm', xalign=0), 'fd-section'), False, False, 0)
         self.rhythm_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.rhythm_card.get_style_context().add_class('fd-card')
         box.pack_start(self.rhythm_card, False, False, 0)
@@ -1661,6 +1722,7 @@ class DashboardWindow(Gtk.Window):
         self.coaching_label.get_style_context().add_class('fd-note-box')
         box.pack_start(self.coaching_label, False, False, 0)
 
+        box.pack_start(styled(Gtk.Label(label='Activity', xalign=0), 'fd-section'), False, False, 0)
         self.apps_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.apps_card.get_style_context().add_class('fd-card')
         breakdown = Gtk.Expander(label='Apps and websites')
@@ -1679,7 +1741,9 @@ class DashboardWindow(Gtk.Window):
         sessions.add(self.sessions_card)
         box.pack_start(sessions, False, False, 0)
         data_actions = Gtk.Box(spacing=8)
-        data_actions.pack_start(make_button('Export JSON', self._export_json), False, False, 0)
+        export_btn = make_button('Export JSON', self._export_json)
+        export_btn.get_accessible().set_name('Export work history JSON')
+        data_actions.pack_start(export_btn, False, False, 0)
         box.pack_start(data_actions, False, False, 0)
 
         return scroll
@@ -4921,10 +4985,22 @@ class DashboardWindow(Gtk.Window):
             else:
                 ctx.remove_class('fd-pill-active')
 
-        data = metrics(self.app.db, days=self.insights_days)
+        clear_children(self.insights_error)
+        self.insights_error.hide()
+        try:
+            data = metrics(self.app.db, days=self.insights_days)
+            items = worklog.list_work(self.app.db, data['since'])
+        except Exception as exc:
+            err = Gtk.Label(label=f'Could not load review data: {exc}', xalign=0, wrap=True)
+            retry = make_button('Retry', self._refresh_insights, 'fd-pill')
+            self.insights_error.pack_start(err, False, False, 0)
+            self.insights_error.pack_start(retry, False, False, 0)
+            err.show()
+            retry.show()
+            self.insights_error.show()
+            return
         self.kpi_labels['focus'].set_text(format_duration(data['focus_seconds']))
         self.kpi_labels['sessions'].set_text(f"{data['completed_sessions']} / {data['total_sessions']}")
-        items = worklog.list_work(self.app.db, data['since'])
         self.kpi_labels['results'].set_text(str(sum(w['outcome'] == 'Done' for w in items)))
         self.outcome_summary.set_text(worklog.summary(self.app.db, data['since']))
         self._refresh_workload_radar(data['since'])

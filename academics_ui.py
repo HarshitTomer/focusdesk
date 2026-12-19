@@ -264,6 +264,41 @@ class TimetablePage(Gtk.ScrolledWindow):
 
         now = dt.datetime.now()
         if self.week_offset == 0:
+            overview = academics.next_class_overview(
+                self.db,
+                now=now,
+                buffer_minutes=self.app.cfg.get('class_buffer_minutes', academics.CLASS_BUFFER_MINUTES),
+            )
+            if overview['next_class'] or overview['relevant_assessment']:
+                summary_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                summary_card.get_style_context().add_class('fd-card')
+                summary_card.get_style_context().add_class('fd-compact')
+                nxt = overview['next_class']
+                if nxt:
+                    occ_day = dt.date.fromisoformat(nxt['day'])
+                    day_lbl = 'Today' if occ_day == today else ('Tomorrow' if occ_day == today + dt.timedelta(days=1) else occ_day.strftime('%a %d %b'))
+                    room = f" · {nxt['room']}" if nxt.get('room') else ''
+                    leave_txt = ''
+                    if overview['leave_by'] is not None:
+                        leave_txt = f" · Leave by {overview['leave_by'].strftime('%H:%M')} ({overview['travel_minutes']}m travel)"
+                    summary_card.pack_start(
+                        label(f"Next class · {day_lbl} {nxt['start_time']}–{nxt['end_time']} · {nxt['label']}{room}{leave_txt}", 'fd-goal-line'),
+                        False, False, 0,
+                    )
+                rel = overview['relevant_assessment']
+                if rel:
+                    assess_row = Gtk.Box(spacing=8)
+                    due_txt = rel['due_day'] + (f" {rel['due_time']}" if rel.get('due_time') else '')
+                    assess_row.pack_start(
+                        label(f"Upcoming assessment · {rel['course_short']} · {rel['title']} · Due {due_txt}", 'fd-muted'),
+                        True, True, 0,
+                    )
+                    if rel.get('work_id'):
+                        prep_btn = button('Open prep', lambda wid=rel['work_id']: self.win.tasks_page.reveal_task(wid), 'fd-mini')
+                        prep_btn.get_accessible().set_name(f"Open prep task for {rel['title']}")
+                        assess_row.pack_end(prep_btn, False, False, 0)
+                    summary_card.pack_start(assess_row, False, False, 0)
+                self.box.pack_start(summary_card, False, False, 0)
             unmarked = academics.unmarked_classes(self.db, now=now)
             self._outstanding = {self._occ_key(o): i for i, o in enumerate(unmarked)}
             if unmarked:
@@ -1007,6 +1042,7 @@ class CoursesPage(Gtk.ScrolledWindow):
             self.box.pack_start(label(' · '.join(parts), 'fd-note-box'), False, False, 0)
 
         items = past if self.show_archived else active
+        prep_tasks = {} if self.show_archived else academics.course_prep_tasks(self.db)
         if not items:
             empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             empty.get_style_context().add_class('fd-card')
@@ -1015,7 +1051,7 @@ class CoursesPage(Gtk.ScrolledWindow):
             self.box.pack_start(empty, False, False, 0)
         self.course_cards = {}
         for c in items:
-            card = self._card(c)
+            card = self._card(c, prep_task=prep_tasks.get(c['id']))
             self.course_cards[c['id']] = card
             self.box.pack_start(card, False, False, 0)
         self.box.show_all()
@@ -1037,7 +1073,7 @@ class CoursesPage(Gtk.ScrolledWindow):
         self.show_archived = not self.show_archived
         self.refresh()
 
-    def _card(self, c):
+    def _card(self, c, prep_task=None):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card.get_style_context().add_class('fd-card')
         top = Gtk.Box(spacing=6)
@@ -1048,8 +1084,14 @@ class CoursesPage(Gtk.ScrolledWindow):
             badge.get_style_context().add_class('fd-palette-kind')
             title_box.pack_start(badge, False, False, 0)
         top.pack_start(title_box, True, True, 0)
-        top.pack_end(button('Edit', lambda x=c: self.edit_course(x)), False, False, 0)
+        edit_btn = button('Edit', lambda x=c: self.edit_course(x))
+        edit_btn.get_accessible().set_name(f"Edit course {c['short']}")
+        top.pack_end(edit_btn, False, False, 0)
         if not c['archived']:
+            if prep_task:
+                prep_btn = button('Open prep task', lambda wid=prep_task['id']: self.win.tasks_page.reveal_task(wid), 'fd-mini')
+                prep_btn.get_accessible().set_name(f"Open prep task {prep_task['task']} for {c['short']}")
+                top.pack_end(prep_btn, False, False, 0)
             top.pack_end(button('+ Add class', lambda x=c: self._add_slot_for(x), 'fd-plain'), False, False, 0)
             if not self.app.state:
                 nxt = c['topic_summary']['next_topic']

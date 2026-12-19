@@ -114,9 +114,19 @@ class GoalsPage(Gtk.ScrolledWindow):
         self.last_update = time.time()
         for child in self.box.get_children():
             child.destroy()
-        reports = goals.reports(self.db)
-        active = [g for g in reports if g['current']]
-        past = [g for g in reports if not g['current']]
+        try:
+            reports = goals.reports(self.db)
+            active = [g for g in reports if g['current']]
+            past = [g for g in reports if not g['current']]
+            next_tasks = goals.next_linked_tasks(self.db, [g['id'] for g in active])
+        except Exception as exc:
+            err = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            err.get_style_context().add_class('fd-error-card')
+            err.add(label(f'Could not load goals: {exc}', 'fd-error'))
+            err.pack_start(button('Retry', self.refresh, 'fd-pill'), False, False, 0)
+            self.box.pack_start(err, False, False, 0)
+            self.box.show_all()
+            return
         top = Gtk.Box(spacing=8)
         top.pack_start(label('Goals', 'fd-title'), True, True, 0)
         if past:
@@ -148,7 +158,7 @@ class GoalsPage(Gtk.ScrolledWindow):
                        'No targets left for today. Extra work still counts.')
             self.box.pack_start(label(caption, 'fd-note-box'), False, False, 0)
         for g in (past if self.show_archived else active):
-            self.box.pack_start(self.card(g), False, False, 0)
+            self.box.pack_start(self.card(g, next_task=next_tasks.get(g['id'])), False, False, 0)
         self.box.show_all()
 
     def _toggle_past(self):
@@ -159,18 +169,26 @@ class GoalsPage(Gtk.ScrolledWindow):
         self.show_templates = not self.show_templates
         self.refresh()
 
-    def card(self, g):
+    def card(self, g, next_task=None):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.get_style_context().add_class('fd-card')
         top = Gtk.Box(spacing=6)
         top.pack_start(label(g['name'], 'fd-section'), True, True, 0)
-        top.pack_end(button('Edit', lambda: self.edit(g)), False, False, 0)
+        edit_btn = button('Edit', lambda: self.edit(g))
+        edit_btn.get_accessible().set_name(f"Edit goal {g['name']}")
+        top.pack_end(edit_btn, False, False, 0)
         if g['current']:
-            top.pack_end(button('Log work', lambda: self.win._work_dialog(goal=g)), False, False, 0)
+            log_btn = button('Log work', lambda: self.win._work_dialog(goal=g))
+            log_btn.get_accessible().set_name(f"Log work for {g['name']}")
+            top.pack_end(log_btn, False, False, 0)
             if not self.app.state:
-                top.pack_end(button('Start 10 min', lambda: self.win.start_goal(g), 'fd-pill-active'), False, False, 0)
+                start_btn = button('Start 10 min', lambda: self.win.start_goal(g), 'fd-pill-active')
+                start_btn.get_accessible().set_name(f"Start 10 min for {g['name']}")
+                top.pack_end(start_btn, False, False, 0)
                 if g['unit'] == 'results' and not g['met']:
-                    top.pack_end(button('Mark done', lambda: self.check_in(g), 'suggested-action'), False, False, 0)
+                    done_btn = button('Mark done', lambda: self.check_in(g), 'suggested-action')
+                    done_btn.get_accessible().set_name(f"Mark goal {g['name']} done")
+                    top.pack_end(done_btn, False, False, 0)
         box.pack_start(top, False, False, 0)
         daily = g['period'] == 'daily'
         result_unit = 'result' if g['target'] == 1 else 'results'
@@ -209,6 +227,23 @@ class GoalsPage(Gtk.ScrolledWindow):
             grid.pack_start(day, True, True, 0)
         box.add(grid)
         box.add(label(schedule))
+        if next_task:
+            task_row = Gtk.Box(spacing=8)
+            task_row.get_style_context().add_class('fd-row')
+            meta = f"Next task · {next_task['task']}"
+            if next_task.get('next_due'):
+                when = dt.datetime.fromtimestamp(next_task['next_due']).strftime('%a %d %b, %H:%M')
+                meta += f' · Scheduled {when}'
+            elif next_task.get('due_at'):
+                when = dt.datetime.fromtimestamp(next_task['due_at']).strftime('%a %d %b')
+                meta += f' · Due {when}'
+            if (next_task.get('waiting_on') or '').strip():
+                meta += f" · Waiting on {next_task['waiting_on']}"
+            task_row.pack_start(label(meta, 'fd-goal-line'), True, True, 0)
+            open_btn = button('Open task', lambda wid=next_task['id']: self.win.tasks_page.reveal_task(wid), 'fd-mini')
+            open_btn.get_accessible().set_name(f"Open task {next_task['task']} for goal {g['name']}")
+            task_row.pack_end(open_btn, False, False, 0)
+            box.add(task_row)
         history = Gtk.Expander(label='History and unfinished work')
         history.connect('notify::expanded', self._history, g)
         box.add(history)
