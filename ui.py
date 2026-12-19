@@ -570,6 +570,7 @@ class DashboardWindow(Gtk.Window):
         self._day = dt.date.today()
         self._display_minute = int(time.time() // 60)
         self._dirty_pages = set()
+        self._unmarked_cache = None
         self._clients_due = 0
         self._next_up_drag_key = None
         self.get_style_context().add_class('fd-root')
@@ -1508,7 +1509,15 @@ class DashboardWindow(Gtk.Window):
     def _on_tab_switch(self, _notebook, _page, page_num):
         self.inline.hide()
         self._select_nav(page_num)
-        if page_num == 9 or page_num in self._dirty_pages:
+        if page_num == 9:
+            now_dt = dt.datetime.now()
+            if now_dt.date() != self._day:
+                self._dirty_pages.update((*NAV_TAB_ORDER, 9))
+            elif int(now_dt.timestamp() // 60) != self._display_minute:
+                self._dirty_pages.update((0, 2, 3, 5, 6, 7, 8, 9))
+            elif self.day_page.is_stale(now_dt):
+                self._dirty_pages.add(9)
+        if page_num in self._dirty_pages:
             self._refresh_page(page_num)
         elif page_num == 0:
             self._refresh_hero_dynamic()
@@ -1537,7 +1546,7 @@ class DashboardWindow(Gtk.Window):
             return
         if int(now // 60) != self._display_minute:
             self._display_minute = int(now // 60)
-            self._dirty_pages.update((0, 2, 3, 5, 6, 7, 8))
+            self._dirty_pages.update((0, 2, 3, 5, 6, 7, 8, 9))
             if page in (2, 3, 6, 8, 9) or (page == 0 and self.app.state.get('phase') == 'break'):
                 self._refresh_page(page)
             elif page == 0 and not self.app.state:
@@ -1561,8 +1570,9 @@ class DashboardWindow(Gtk.Window):
 
     def refresh_all(self):
         self._clients_due = 0
+        self._unmarked_cache = None
         self._refresh_header()
-        self._dirty_pages.update(NAV_TAB_ORDER)
+        self._dirty_pages.update((*NAV_TAB_ORDER, 9))
         page = self.notebook.get_current_page()
         if page != 0 and self._last_mode != self.app.state.get('phase', 'ready'):
             # A whole timer can pass while another page is visible.
@@ -1938,9 +1948,11 @@ class DashboardWindow(Gtk.Window):
         self._draft_id = draft_id
         self._offer_draft()
         self._filling_form = True
+        prev_mode = (self.selected_minutes, self.selected_profile)
         self.selected_minutes = self.app.cfg['minutes']
         self.selected_profile = item['profile'] if item else self.app.cfg['profile']
-        self._dirty_pages.add(8)
+        if (self.selected_minutes, self.selected_profile) != prev_mode:
+            self._dirty_pages.add(8)
         self.minutes_spin.set_value(self.selected_minutes)
         self.break_spin.set_value(self.app.cfg['break_minutes'])
         default = self.app.cfg['task'] if self._last_mode is None else ''
@@ -2016,13 +2028,17 @@ class DashboardWindow(Gtk.Window):
         self.min_browsers_toggle.set_visible(self.selected_profile == 'closed')
 
     def _set_duration(self, mins):
-        self.selected_minutes = mins
+        if mins != self.selected_minutes:
+            self.selected_minutes = mins
+            self._dirty_pages.add(8)  # Task start buttons display the chosen duration.
         self.minutes_spin.set_value(mins)
         self._sync_ready_pills()
 
     def _on_minutes_spin(self, spin):
-        self.selected_minutes = spin.get_value_as_int()
-        self._dirty_pages.add(8)  # Task start buttons display the chosen duration.
+        val = spin.get_value_as_int()
+        if val != self.selected_minutes:
+            self.selected_minutes = val
+            self._dirty_pages.add(8)  # Task start buttons display the chosen duration.
         self._sync_ready_pills()
 
     def _on_break_spin(self, spin):
@@ -2048,8 +2064,9 @@ class DashboardWindow(Gtk.Window):
         self.mode_hint.set_text(hint)
 
     def _set_profile(self, profile, *, remember=False):
-        self.selected_profile = profile
-        self._dirty_pages.add(8)
+        if profile != self.selected_profile:
+            self.selected_profile = profile
+            self._dirty_pages.add(8)
         if remember:
             self._queue_draft()
         if remember and profile != self.app.cfg['profile']:
@@ -3285,6 +3302,34 @@ class DashboardWindow(Gtk.Window):
         row.connect('drag-data-received', receive)
         return handle
 
+    def _unmarked_count(self, now_dt):
+        db = self.app.db
+        today = now_dt.date()
+        stamp = now_dt.timestamp()
+        gmtoff = time.localtime(stamp).tm_gmtoff
+        data_version = db.execute('PRAGMA data_version').fetchone()[0]
+        key = (db, db.total_changes, data_version, today, gmtoff)
+        cached = self._unmarked_cache
+        if cached is not None:
+            cached_key, cached_stamp, next_end_ts, count = cached
+            if cached_key == key and stamp >= cached_stamp and (next_end_ts is None or stamp < next_end_ts):
+                return count
+        count = len(academics.unmarked_classes(db, now_dt))
+        next_end_ts = None
+        courses = {c['id']: c for c in academics.all_courses(db, include_archived=False)}
+        if courses:
+            today_str = today.isoformat()
+            for occ in academics.day_classes(db, today, now=now_dt, include_cancelled=False):
+                course = courses.get(occ['course_id'])
+                if not course or occ['attendance_status']:
+                    continue
+                if today_str < (course['start_day'] or course['created']):
+                    continue
+                if occ['end_ts'] > stamp and (next_end_ts is None or occ['end_ts'] < next_end_ts):
+                    next_end_ts = occ['end_ts']
+        self._unmarked_cache = (key, stamp, next_end_ts, count)
+        return count
+
     def _refresh_today_card(self):
         if self._next_up_drag_key is not None:
             return
@@ -3307,7 +3352,7 @@ class DashboardWindow(Gtk.Window):
         if not self.app.state:
             now_dt = dt.datetime.now()
             fw = planning.suggestion_window(self.app.db, now_dt, self.app.cfg['schedule'], self.app.cfg.get('meals'), self.app.cfg.get('routine'))
-            unmarked_cls = academics.unmarked_classes(self.app.db, now_dt)
+            unmarked_count = self._unmarked_count(now_dt)
             parts = []
             fit_mins = None
             if fw and fw['in_class']:
@@ -3321,11 +3366,11 @@ class DashboardWindow(Gtk.Window):
                     fit_mins = fw['suggested_minutes']
                 else:
                     parts.append(f"{fw['next_label']} at {fw['next_time']} ({max(0, fw['gap_minutes'])}m)")
-            if parts or unmarked_cls:
+            if parts or unmarked_count:
                 if parts:
                     self.class_banner.pack_start(goal_ui.label('   ·   '.join(parts), 'fd-goal-line'), True, True, 0)
-                if unmarked_cls:
-                    caption = f"{len(unmarked_cls)} unmarked class{'es' if len(unmarked_cls) != 1 else ''}"
+                if unmarked_count:
+                    caption = f"{unmarked_count} unmarked class{'es' if unmarked_count != 1 else ''}"
                     review = make_button(caption, self.timetable_page.review_unmarked, 'fd-mini')
                     self.class_banner.pack_start(review, False, False, 0)
                 elif fw.get('in_class') or fw.get('boundary') == 'class':
@@ -3352,7 +3397,7 @@ class DashboardWindow(Gtk.Window):
                 self.next_up_box.add(alert)
             head = Gtk.Box(spacing=8)
             head.pack_start(styled(Gtk.Label(label='Next Up', xalign=0), 'fd-section'), True, True, 0)
-            if unmarked_cls and not parts:
+            if unmarked_count and not parts:
                 head.pack_start(self.class_banner, False, False, 0)
             if candidates:
                 if academics.fit_focus_minutes(fw, self.selected_minutes):

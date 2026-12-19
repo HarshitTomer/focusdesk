@@ -87,10 +87,16 @@ class DayPage(Gtk.Box):
         self.pack_start(self.scroll, True, True, 0)
         self.earlier = False
         self.gaps = []
+        self._render_key = None
 
     @property
     def day(self):
         return self.selected or dt.date.today()
+
+    def is_stale(self, now=None):
+        now = now or dt.datetime.now()
+        today = now.date()
+        return self._render_key != (self.db.total_changes, self.selected or today, today, int(now.timestamp() // 60))
 
     def navigate(self, offset):
         day = self.day + dt.timedelta(days=offset) if offset else dt.date.today()
@@ -162,6 +168,7 @@ class DayPage(Gtk.Box):
         self.flow.show_all()
         if replacement:
             replacement.grab_focus()
+        self._render_key = (self.db.total_changes, day, now.date(), int(now.timestamp() // 60))
 
     def row(self, event, now):
         start, end, kind = event['start'], event['end'], event['kind']
