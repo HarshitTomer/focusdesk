@@ -436,3 +436,146 @@ class WorkLogTests(unittest.TestCase):
         self.assertEqual(worklog.due_commitment(self.db, now)['id'], late)
         worklog.update(self.db, late, archived=True)
         self.assertIsNone(worklog.due_commitment(self.db, now))
+
+    def test_erase_counts_snapshot_scope_and_atomic_revalidation(self):
+        import sqlite3
+        import agenda
+        import planner
+
+        # Empty DB reports explicit zeroes with zero writes.
+        before_changes = self.db.total_changes
+        before_version = self.db.execute('PRAGMA data_version').fetchone()[0]
+        empty = worklog.erase_counts(self.db)
+        self.assertEqual(empty, {
+            'open_tasks': 0,
+            'all_tasks': 0,
+            'sessions': 0,
+            'goals': 0,
+            'assessments': 0,
+            'day_blocks': 0,
+            'planner_clients': 0,
+        })
+        self.assertEqual(self.db.total_changes, before_changes)
+        self.assertEqual(self.db.execute('PRAGMA data_version').fetchone()[0], before_version)
+
+        # Populate representative data across erased, reset, and retained tables.
+        today = dt.date(2026, 12, 19)
+        now_ts = int(dt.datetime.combine(today, dt.time(10, 0)).timestamp())
+        cid = academics.save_course(self.db, 'Systems', code='CS 301', today=today)
+        academics.save_slot(self.db, cid, 0, '09:00', '10:00')
+        tids = academics.add_topics_bulk(self.db, cid, 'Concurrency')
+        academics.cycle_topic_status(self.db, tids[0])
+        gid = goals.save(self.db, 'Weekly study', 'weekly', 'minutes', 120, today=today)
+        academics.ensure_course_goal(self.db, cid, weekly_minutes=120, today=today)
+        academics.save_assessment(self.db, cid, 'Midterm', due_day='2026-12-28')
+
+        open_wid = worklog.create(self.db, 'Open task', 'research', goal_id=gid, now=now_ts)
+        done_wid = worklog.create(self.db, 'Done task', 'research', now=now_ts)
+        worklog.update(self.db, done_wid, outcome='Done')
+        trashed_wid = worklog.create(self.db, 'Trashed task', 'research', now=now_ts)
+        worklog.trash_task(self.db, trashed_wid)
+        with self.db:
+            self.db.execute(
+                'INSERT INTO sessions(start, finish, task, profile, status, work_id) VALUES (?,?,?,?,?,?)',
+                (now_ts - 1800, now_ts - 600, 'Open task', 'research', 'completed', open_wid),
+            )
+        agenda.save_block(self.db, today, 'Deep block', '14:00', 45, 'focus')
+        _site, token = planner.pair(self.db, 'https://planner.example')
+
+        counts = worklog.erase_counts(self.db)
+        self.assertEqual(counts, {
+            'open_tasks': 1,
+            'all_tasks': 3,
+            'sessions': 1,
+            'goals': 2,
+            'assessments': 1,
+            'day_blocks': 1,
+            'planner_clients': 1,
+        })
+        self.assertNotIn(token, str(counts))
+        self.assertNotIn('key_hash', str(counts))
+
+        # Same-connection non-count edit invalidates snapshot.
+        snap = worklog.erase_snapshot(self.db)
+        worklog.update(self.db, open_wid, task='Renamed open task')
+        with self.assertRaises(worklog.EraseChanged) as ctx:
+            worklog.erase(self.db, expected_snapshot=snap)
+        self.assertEqual(ctx.exception.snapshot[2], counts)
+        self.assertEqual(worklog.get(self.db, open_wid)['task'], 'Renamed open task')
+
+        # External-connection non-count edit invalidates snapshot via data_version.
+        snap = worklog.erase_snapshot(self.db)
+        ext = sqlite3.connect(self.root / 'history.sqlite', timeout=0)
+        try:
+            ext.execute('UPDATE work_items SET task=? WHERE id=?', ('External rename', open_wid))
+            ext.commit()
+            with self.assertRaises(worklog.EraseChanged) as ctx:
+                worklog.erase(self.db, expected_snapshot=snap)
+            self.assertEqual(ctx.exception.snapshot[2], counts)
+            self.assertEqual(worklog.get(self.db, open_wid)['task'], 'External rename')
+
+            # validate() runs while the BEGIN IMMEDIATE write lock is held.
+            snap = worklog.erase_snapshot(self.db)
+            def check_locked():
+                with self.assertRaises(sqlite3.OperationalError):
+                    ext.execute('BEGIN IMMEDIATE')
+                raise RuntimeError('blocked by validate')
+            with self.assertRaises(RuntimeError):
+                worklog.erase(self.db, expected_snapshot=snap, validate=check_locked)
+            self.assertIsNotNone(worklog.get(self.db, open_wid))
+        finally:
+            ext.close()
+
+        # Pre-commit failure rolls back completely without EraseCompactError.
+        snap = worklog.erase_snapshot(self.db)
+        with self.db:
+            self.db.execute(
+                "CREATE TRIGGER fail_erase BEFORE DELETE ON work_items "
+                "BEGIN SELECT RAISE(ABORT, 'boom'); END"
+            )
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                worklog.erase(self.db, expected_snapshot=snap)
+            self.assertEqual(self.db.execute('SELECT count(*) FROM work_items').fetchone()[0], 3)
+            self.assertEqual(self.db.execute('SELECT count(*) FROM planner_clients').fetchone()[0], 1)
+        finally:
+            with self.db:
+                self.db.execute('DROP TRIGGER fail_erase')
+
+        # Post-commit VACUUM failure raises EraseCompactError while deletion is committed.
+        snap = worklog.erase_snapshot(self.db)
+        real_db = self.db
+
+        class VacuumFailProxy:
+            @property
+            def in_transaction(self):
+                return real_db.in_transaction
+
+            @property
+            def total_changes(self):
+                return real_db.total_changes
+
+            def execute(self, sql, *args):
+                if sql.strip().upper() == 'VACUUM':
+                    raise sqlite3.OperationalError('disk full')
+                return real_db.execute(sql, *args)
+
+            def commit(self):
+                return real_db.commit()
+
+            def rollback(self):
+                return real_db.rollback()
+
+        with self.assertRaises(worklog.EraseCompactError):
+            worklog.erase(VacuumFailProxy(), expected_snapshot=snap)
+
+        # Authoritative scope check: all erased tables empty, linked state reset, retained state intact.
+        for table in (*worklog.ERASE_TABLES, *worklog.ERASE_OPTIONAL_TABLES):
+            self.assertEqual(self.db.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 0, table)
+        course = academics.get_course(self.db, cid)
+        self.assertIsNotNone(course)
+        self.assertIsNone(course['goal_id'])
+        self.assertEqual(len(academics.list_slots(self.db, cid)), 1)
+        topic = academics.list_topics(self.db, cid)[0]
+        self.assertEqual((topic['status'], topic['notes']), ('not_started', ''))
+        self.assertTrue(core.config(self.root)['schedule'])

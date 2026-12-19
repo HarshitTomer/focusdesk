@@ -18,6 +18,7 @@ class PlannerTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
+        self.root = root
         self.db = core.setup(root, root, root)
         self.addCleanup(self.db.close)
         self.site, self.key = planner.pair(self.db, 'https://planner.example')
@@ -166,3 +167,33 @@ class PlannerTests(unittest.TestCase):
         self.assertFalse(matches[0]['slot']['automatic'])
         planner.allow_management(self.db, 'routine_access', False)
         self.send('end_routine', dict(id=routine['id'], revision=routine['revision']), fail=True)
+
+    def test_erase_revokes_credentials_and_preserves_settings_and_timetable(self):
+        import academics
+        cid = academics.save_course(self.db, 'Algorithms', code='CS 201', today=self.tomorrow)
+        academics.save_slot(self.db, cid, 1, '11:00', '12:00')
+        cfg = core.config(self.root)
+        cfg['schedule'] = [{
+            'days': [0, 1, 2, 3, 4], 'time': '09:00', 'task': 'Morning research',
+            'profile': 'research', 'enabled': True, 'automatic': False,
+        }]
+        core.write(self.root / 'settings.json', cfg)
+        rest_site, rest_key = planner.pair_rest(self.db, True)
+        created = self.send('create', {'fields': {'task': 'Graph lab'}})
+        self.assertEqual(self.db.execute('SELECT count(*) FROM planner_receipts').fetchone()[0], 1)
+        counts = worklog.erase_counts(self.db)
+        self.assertEqual(counts['planner_clients'], 2)
+        self.assertNotIn(self.key, str(counts))
+        self.assertNotIn(rest_key, str(counts))
+
+        worklog.erase(self.db)
+
+        self.send('context', fail=True)
+        rest_reply, _ = planner.handle(
+            self.app, rest_site, dict(version=1, op='context', key=rest_key, args={}, request_id=uuid.uuid4().hex))
+        self.assertFalse(rest_reply['ok'])
+        self.assertEqual(self.db.execute('SELECT count(*) FROM planner_clients').fetchone()[0], 0)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM planner_receipts').fetchone()[0], 0)
+        self.assertEqual(core.config(self.root)['schedule'], cfg['schedule'])
+        self.assertEqual(len(academics.all_courses(self.db)), 1)
+        self.assertEqual(len(academics.list_slots(self.db, cid)), 1)

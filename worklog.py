@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 import datetime as dt
 import re
+import sqlite3
 import statistics
 import time
 import uuid
@@ -538,19 +539,88 @@ def smaller_step(task):
     return 'Spend 5 minutes on the smallest first piece'
 
 
-def erase(db):
-    with db:
-        for table in ('routine_proposals', 'planner_clients', 'planner_receipts', 'day_skips', 'day_blocks', 'focus_draft', 'study_days', 'timer_breaks', 'focus_pauses', 'sessions', 'activity', 'events', 'appointments',
-                      'work_items', 'goals', 'subtasks', 'parking_lot', 'next_up_pin', 'next_up_order'):
+ERASE_TABLES = (
+    'routine_proposals', 'planner_clients', 'planner_receipts', 'day_skips', 'day_blocks',
+    'focus_draft', 'study_days', 'timer_breaks', 'focus_pauses', 'sessions', 'activity',
+    'events', 'appointments', 'work_items', 'goals', 'subtasks', 'parking_lot',
+    'next_up_pin', 'next_up_order',
+)
+ERASE_OPTIONAL_TABLES = ('attendance_log', 'class_overrides', 'assessments')
+ERASE_RESET_COLUMNS = (
+    ('courses', 'goal_id=NULL'),
+    ('course_topics', "status='not_started', notes=''"),
+)
+
+
+class EraseChanged(Exception):
+    """Raised when the database changed after preview and before erase committed."""
+
+    def __init__(self, snapshot):
+        super().__init__('Database changed before reset.')
+        self.snapshot = snapshot
+
+
+class EraseCompactError(Exception):
+    """Raised when local work data deletion committed, but post-commit VACUUM failed."""
+
+
+def erase_counts(db):
+    """Return read-only preview counts for local work data reset (no keys exposed)."""
+    return {
+        'open_tasks': db.execute(
+            "SELECT count(*) FROM work_items WHERE archived=0 AND outcome != 'Done'"
+        ).fetchone()[0],
+        'all_tasks': db.execute('SELECT count(*) FROM work_items').fetchone()[0],
+        'sessions': db.execute('SELECT count(*) FROM sessions').fetchone()[0],
+        'goals': db.execute('SELECT count(*) FROM goals').fetchone()[0],
+        'assessments': (
+            db.execute('SELECT count(*) FROM assessments').fetchone()[0]
+            if _has_table(db, 'assessments') else 0
+        ),
+        'day_blocks': db.execute('SELECT count(*) FROM day_blocks').fetchone()[0],
+        'planner_clients': db.execute('SELECT count(*) FROM planner_clients').fetchone()[0],
+    }
+
+
+def erase_snapshot(db):
+    """Return (total_changes, data_version, counts) without modifying the database."""
+    data_version = db.execute('PRAGMA data_version').fetchone()[0]
+    return (db.total_changes, data_version, erase_counts(db))
+
+
+def erase(db, *, expected_snapshot=None, validate=None):
+    """Atomically erase local work data and revoke planner pairings.
+
+    When expected_snapshot or validate is provided, both are rechecked under
+    an immediate SQLite write lock before any rows are modified. Post-commit
+    VACUUM failures raise EraseCompactError so callers know deletion committed.
+    """
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
+    try:
+        if expected_snapshot is not None:
+            current = erase_snapshot(db)
+            if current != expected_snapshot:
+                raise EraseChanged(current)
+        if validate is not None:
+            validate()
+        for table in ERASE_TABLES:
             db.execute(f'DELETE FROM {table}')
-        for table in ('attendance_log', 'class_overrides', 'assessments'):
+        for table in ERASE_OPTIONAL_TABLES:
             if _has_table(db, table):
                 db.execute(f'DELETE FROM {table}')
-        if _has_table(db, 'courses'):
-            db.execute('UPDATE courses SET goal_id=NULL')
-        if _has_table(db, 'course_topics'):
-            db.execute("UPDATE course_topics SET status='not_started', notes=''")
-    db.execute('VACUUM')
+        for table, assignments in ERASE_RESET_COLUMNS:
+            if _has_table(db, table):
+                db.execute(f'UPDATE {table} SET {assignments}')
+        db.commit()
+    except BaseException:
+        if db.in_transaction:
+            db.rollback()
+        raise
+    try:
+        db.execute('VACUUM')
+    except sqlite3.Error as exc:
+        raise EraseCompactError(str(exc)) from exc
 
 
 def pending_for(db, work_id):
