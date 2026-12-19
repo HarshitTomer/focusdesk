@@ -410,7 +410,7 @@ class DailyWorkflows(unittest.TestCase):
         self.task('Lab')
         win.notebook.set_current_page(8)
         page = win.tasks_page
-        page.refresh()
+        page._set_status('open')
         control = next(button for button in _find_widgets(page, desk.Gtk.Button)
                        if getattr(button, '_task_control', None) == (first, 'Done'))
         control.grab_focus()
@@ -419,7 +419,7 @@ class DailyWorkflows(unittest.TestCase):
         win.notebook.set_current_page(0)
         win._set_duration(45)
         win.notebook.set_current_page(8)
-        self.assertIn('Start · 45 min', [b.get_label() for b in _find_widgets(page, desk.Gtk.Button)])
+        self.assertIn('Quick start · 45 min', [b.get_label() for b in _find_widgets(page, desk.Gtk.Button)])
 
     def test_reminder_display_time_is_independent_of_timer_minutes(self):
         key = worklog.book(self.db, self.task(), self.stamp + 600, False, minutes=120)
@@ -737,7 +737,7 @@ class DailyWorkflows(unittest.TestCase):
         a = self.task(action='Read data')
         b = self.task(action='Run tests')
         page = w.tasks_page
-        page.refresh()
+        page._set_status('open')
         row = page._task_rows[a][1]
         worklog.update(self.db, b, action='Plot results')
         page.refresh()
@@ -923,7 +923,7 @@ class DailyWorkflows(unittest.TestCase):
         for i in range(48):
             self.task(f'Lab {i:02d}')
         page = w.tasks_page
-        page.refresh()
+        page._set_status('open')
         self.assertEqual(len(page._task_rows), 40)
         page.load_more.clicked()
         self.assertEqual(len(page._task_rows), 48)

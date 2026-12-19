@@ -1,10 +1,13 @@
 """Timetable, attendance check-ins, course progress, and assignment tasks UI."""
+from collections import defaultdict, deque
+from copy import deepcopy
 import datetime as dt
 import time
 
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 import academics
+import agenda
 import core
 import goal_ui
 from goal_ui import wrap_dialog_content
@@ -109,6 +112,29 @@ def short_minutes(minutes):
     if hours:
         return f'{hours}h'
     return f'{rem}m'
+
+
+def human_minutes(seconds):
+    """Format duration as '35 min', '2 h', '1 h 15 min', '0 min'."""
+    total = max(0, int(seconds))
+    if 0 < total < 60:
+        return '< 1 min'
+    mins = total // 60
+    hours, rem = divmod(mins, 60)
+    if hours and rem:
+        return f'{hours} h {rem} min'
+    if hours:
+        return f'{hours} h'
+    return f'{rem} min'
+
+
+def lifetime_effort_text(item):
+    """Whole-task lifetime effort. Zero estimate means unknown."""
+    seconds = worklog.logged_seconds(item)
+    est = item.get('estimate_minutes') or 0
+    if not est:
+        return f'Logged {human_minutes(seconds)}' if seconds > 0 else ''
+    return f'Logged {human_minutes(seconds)} of {human_minutes(est * 60)} estimated'
 
 
 def effort_text(item):
@@ -1484,6 +1510,35 @@ class CoursesPage(Gtk.ScrolledWindow):
         self.win.refresh_all()
 
 
+VIEW_LABELS = {
+    'today': 'Today',
+    'open': 'Open',
+    'done': 'Done',
+    'all': 'All',
+    'archived': 'Archived',
+    'trash': 'Trash',
+}
+
+
+def _task_title_line(item, fallback=''):
+    course_tag = item.get('course_code') or item.get('course_name') or ''
+    kind_code = item.get('kind') or ''
+    kind_tag = KIND_LABELS.get(kind_code, '') if kind_code else ''
+    title = item.get('task') or fallback
+    return ' · '.join(part for part in (course_tag, kind_tag, title) if part)
+
+
+def _booking_date_label(when, today):
+    diff = (when.date() - today).days
+    if diff == 0:
+        return f'Today {when:%H:%M}'
+    if diff == 1:
+        return f'Tomorrow {when:%H:%M}'
+    if diff == -1:
+        return f'Yesterday {when:%H:%M}'
+    return f'{when:%a %d %b, %H:%M}'
+
+
 class TasksPage(Gtk.ScrolledWindow):
     def __init__(self, window):
         super().__init__()
@@ -1491,22 +1546,220 @@ class TasksPage(Gtk.ScrolledWindow):
         self.app = window.app
         self.db = self.app.db
         self.filter_course = None
-        self.filter_status = 'open'
+        self.filter_status = 'today'
+        self._page_limit = 40
+        self._earlier_expanded = False
+        self._previous_view = None
+        self._rendered_tasks = None
+        self._rendered_mode = None
+        self._task_cards = {}
+        self._task_rows = {}
+        self._today_cards = {}
+        self._today_rows = {}
+        self._courses_key = None
+        self._syncing_courses = False
+        self._syncing_filters = False
+        self._filters = None
+
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         content.set_border_width(18)
-        self._page_limit = 40
-        self.search = Gtk.SearchEntry(placeholder_text='Search tasks, courses or next steps')
-        self.search.connect('search-changed', lambda *_: self.refresh())
-        content.add(self.search)
+
+        # Persistent header and view bar so focus, menus and scroll survive refreshes.
+        header = Gtk.Box(spacing=8)
+        header.pack_start(label('Tasks', 'fd-title'), True, True, 0)
+        header.pack_end(button('+ New task', lambda: self._task_dialog(), 'suggested-action'), False, False, 0)
+        content.add(header)
+
+        views_bar = Gtk.Box(spacing=6)
+        self.view_buttons = {}
+        for key in ('today', 'open', 'done', 'all'):
+            btn = button(VIEW_LABELS[key], lambda s=key: self._set_status(s), 'fd-pill')
+            views_bar.pack_start(btn, False, False, 0)
+            self.view_buttons[key] = btn
+
+        self.more_views_btn = Gtk.MenuButton(label='More views ▾')
+        self.more_views_btn.get_accessible().set_name('More task views')
+        self.more_views_btn.get_style_context().add_class('fd-pill')
+        more_pop = Gtk.Popover()
+        more_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=6)
+        more_pop.add(more_box)
+
+        def pick_more(status):
+            self.more_views_btn.set_active(False)
+            self._set_status(status)
+
+        for key in ('archived', 'trash'):
+            item_btn = button(VIEW_LABELS[key], lambda s=key: pick_more(s))
+            item_btn.get_child().set_xalign(0)
+            more_box.add(item_btn)
+        more_box.show_all()
+        self.more_views_btn.set_popover(more_pop)
+        views_bar.pack_start(self.more_views_btn, False, False, 0)
+        content.add(views_bar)
+
+        self.back_bar = Gtk.Box(spacing=8)
+        self.back_bar.get_style_context().add_class('fd-today-banner')
+        self.back_bar.set_no_show_all(True)
+        self.back_btn = button('← Back', self._restore_previous_view, 'fd-mini')
+        self.back_label = label('', 'fd-muted')
+        self.back_bar.pack_start(self.back_btn, False, False, 0)
+        self.back_bar.pack_start(self.back_label, True, True, 0)
+        content.add(self.back_bar)
+
+        filter_bar = Gtk.Box(spacing=8)
+        self.search = Gtk.SearchEntry(placeholder_text='Search tasks, courses or next steps…')
+        self.search.connect('search-changed', self._on_search_changed)
+        filter_bar.pack_start(self.search, True, True, 0)
+        self.course_filter = Gtk.ComboBoxText()
+        self.course_filter.get_accessible().set_name('Filter tasks by course')
+        self.course_filter.connect('changed', self._on_course_changed)
+        self.course_filter.set_no_show_all(True)
+        filter_bar.pack_end(self.course_filter, False, False, 0)
+        content.add(filter_bar)
+
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         content.add(self.box)
+
+        self.earlier_expander = Gtk.Expander(label='Earlier today · 0')
+        self.earlier_expander.set_expanded(False)
+        self.earlier_expander.set_no_show_all(True)
+        self.earlier_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.earlier_expander.add(self.earlier_box)
+        self.earlier_expander.connect('notify::expanded', self._on_earlier_toggled)
+        content.add(self.earlier_expander)
+
+        self.today_footer = Gtk.Box(spacing=8)
+        self.today_footer.set_no_show_all(True)
+        self.overdue_btn = button('', self._open_overdue, 'fd-warn')
+        self.overdue_btn.set_no_show_all(True)
+        self.browse_open_btn = button('Browse open tasks', lambda: self._set_status('open', save_previous=False), 'fd-pill')
+        self.today_footer.pack_start(self.overdue_btn, False, False, 0)
+        self.today_footer.pack_end(self.browse_open_btn, False, False, 0)
+        content.add(self.today_footer)
+
         self.load_more = button('', self._more_tasks, 'fd-pill')
         self.load_more.set_no_show_all(True)
         content.add(self.load_more)
         self.add(content)
         self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
+    def reset_view(self):
+        self._rendered_tasks = None
+        self._rendered_mode = None
+        self._task_cards = {}
+        self._task_rows = {}
+        self._today_cards = {}
+        self._today_rows = {}
+        self._previous_view = None
+        self._earlier_expanded = False
+        self.earlier_expander.set_expanded(False)
+
+    def _on_search_changed(self, *_):
+        if not self._syncing_filters:
+            self.refresh()
+
+    def _on_course_changed(self, combo):
+        if not self._syncing_courses and not self._syncing_filters:
+            self._set_course(selected_course_id(combo))
+
+    def _on_earlier_toggled(self, widget, *_):
+        expanded = widget.get_expanded()
+        if expanded != self._earlier_expanded:
+            self._earlier_expanded = expanded
+            self.refresh()
+
+    def _open_overdue(self):
+        self._previous_view = (self.filter_status, self.filter_course, self.search.get_text())
+        self.filter_status = 'open'
+        self.refresh()
+        self.get_vadjustment().set_value(0)
+
+    def _restore_previous_view(self):
+        prev = self._previous_view
+        if not prev:
+            return
+        self._previous_view = None
+        status, course_id, query = prev
+        self._syncing_filters = True
+        try:
+            self.filter_status = status
+            self.filter_course = course_id
+            self.search.set_text(query)
+        finally:
+            self._syncing_filters = False
+        self.refresh()
+        self.get_vadjustment().set_value(0)
+
+    def _sync_view_controls(self, courses):
+        for key, btn in self.view_buttons.items():
+            ctx = btn.get_style_context()
+            if self.filter_status == key:
+                ctx.add_class('fd-pill-active')
+            else:
+                ctx.remove_class('fd-pill-active')
+        more_ctx = self.more_views_btn.get_style_context()
+        if self.filter_status in ('archived', 'trash'):
+            self.more_views_btn.set_label(f'More views · {VIEW_LABELS[self.filter_status]} ▾')
+            more_ctx.add_class('fd-pill-active')
+        else:
+            self.more_views_btn.set_label('More views ▾')
+            more_ctx.remove_class('fd-pill-active')
+
+        if self._previous_view is not None:
+            prev_status, _prev_course, prev_query = self._previous_view
+            self.back_btn.set_label(f'← Back to {VIEW_LABELS.get(prev_status, "previous")}')
+            note = f'Previous search: “{prev_query.strip()}”' if prev_query.strip() else ''
+            self.back_label.set_text(note)
+            self.back_btn.show()
+            self.back_label.set_visible(bool(note))
+            self.back_bar.show()
+        else:
+            self.back_bar.hide()
+
+        courses_key = tuple((c['id'], academics.course_label(c)) for c in courses)
+        if courses_key != self._courses_key:
+            self._courses_key = courses_key
+            self._syncing_courses = True
+            try:
+                self.course_filter.remove_all()
+                self.course_filter.append('0', 'All courses')
+                for course in courses:
+                    caption = academics.course_label(course)
+                    self.course_filter.append(
+                        str(course['id']),
+                        caption if len(caption) <= 30 else caption[:29] + '…',
+                    )
+            finally:
+                self._syncing_courses = False
+        self.course_filter.set_visible(bool(courses))
+        if courses:
+            self._syncing_courses = True
+            try:
+                target_id = str(self.filter_course or 0)
+                if self.course_filter.get_active_id() != target_id:
+                    self.course_filter.set_active_id(target_id)
+            finally:
+                self._syncing_courses = False
+
+    def _clear_filters(self):
+        self._syncing_filters = True
+        try:
+            self.filter_course = None
+            self.search.set_text('')
+        finally:
+            self._syncing_filters = False
+        self.refresh()
+
     def _more_tasks(self):
+        if self.filter_status == 'today':
+            old = set(self._today_rows)
+            self._page_limit += 40
+            self.refresh()
+            for key, (_, row) in self._today_rows.items():
+                if key not in old:
+                    row.child_focus(Gtk.DirectionType.TAB_FORWARD)
+                    break
+            return
         old = set(self._task_rows)
         self._page_limit += 40
         self.refresh()
@@ -1515,88 +1768,94 @@ class TasksPage(Gtk.ScrolledWindow):
                 row.child_focus(Gtk.DirectionType.TAB_FORWARD)
                 break
 
+    def _clear_box(self):
+        self._task_cards = {}
+        self._task_rows = {}
+        self._today_cards = {}
+        self._today_rows = {}
+        for child in self.box.get_children():
+            child.destroy()
+        for child in self.earlier_box.get_children():
+            child.destroy()
+
     def refresh(self):
         courses = academics.all_courses(self.db, include_archived=False)
         if self.filter_course not in {course['id'] for course in courses}:
             self.filter_course = None
-        items = academics.list_tasks(self.db, course_id=self.filter_course, include_done=True,
-                                     archived=self.filter_status == 'archived', trash=self.filter_status == 'trash')
-        query = self.search.get_text().strip().casefold()
-        if query:
+        query = self.search.get_text().strip()
+        self._sync_view_controls(courses)
+
+        filters = (query.casefold(), self.filter_status, self.filter_course)
+        if filters != self._filters:
+            self._page_limit = 40
+            self._filters = filters
+            self.get_vadjustment().set_value(0)
+
+        if self.filter_status == 'today':
+            self._refresh_today(courses, query)
+            return
+
+        if self._rendered_mode == 'today':
+            self._clear_box()
+        self._rendered_mode = 'list'
+        self.earlier_expander.hide()
+        self.today_footer.hide()
+
+        items = academics.list_tasks(
+            self.db, course_id=self.filter_course, include_done=True,
+            archived=self.filter_status == 'archived', trash=self.filter_status == 'trash',
+        )
+        query_cf = query.casefold()
+        if query_cf:
+            id_query = agenda._parse_task_id_query(query_cf)
             fields = ('task', 'course_code', 'course_name', 'action', 'waiting_on')
-            items = [i for i in items if query in ' '.join(i.get(k) or '' for k in fields).casefold()]
+            items = [
+                i for i in items
+                if (id_query is not None and i['id'] == id_query)
+                or query_cf in ' '.join(i.get(k) or '' for k in fields).casefold()
+            ]
         if self.filter_status == 'open':
             items = [i for i in items if i['outcome'] != 'Done']
         elif self.filter_status == 'done':
             items = [i for i in items if i['outcome'] == 'Done']
 
-        filters = query, self.filter_status, self.filter_course
-        if filters != getattr(self, '_filters', None):
-            self._page_limit = 40
-            self._filters = filters
-            self.get_vadjustment().set_value(0)
         remaining = len(items) - self._page_limit
         self.load_more.set_visible(remaining > 0)
         if remaining > 0:
             self.load_more.set_label(f'Show {min(40, remaining)} more · {remaining} remaining')
             items = items[:self._page_limit]
         now = int(time.time())
+        today = dt.date.fromtimestamp(now)
         soon = now + 48 * 3600
         counts = {wid: (done, total) for wid, done, total in self.db.execute(
             'SELECT work_id,sum(done),count(*) FROM subtasks WHERE work_id IS NOT NULL GROUP BY work_id')}
         for item in items:
             item['step_counts'] = counts.get(item['id'], (0, 0))
-        # Skip unchanged minute ticks without losing keyboard focus, scroll or an open menu.
         deadlines = {i['id']: (due_text(i['effective_due'], now), i['effective_due'] <= soon)
                      for i in items if i['effective_due']}
         controls = (self.filter_status, self.filter_course, courses)
-        mode = (self.win.selected_minutes, self.win.selected_profile, bool(self.app.state),
-                self.app.state.get('work_id'))
-        snapshot = (controls, query, mode, items, deadlines)
-        if snapshot == getattr(self, '_rendered_tasks', None):
+        mode = (today, self.win.selected_minutes, self.win.selected_profile, bool(self.app.state),
+                self.app.state.get('phase'), self.app.state.get('work_id'))
+        snapshot = ('list', controls, query_cf, mode, items, deadlines)
+        if snapshot == self._rendered_tasks:
             return
         focus = self.win.get_focus()
         focused = getattr(focus, '_task_control', None)
         replacement = None
-        if not items or not getattr(self, '_task_cards', {}) or self._rendered_tasks[0] != controls:
-            self._task_cards = {}
-            self._task_rows = {}
-            for child in self.box.get_children():
-                child.destroy()
-            top = Gtk.Box(spacing=8)
-            top.pack_start(label('Tasks', 'fd-title'), True, True, 0)
-            for key, caption in (('open', 'Open'), ('done', 'Done'), ('all', 'All'), ('archived', 'Archived'), ('trash', 'Trash')):
-                btn = button(caption, lambda s=key: self._set_status(s), 'fd-pill')
-                if self.filter_status == key:
-                    btn.get_style_context().add_class('fd-pill-active')
-                top.pack_start(btn, False, False, 0)
-            top.pack_end(button('+ New task', lambda: self._task_dialog(), 'suggested-action'), False, False, 0)
-            self.box.pack_start(top, False, False, 0)
-
-            if courses:
-                course_filter = Gtk.ComboBoxText()
-                course_filter.append('0', 'All courses')
-                for course in courses:
-                    caption = academics.course_label(course)
-                    course_filter.append(str(course['id']), caption if len(caption) <= 30 else caption[:29] + '…')
-                course_filter.set_active_id(str(self.filter_course or 0))
-                course_filter.get_accessible().set_name('Filter tasks by course')
-                course_filter.connect('changed', lambda combo: self._set_course(selected_course_id(combo)))
-                self.box.pack_start(course_filter, False, False, 0)
+        if not items or not self._task_cards or not self._rendered_tasks or self._rendered_tasks[0] != 'list' or self._rendered_tasks[1] != controls:
+            self._clear_box()
 
         self._rendered_tasks = snapshot
         if not items:
             empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             empty.get_style_context().add_class('fd-card')
-            if query:
+            if query_cf or self.filter_course is not None:
                 empty.add(label('No matching tasks', 'fd-section'))
+                empty.add(button('Clear filters', self._clear_filters, 'fd-pill-active'))
             elif self.filter_status == 'trash':
                 empty.add(label('Trash is empty', 'fd-section'))
             elif self.filter_status == 'archived':
                 empty.add(label('No archived tasks', 'fd-section'))
-            elif self.filter_course:
-                empty.add(label('No matching tasks for this course', 'fd-section'))
-                empty.add(button('Show all courses', lambda: self._set_course(None), 'fd-pill-active'))
             elif self.filter_status == 'done':
                 empty.add(label('No completed tasks yet', 'fd-section'))
                 empty.add(label('Mark a result Done in Tasks or during a break.'))
@@ -1613,7 +1872,6 @@ class TasksPage(Gtk.ScrolledWindow):
             ('Backlog', [i for i in items if i['outcome'] != 'Done' and not i['effective_due']]),
             ('Completed', [i for i in items if i['outcome'] == 'Done']),
         ]
-        # Reuse unaffected rows, including when an edit changes the sort order.
         previous, self._task_rows = self._task_rows, {}
         for heading, group in groups:
             if not group:
@@ -1632,7 +1890,9 @@ class TasksPage(Gtk.ScrolledWindow):
             caption.set_text(f'{heading} · {len(group)}')
             for item in group:
                 wid = item['id']
-                signature = (heading, mode, item, deadlines.get(wid))
+                rem_due = item.get('reminder_due')
+                rem_future = bool(rem_due and rem_due > now) if item.get('decision') in worklog.PENDING_DECISIONS else None
+                signature = (heading, today, mode, item, deadlines.get(wid), rem_future)
                 if wid in previous and previous[wid][0] == signature:
                     self._task_rows[wid] = previous.pop(wid)
                     continue
@@ -1660,15 +1920,462 @@ class TasksPage(Gtk.ScrolledWindow):
         if replacement:
             replacement.grab_focus()
 
+    def _refresh_today(self, courses, query):
+        if self._rendered_mode != 'today':
+            self._clear_box()
+        self._rendered_mode = 'today'
+        now = dt.datetime.fromtimestamp(time.time())
+        day = now.date()
+        cfg = getattr(self.app, 'cfg', None) or {'schedule': [], 'minutes': 25, 'profile': 'research', 'task': ''}
+        data = agenda.today_tasks_view(
+            self.db, day, cfg, now, self.app.state,
+            query=query, course_id=self.filter_course,
+        )
+        mode = (
+            day,
+            self.win.selected_minutes,
+            self.win.selected_profile,
+            bool(self.app.state),
+            self.app.state.get('phase'),
+            self.app.state.get('work_id'),
+        )
+        counts = data['counts']
+        snapshot = ('today', self.filter_course, query.casefold(), mode, self._page_limit, self._earlier_expanded, data)
+        if snapshot == self._rendered_tasks:
+            return
+        focus = self.win.get_focus()
+        focused = getattr(focus, '_task_control', None)
+        replacement = None
+
+        budget = self._page_limit
+        section_specs = [
+            ('active', 'Active now', data['active']),
+            ('attention', 'Needs attention', data['attention']),
+            ('scheduled', 'Scheduled today', data['scheduled']),
+            ('due_today', 'Due today · no time booked', data['due_today']),
+        ]
+        paged_sections = []
+        shown_main = 0
+        for key, heading, full_rows in section_specs:
+            if not full_rows or budget <= 0:
+                paged_sections.append((key, heading, [], len(full_rows)))
+                continue
+            sliced = full_rows[:budget]
+            budget -= len(sliced)
+            shown_main += len(sliced)
+            paged_sections.append((key, heading, sliced, len(full_rows)))
+
+        remaining_main = counts['main_total'] - shown_main
+        self.load_more.set_visible(remaining_main > 0)
+        if remaining_main > 0:
+            self.load_more.set_label(f'Show {min(40, remaining_main)} more · {remaining_main} remaining')
+
+        if counts['earlier']:
+            self.earlier_expander.set_label(f"Earlier today · {counts['earlier']}")
+            self.earlier_expander.set_expanded(self._earlier_expanded)
+            self.earlier_expander.show()
+        else:
+            self.earlier_expander.hide()
+
+        if data['overdue_count'] > 0:
+            self.overdue_btn.set_label(f"Overdue ({data['overdue_count']})")
+            self.overdue_btn.show()
+        else:
+            self.overdue_btn.hide()
+        self.browse_open_btn.show()
+        self.today_footer.show()
+
+        if (self._rendered_tasks is None or self._rendered_tasks[0] != 'today'
+                or counts['main_total'] == 0 or not self._today_cards):
+            self._clear_box()
+        self._rendered_tasks = snapshot
+
+        previous, self._today_rows = self._today_rows, {}
+        now_ts = int(now.timestamp())
+
+        def sync_group_rows(container, rows_list, header_offset=0):
+            nonlocal replacement
+            for row_data in rows_list:
+                rkey = row_data['key']
+                signature = (
+                    row_data['group'],
+                    day,
+                    now.date(),
+                    mode,
+                    row_data['start'],
+                    row_data['end'],
+                    row_data['until'],
+                    row_data['continued'],
+                    row_data['conflict'],
+                    row_data['is_current'],
+                    row_data['is_future'],
+                    row_data['can_start'],
+                    row_data['needs_review'],
+                    row_data['label'],
+                    row_data['mode_label'],
+                    row_data['title'],
+                    row_data['course_id'],
+                    row_data['course_code'],
+                    row_data['course_name'],
+                    row_data['effective_due'],
+                    row_data['assessment_due'],
+                    row_data['other_booking'],
+                    tuple(row_data['boundary_notes']),
+                    row_data['goal_name'],
+                    row_data['work'],
+                )
+                if rkey in previous and previous[rkey][0] == signature:
+                    row_widget = previous.pop(rkey)[1]
+                    if row_widget.get_parent() is not container:
+                        row_widget.get_parent().remove(row_widget)
+                        container.pack_start(row_widget, False, False, 0)
+                    self._today_rows[rkey] = (signature, row_widget)
+                    continue
+                row_widget = self._today_row(row_data, now_ts)
+                row_widget._row_key = rkey
+                for control in row_widget.get_children():
+                    if isinstance(control, Gtk.Button):
+                        control._task_control = (rkey, control.get_label())
+                        if control._task_control == focused:
+                            replacement = control
+                container.pack_start(row_widget, False, False, 0)
+                self._today_rows[rkey] = (signature, row_widget)
+            actual = container.get_children()
+            for index, row_data in enumerate(rows_list, header_offset):
+                row_widget = self._today_rows[row_data['key']][1]
+                if actual[index] != row_widget:
+                    container.reorder_child(row_widget, index)
+                    actual.insert(index, actual.pop(actual.index(row_widget)))
+
+        if counts['main_total'] == 0:
+            empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            empty.get_style_context().add_class('fd-card')
+            if counts['total'] == 0:
+                if query or self.filter_course is not None:
+                    empty.add(label('No matching tasks today', 'fd-section'))
+                    btn_row = Gtk.Box(spacing=8)
+                    btn_row.add(button('Clear filters', self._clear_filters, 'fd-pill-active'))
+                    empty.add(btn_row)
+                else:
+                    empty.add(label('Nothing scheduled or due today', 'fd-section'))
+                    btn_row = Gtk.Box(spacing=8)
+                    btn_row.add(button('Browse open tasks', lambda: self._set_status('open'), 'fd-pill-active'))
+                    btn_row.add(button('New task', lambda: self._task_dialog(), 'suggested-action'))
+                    empty.add(btn_row)
+            else:
+                empty.add(label('No remaining tasks scheduled or due today', 'fd-section'))
+                btn_row = Gtk.Box(spacing=8)
+                btn_row.add(button('Browse open tasks', lambda: self._set_status('open'), 'fd-pill-active'))
+                empty.add(btn_row)
+            self.box.pack_start(empty, False, False, 0)
+        else:
+            for key, heading, sliced, full_count in paged_sections:
+                if not sliced:
+                    if key in self._today_cards:
+                        self._today_cards.pop(key)[0].destroy()
+                    continue
+                if key not in self._today_cards:
+                    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                    card.get_style_context().add_class('fd-card')
+                    head = Gtk.Box(spacing=8)
+                    caption = label('', 'fd-section')
+                    head.pack_start(caption, True, True, 0)
+                    if key == 'scheduled':
+                        head.pack_end(button('Open Day', lambda: self._open_day(dt.date.fromtimestamp(time.time())), 'fd-mini'), False, False, 0)
+                    card.pack_start(head, False, False, 0)
+                    self.box.pack_start(card, False, False, 0)
+                    self._today_cards[key] = (card, caption)
+                card, caption = self._today_cards[key]
+                self.box.reorder_child(card, -1)
+                caption.set_text(f'{heading} · {full_count}')
+                sync_group_rows(card, sliced, header_offset=1)
+
+        if counts['earlier'] and self._earlier_expanded:
+            sync_group_rows(self.earlier_box, data['earlier'][:self._page_limit], header_offset=0)
+            self.earlier_box.show_all()
+        else:
+            for child in self.earlier_box.get_children():
+                child.destroy()
+
+        for _, row_widget in previous.values():
+            if row_widget.get_parent() is not None:
+                row_widget.destroy()
+
+        self.box.show_all()
+        if replacement:
+            replacement.grab_focus()
+
+    def _open_day(self, day=None):
+        if not hasattr(self.win, 'day_page'):
+            return
+        if day is not None and self.win.day_page.day != day:
+            self.win.day_page.navigate((day - self.win.day_page.day).days)
+        self.win.notebook.set_current_page(9)
+
+    def _open_review(self):
+        if hasattr(self.win, 'day_page') and hasattr(self.win.day_page, '_open_review'):
+            self.win.day_page._open_review()
+        else:
+            self.win.notebook.set_current_page(0)
+
+    def _start_booked_event(self, event, day):
+        if not event or not hasattr(self.win, 'day_page'):
+            return False
+        return self.win.day_page.act(event, 'requested', day=day)
+
+    def _start_booked_task(self, item, day):
+        key = item.get('appointment')
+        if not key or not hasattr(self.win, 'day_page'):
+            return False
+        now = dt.datetime.fromtimestamp(time.time())
+        events = agenda.day_events(self.db, day, self.app.cfg, now, self.app.state)
+        event = next((e for e in events if e['kind'] == 'focus' and not e['continued'] and agenda.event_key(e) == key), None)
+        if not event:
+            self.refresh()
+            if hasattr(self.win, 'feedback'):
+                self.win.feedback('Plan changed', 'Check the updated times before continuing.')
+            return False
+        return self._start_booked_event(event, day)
+
+    def _move_event(self, event, day):
+        if event and hasattr(self.win, 'day_page'):
+            self.win.day_page.move(event, day=day)
+
+    def _skip_event(self, event, day):
+        if event and hasattr(self.win, 'day_page'):
+            self.win.day_page.act(event, 'skipped', day=day)
+
+    def _today_row(self, row_data, now_ts):
+        group = row_data['group']
+        row_day = row_data['day']
+        event = row_data.get('event')
+        item = row_data.get('work')
+        wid = row_data.get('work_id')
+
+        row = Gtk.Box(spacing=12)
+        ctx = row.get_style_context()
+        ctx.add_class('fd-task-row')
+        if group == 'active' or row_data.get('is_current'):
+            ctx.add_class('fd-task-current')
+        elif group == 'attention' or row_data.get('conflict'):
+            ctx.add_class('fd-task-warn')
+
+        # Fixed aligned time column.
+        clock = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        clock.get_style_context().add_class('fd-time-col')
+        clock.set_size_request(96, -1)
+        clock.set_valign(Gtk.Align.START)
+        if group == 'due_today':
+            top_time = row_data['start_text']
+            sub_time = 'Overdue' if row_data['effective_due'] and row_data['effective_due'] < now_ts else ''
+        else:
+            top_time = f"{row_data['start_text']}–{row_data['end_text']}"
+            mins = row_data['duration_minutes'] if row_data['kind'] == 'focus' else row_data['display_minutes']
+            sub_time = f'{mins} min' if mins else ''
+        time_lbl = Gtk.Label(label=top_time, xalign=0)
+        time_lbl.get_style_context().add_class('fd-goal-line')
+        clock.add(time_lbl)
+        if sub_time:
+            sub_lbl = Gtk.Label(label=sub_time, xalign=0)
+            sub_lbl.get_style_context().add_class('fd-badge-warn' if sub_time == 'Overdue' else 'fd-muted')
+            clock.add(sub_lbl)
+        row.pack_start(clock, False, False, 0)
+
+        # Content column: title first, one state line, optional next step.
+        txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        title_text = _task_title_line(item, row_data['title']) if item else row_data['title']
+        txt.pack_start(label(title_text, 'fd-goal-line'), False, False, 0)
+
+        meta = list(row_data.get('boundary_notes') or ())
+        if row_data.get('conflict'):
+            meta.append('Overlaps')
+        if row_data['kind'] == 'focus':
+            appt = (event or {}).get('appointment')
+            slot = (event or {}).get('slot')
+            source = appt or slot or {}
+            prof = source.get('profile') or (item or {}).get('profile') or self.win.selected_profile
+            meta.append(row_data['label'])
+            if not appt:
+                meta.append(row_data['mode_label'])
+            elif row_data['needs_review']:
+                meta.append('In log' if appt['decision'] == 'held' else 'Missed')
+            elif appt['decision'] == 'snoozed':
+                meta.append('Snoozed')
+            meta.append('Closed work' if prof == 'closed' else 'Research')
+            if row_data.get('goal_name'):
+                meta.append('Goal · ' + row_data['goal_name'])
+            if row_data.get('effective_due'):
+                meta.append(due_text(row_data['effective_due'], now=now_ts))
+            if item and item.get('assessment_due') and item.get('personal_due') and item['assessment_due'] != item['personal_due']:
+                meta.append('Assessment')
+        elif row_data['kind'] == 'due':
+            meta.append(due_text(row_data['effective_due'], now=now_ts))
+            if item and item.get('assessment_due') and item.get('personal_due') and item['assessment_due'] != item['personal_due']:
+                meta.append('Assessment')
+            if row_data.get('other_booking'):
+                ob = row_data['other_booking']
+                meta.append(f"Booked {_booking_date_label(ob['dt'], row_day)}")
+            if item and item.get('waiting_on'):
+                meta.append('Waiting on ' + item['waiting_on'])
+            elif item and item.get('outcome') and item['outcome'] != 'Done':
+                meta.append(item['outcome'])
+        elif row_data['kind'] == 'live':
+            meta.append(row_data['label'])
+        elif row_data['kind'] == 'logged':
+            meta.append(row_data['label'])
+            if event and event.get('status') == 'active':
+                meta.append('Active attempt so far')
+
+        state_style = 'fd-badge-warn' if (row_data.get('conflict') or group == 'attention') else 'fd-muted'
+        state_lbl = label(' · '.join(filter(None, meta)), state_style)
+        if item and item.get('assessment_due') and item.get('personal_due') and item['assessment_due'] != item['personal_due']:
+            state_lbl.set_tooltip_text(
+                f"Personal due {due_text(item['personal_due'], now=now_ts)} · "
+                f"Assessment due {due_text(item['assessment_due'], now=now_ts)}"
+            )
+        txt.pack_start(state_lbl, False, False, 0)
+
+        if item and item.get('action') and not item.get('waiting_on') and item.get('outcome') != 'Done' and group != 'earlier':
+            txt.pack_start(label('Next · ' + item['action'], 'fd-muted'), False, False, 0)
+        row.pack_start(txt, True, True, 0)
+
+        # Secondary actions menu + at most one primary next action.
+        more = []
+        appt = (event or {}).get('appointment')
+        block = (event or {}).get('block')
+        movable = row_data['kind'] == 'focus' and bool(block or (appt and '/' not in appt['key']))
+        primary_btn = None
+
+        if group == 'active':
+            primary_btn = button('Open timer', lambda: self.win.notebook.set_current_page(0), 'fd-pill-active')
+        elif group == 'attention':
+            primary_btn = button('Review', self._open_review, 'fd-pill-active')
+            if movable and not row_data['continued']:
+                more.append(('Move…', lambda e=event, d=row_day: self._move_event(e, d)))
+            if event and not row_data['continued']:
+                more.append(('Skip occurrence', lambda e=event, d=row_day: self._skip_event(e, d)))
+        elif group == 'scheduled':
+            if row_data['can_start'] and not self.app.state:
+                mins = row_data['duration_minutes']
+                if row_data['is_future']:
+                    prof_label = 'closed work' if ((appt or (event or {}).get('slot') or {}).get('profile') == 'closed') else 'research'
+                    primary_btn = button(
+                        f'Start early · {mins} min',
+                        lambda e=event, d=row_day: self._start_booked_event(e, d),
+                        'fd-pill-active',
+                    )
+                    primary_btn.set_tooltip_text(
+                        f"Starts a {mins}-minute {prof_label} session now and closes the {row_data['start_text']} booking."
+                    )
+                else:
+                    primary_btn = button(
+                        f'Start {mins} min',
+                        lambda e=event, d=row_day: self._start_booked_event(e, d),
+                        'fd-pill-active',
+                    )
+            elif row_data['continued']:
+                primary_btn = button('Open Day', lambda d=row_day: self._open_day(d), 'fd-mini')
+            elif movable:
+                primary_btn = button('Move…', lambda e=event, d=row_day: self._move_event(e, d), 'fd-pill')
+
+            if item and wid and not row_data['continued'] and not self.app.state and not item.get('waiting_on'):
+                more.append((
+                    f'Quick start · {self.win.selected_minutes} min',
+                    lambda i=item: self.win.start_course_work(
+                        i['task'], work_id=i['id'], minutes=self.win.selected_minutes
+                    ),
+                ))
+            if movable and not row_data['continued'] and (primary_btn is None or primary_btn.get_label() != 'Move…'):
+                more.append(('Move…', lambda e=event, d=row_day: self._move_event(e, d)))
+            if event and not row_data['continued']:
+                more.append(('Skip occurrence', lambda e=event, d=row_day: self._skip_event(e, d)))
+        elif group == 'due_today':
+            if item and item.get('waiting_on'):
+                primary_btn = button('Unblock', lambda w=wid: self.win._unblock_work(w), 'fd-pill-active')
+            elif row_data.get('other_booking'):
+                ob = row_data['other_booking']
+                if ob.get('key') and '/' not in ob['key']:
+                    primary_btn = button('Move…', lambda i=item: self.win._reminder_dialog(i), 'fd-pill')
+                else:
+                    primary_btn = button('Open Day', lambda d=ob['dt'].date(): self._open_day(d), 'fd-mini')
+            else:
+                primary_btn = button('Schedule…', lambda i=item: self.win._work_dialog(i, plan=True), 'fd-pill')
+            if item and not item.get('waiting_on') and not self.app.state:
+                more.append((
+                    f'Quick start · {self.win.selected_minutes} min',
+                    lambda i=item: self.win.start_course_work(
+                        i['task'], work_id=i['id'], minutes=self.win.selected_minutes
+                    ),
+                ))
+
+        if item and wid:
+            more.append(('Details', lambda i=item: self._details_dialog(i)))
+            more.append(('Edit task', lambda i=item: self._task_dialog(i)))
+            more.append(('Steps', lambda i=item: self._steps_dialog(i)))
+            if item.get('outcome') != 'Done':
+                more.append(('Done', lambda w=wid: self.win.complete_task(w)))
+                if group != 'earlier':
+                    more.append(('Edit blocker' if item.get('waiting_on') else 'Waiting on…',
+                                 lambda w=wid: self.win._prompt_waiting_on(w)))
+            else:
+                more.append(('Reopen', lambda w=wid: self.app.update_work(w, outcome='')))
+            if self.app.state.get('work_id') != wid and not item.get('archived'):
+                more.append(('Archive', lambda w=wid: self.win.archive_task(w)))
+                if item.get('source') != 'study':
+                    more.append(('Move to Trash', lambda w=wid: self._trash_task(w)))
+        if row_data['kind'] == 'focus' and not row_data.get('continued'):
+            more.append(('Open Day', lambda d=row_day: self._open_day(d)))
+
+        if more:
+            row.pack_end(action_menu('•••', more, description=f"More actions for {title_text}"), False, False, 0)
+        if primary_btn is not None:
+            row.pack_end(primary_btn, False, False, 0)
+        return row
+
     def show_course(self, course_id):
-        self.search.set_text('')
-        self.filter_course = course_id
-        self.filter_status = 'all'
+        self._previous_view = (self.filter_status, self.filter_course, self.search.get_text())
+        self._syncing_filters = True
+        try:
+            self.search.set_text('')
+            self.filter_course = course_id
+            self.filter_status = 'all'
+        finally:
+            self._syncing_filters = False
         self.win.notebook.set_current_page(8)
         self.refresh()
         self.get_vadjustment().set_value(0)
 
-    def _set_status(self, status):
+    def reveal_task(self, work_id):
+        """Switch views if needed to reveal a specific task, keeping a route back."""
+        item = worklog.get(self.db, work_id)
+        if not item:
+            return False
+        self._previous_view = (self.filter_status, self.filter_course, self.search.get_text())
+        self._syncing_filters = True
+        try:
+            if item.get('trashed_at'):
+                self.filter_status = 'trash'
+            elif item.get('archived'):
+                self.filter_status = 'archived'
+            elif item.get('outcome') == 'Done':
+                self.filter_status = 'done'
+            elif self.filter_status in ('done', 'archived', 'trash'):
+                self.filter_status = 'open'
+            if self.filter_course is not None and item.get('course_id') != self.filter_course:
+                self.filter_course = None
+            self.search.set_text(f'#{work_id}')
+        finally:
+            self._syncing_filters = False
+        self.win.notebook.set_current_page(8)
+        self.refresh()
+        self.get_vadjustment().set_value(0)
+        return True
+
+    def _set_status(self, status, *, save_previous=False):
+        if save_previous:
+            self._previous_view = (self.filter_status, self.filter_course, self.search.get_text())
+        else:
+            self._previous_view = None
         self.filter_status = status
         self.refresh()
 
@@ -1676,14 +2383,74 @@ class TasksPage(Gtk.ScrolledWindow):
         self.filter_course = cid
         self.refresh()
 
+    def _details_dialog(self, item):
+        wid = item['id']
+        latest = worklog.get(self.db, wid) or item
+        merged = dict(item)
+        merged.update(latest)
+        merged['timer_seconds'] = item.get('timer_seconds', 0)
+        dlg = Gtk.Dialog(title=f"Details · {merged['task']}", transient_for=self.win, modal=True)
+        dlg.set_default_size(460, -1)
+        dlg.add_button('Close', Gtk.ResponseType.CLOSE)
+        area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=16)
+        wrap_dialog_content(dlg, area)
+
+        area.add(label(_task_title_line(merged), 'fd-section'))
+        effort = lifetime_effort_text(merged)
+        area.add(label(effort or 'Estimate unknown', 'fd-goal-line'))
+
+        now_ts = int(time.time())
+        if merged.get('personal_due') and merged.get('assessment_due') and merged['personal_due'] != merged['assessment_due']:
+            area.add(label(f"Personal deadline · {due_text(merged['personal_due'], now=now_ts)}"))
+            area.add(label(f"Assessment deadline · {due_text(merged['assessment_due'], now=now_ts)}"))
+        elif merged.get('effective_due'):
+            area.add(label(due_text(merged['effective_due'], now=now_ts)))
+
+        if merged.get('action'):
+            area.add(label('Next step · ' + merged['action']))
+        if merged.get('waiting_on'):
+            area.add(label('Waiting on · ' + merged['waiting_on'], 'fd-badge-warn'))
+        if merged.get('outcome'):
+            area.add(label('Outcome · ' + merged['outcome']))
+        if merged.get('result'):
+            area.add(label('Findings · ' + merged['result']))
+
+        steps = core.list_subtasks(self.db, merged['task'], only_open=False, work_id=wid)
+        if steps:
+            done_n = sum(bool(s['done']) for s in steps)
+            area.add(label(f'Steps · {done_n}/{len(steps)}', 'fd-goal-line'))
+            for s in steps[:8]:
+                mark = '✓' if s['done'] else '○'
+                area.add(label(f"  {mark} {s['title']}"))
+
+        resources = [r for r in [merged.get('resource') or ''] + (merged.get('workspace_extra') or '').splitlines() if r.strip()]
+        if resources:
+            area.add(label('Resources', 'fd-goal-line'))
+            for res in resources:
+                rline = Gtk.Box(spacing=6)
+                rline.pack_start(label(res.strip(), 'fd-muted'), True, True, 0)
+                if hasattr(self.win, '_open_uri'):
+                    rline.pack_end(button('Open', lambda r=res.strip(): self.win._open_uri(r), 'fd-mini'), False, False, 0)
+                area.add(rline)
+
+        actions = Gtk.Box(spacing=8)
+        actions.add(button('Edit task', lambda: (dlg.response(Gtk.ResponseType.CLOSE), self._task_dialog(merged)), 'fd-pill'))
+        actions.add(button('Steps', lambda: (dlg.response(Gtk.ResponseType.CLOSE), self._steps_dialog(merged)), 'fd-pill'))
+        if merged.get('outcome') != 'Done' and not merged.get('archived'):
+            actions.add(button('Done', lambda: (dlg.response(Gtk.ResponseType.CLOSE), self.win.complete_task(wid)), 'fd-mini'))
+        elif merged.get('outcome') == 'Done':
+            actions.add(button('Reopen', lambda: (dlg.response(Gtk.ResponseType.CLOSE), self.app.update_work(wid, outcome='')), 'fd-mini'))
+        area.add(actions)
+
+        dlg.show_all()
+        dlg.run()
+        dlg.destroy()
+
     def _task_row(self, item, now):
         row = Gtk.Box(spacing=8)
         row.get_style_context().add_class('fd-row')
         txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        course_tag = item.get('course_code') or item.get('course_name') or ''
-        kind_code = item.get('kind') or ''
-        kind_tag = KIND_LABELS.get(kind_code, '') if kind_code else ''
-        title_line = ' · '.join(part for part in (course_tag, kind_tag, item['task']) if part)
+        title_line = _task_title_line(item)
         txt.pack_start(label(title_line, 'fd-goal-line'), False, False, 0)
         done_steps, step_count = item.get('step_counts', (0, 0))
         meta = []
@@ -1691,10 +2458,11 @@ class TasksPage(Gtk.ScrolledWindow):
             meta.append('Closed work' if item['profile'] == 'closed' else 'Research')
         if item.get('effective_due'):
             meta.append(due_text(item['effective_due'], now=now))
-        if item.get('reminder_due') and item['decision'] in worklog.PENDING_DECISIONS:
-            reminder = dt.datetime.fromtimestamp(item['reminder_due'])
+        pending = bool(item.get('reminder_due') and item.get('decision') in worklog.PENDING_DECISIONS)
+        rem_dt = dt.datetime.fromtimestamp(item['reminder_due']) if pending else None
+        if pending:
             mode = 'Auto start' if item['automatic'] else 'Reminder'
-            meta.append(f'{mode} {reminder:%a %d %b, %H:%M}')
+            meta.append(f'{mode} {rem_dt:%a %d %b, %H:%M}')
         effort = effort_text(item)
         if effort:
             meta.append(effort)
@@ -1720,41 +2488,74 @@ class TasksPage(Gtk.ScrolledWindow):
             row.pack_end(button('Restore', lambda: self.win.archive_task(item['id'], False), 'fd-pill'),
                          False, False, 0)
             return row
-        more = [('Edit task', lambda: self._task_dialog(item)), ('Steps', lambda: self._steps_dialog(item))]
+        more = [('Details', lambda i=item: self._details_dialog(i)),
+                ('Edit task', lambda i=item: self._task_dialog(i)),
+                ('Steps', lambda i=item: self._steps_dialog(i))]
         if item['outcome'] != 'Done':
             more.append(('Edit blocker' if item.get('waiting_on') else 'Waiting on…',
-                         lambda: self.win._prompt_waiting_on(item['id'])))
+                         lambda w=item['id']: self.win._prompt_waiting_on(w)))
         if self.app.state.get('work_id') != item['id']:
-            more.append(('Archive', lambda: self.win.archive_task(item['id'])))
+            more.append(('Archive', lambda w=item['id']: self.win.archive_task(w)))
             if item['source'] != 'study':
-                more.append(('Move to Trash', lambda: self._trash_task(item['id'])))
+                more.append(('Move to Trash', lambda w=item['id']: self._trash_task(w)))
         if item['outcome'] != 'Done' and not item.get('waiting_on'):
-            more.append(('Set reminder', lambda: self.win._work_dialog(item, plan=True)))
-        row.pack_end(action_menu('•••', more, description=f"More actions for {item['task']}"), False, False, 0)
-        if item['outcome'] != 'Done':
-            if item.get('waiting_on'):
-                row.pack_end(button('Unblock', lambda: self.win._unblock_work(item['id']), 'fd-pill-active'), False, False, 0)
-            elif not self.app.state:
-                row.pack_end(
-                    button(
-                        f'Start · {self.win.selected_minutes} min',
+            if pending and item.get('appointment'):
+                if not self.app.state and item.get('decision') not in ('held', 'missed'):
+                    more.append((
+                        f'Quick start · {self.win.selected_minutes} min',
                         lambda i=item: self.win.start_course_work(
                             i['task'], work_id=i['id'], minutes=self.win.selected_minutes
                         ),
-                        'fd-pill-active',
-                    ),
-                    False,
-                    False,
-                    0,
-                )
+                    ))
+                more.append(('Move reminder…', lambda i=item: self.win._work_dialog(i, plan=True)))
+            else:
+                more.append(('Set reminder', lambda i=item: self.win._work_dialog(i, plan=True)))
+        row.pack_end(action_menu('•••', more, description=f"More actions for {item['task']}"), False, False, 0)
+        if item['outcome'] != 'Done':
+            if item.get('waiting_on'):
+                row.pack_end(button('Unblock', lambda w=item['id']: self.win._unblock_work(w), 'fd-pill-active'), False, False, 0)
+            elif pending and item.get('decision') in ('held', 'missed'):
+                row.pack_end(button('Review', self._open_review, 'fd-pill-active'), False, False, 0)
+            elif not self.app.state:
+                if pending and item.get('appointment'):
+                    cfg = getattr(self.app, 'cfg', None) or {}
+                    mins = item.get('reminder_minutes') or (
+                        10 if '/goal-' in item['appointment'] else cfg.get('minutes', self.win.selected_minutes)
+                    )
+                    if rem_dt.date() == dt.date.fromtimestamp(now):
+                        is_future = item['reminder_due'] > now
+                        lbl = f'Start early · {mins} min' if is_future else f'Start {mins} min'
+                        btn = button(lbl, lambda i=item, d=rem_dt.date(): self._start_booked_task(i, d), 'fd-pill-active')
+                        if is_future:
+                            btn.set_tooltip_text(
+                                f"Starts a {mins}-minute session now and closes the {rem_dt:%H:%M} booking."
+                            )
+                        row.pack_end(btn, False, False, 0)
+                    elif '/' not in item['appointment']:
+                        row.pack_end(button('Move…', lambda i=item: self.win._reminder_dialog(i), 'fd-pill'), False, False, 0)
+                    else:
+                        row.pack_end(button('Open Day', lambda d=rem_dt.date(): self._open_day(d), 'fd-mini'), False, False, 0)
+                else:
+                    row.pack_end(
+                        button(
+                            f'Quick start · {self.win.selected_minutes} min',
+                            lambda i=item: self.win.start_course_work(
+                                i['task'], work_id=i['id'], minutes=self.win.selected_minutes
+                            ),
+                            'fd-pill-active',
+                        ),
+                        False,
+                        False,
+                        0,
+                    )
             row.pack_end(
-                button('Done', lambda i=item: self.win.complete_task(i['id']), 'fd-mini'),
+                button('Done', lambda w=item['id']: self.win.complete_task(w), 'fd-mini'),
                 False,
                 False,
                 0,
             )
         else:
-            row.pack_end(button('Reopen', lambda: self.app.update_work(item['id'], outcome=''), 'fd-mini'),
+            row.pack_end(button('Reopen', lambda w=item['id']: self.app.update_work(w, outcome=''), 'fd-mini'),
                          False, False, 0)
         return row
 

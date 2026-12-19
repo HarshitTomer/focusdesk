@@ -181,6 +181,12 @@ button.fd-options:hover, button.fd-options:checked { background: @fd_tint; borde
                border-radius: 10px; padding: 10px 12px; }
 .fd-day-current { background: @fd_rest_bg; border-left-color: #20836c; }
 .fd-day-gap { border: 1px dashed @fd_edge; border-radius: 10px; padding: 6px 12px; }
+.fd-task-row { padding: 9px 6px; border-top: 1px solid @fd_line; }
+.fd-time-col { min-width: 96px; }
+.fd-time-col .fd-goal-line { color: @fd_text; font-weight: 600; font-size: 13px; }
+.fd-task-current { background: @fd_rest_bg; border-left: 3px solid @fd_rest_edge; border-radius: 6px; padding-left: 9px; }
+.fd-task-warn { background: @fd_warning_bg; border-left: 3px solid @fd_warning; border-radius: 6px; padding-left: 9px; }
+.fd-today-banner { background: @fd_soft; border-radius: 8px; padding: 5px 10px; }
 .fd-day { background: @fd_soft; border-radius: 8px; padding: 7px 1px; }
 .fd-day label { color: @fd_muted; font-size: 13px; }
 .fd-day-met { background: @fd_rest_bg; }
@@ -4763,9 +4769,12 @@ class DashboardWindow(Gtk.Window):
         self._step_work_id = None
         self._break_start = None
         self._reset_epoch += 1
-        self.tasks_page._rendered_tasks = None
-        self.tasks_page._task_cards = {}
-        self.tasks_page._task_rows = {}
+        if hasattr(self.tasks_page, 'reset_view'):
+            self.tasks_page.reset_view()
+        else:
+            self.tasks_page._rendered_tasks = None
+            self.tasks_page._task_cards = {}
+            self.tasks_page._task_rows = {}
         self.day_page._render_key = None
         self.goals_page.last_update = 0
         dismiss_popup()
