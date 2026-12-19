@@ -1,6 +1,7 @@
 const api = globalThis.browser || chrome;
-const family = globalThis.browser ? 'firefox' : 'chromium';
 const extensionPage = api.runtime.getURL('blocked.html');
+// Chrome 148+ also exposes globalThis.browser. Identify the extension by its own URL.
+const family = extensionPage.startsWith('chrome-extension://') ? 'chromium' : 'firefox';
 let port, policy = {}, retry, lastSampleAt = 0;
 const temporary = new Map();
 const redirects = new Map();

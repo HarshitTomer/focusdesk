@@ -54,7 +54,9 @@ async function run(write) {
     }
   } catch (err) {
     connected = false;
-    report.textContent = err.message;
+    report.textContent = err.message.includes('Receiving end does not exist')
+      ? 'Chrome could not reach Companion. In chrome://extensions check that Focusdesk Companion is enabled in this profile, reload it, then refresh this tab. Your key has not been checked yet.'
+      : err.message;
   } finally {
     check.disabled = key.disabled = false;
     create.disabled = !connected || created;

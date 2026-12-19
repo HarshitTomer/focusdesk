@@ -29,7 +29,8 @@ class ExtensionTests(unittest.TestCase):
             const createdAlarms = [];
             const fakePort = {onMessage: listener, onDisconnect: listener, postMessage(m) {messages.push(m)}};
             globalThis.browser = {
-              runtime: {getURL: x => x, connectNative: () => fakePort, sendMessage() {},
+              runtime: {getURL: x => 'chrome-extension://fixture/' + x, connectNative: () => fakePort, sendMessage() {},
+                        onMessageExternal: {addListener(fn) { callbacks.external = fn; }},
                         onMessage: {addListener(fn) { callbacks.message = fn; }}},
               tabs: {query: async () => [], update: async () => {}, onUpdated: {addListener(fn) {callbacks.updated = fn;}},
                      onActivated: listener, onRemoved: listener},
@@ -37,11 +38,13 @@ class ExtensionTests(unittest.TestCase):
               alarms: {create(name, info) { createdAlarms.push({name, info}); },
                        onAlarm: {addListener(fn) { callbacks.alarm = fn; }}}
             };
+            // Chrome 148+ provides both API namespaces.
+            globalThis.chrome = globalThis.browser;
             function setInterval() {}
             function setTimeout() {}
             function clearTimeout() {}
             const crypto = {randomUUID: () => 'abc'};
-            const sender = {url:'blocked.html', tab:{id:1, windowId:2}};
+            const sender = {url:browser.runtime.getURL('blocked.html'), tab:{id:1, windowId:2}};
             let answer;
             function ask(type, options={}) {
               answer = null;
@@ -56,12 +59,14 @@ class ExtensionTests(unittest.TestCase):
         """)
 
     def test_planner_http_is_limited_to_loopback(self):
+        self.assertEqual(self.js('typeof callbacks.external'), 'function')
+        self.assertEqual(self.js('family'), 'chromium')
         self.js("""
             URL = function(x) {this.origin = x.split('/').slice(0,3).join('/')};
             function TextEncoder() {this.encode = text => text;}
             function attempt(origin) {
               const sender = {url:origin+'/',origin,tab:{id:1},frameId:0};
-              return fromPlanner({version:1,key:'a'.repeat(43),op:'context'}, sender, () => {});
+              return callbacks.external({version:1,key:'a'.repeat(43),op:'context'}, sender, () => {});
             }
         """)
         self.assertEqual(self.js("attempt('http://muse.ai')"), 'false')
@@ -109,7 +114,7 @@ class ExtensionTests(unittest.TestCase):
             browser.tabs.update = async (id, data) => { selected = [id, data]; };
             ask('openDraft');
         ''')
-        self.assertEqual(self.js('opened.url'), 'draft.html')
+        self.assertEqual(self.js('opened.url'), 'chrome-extension://fixture/draft.html')
         self.js("browser.tabs.query = async () => [{...opened, id: 42}]; ask('openDraft');")
         self.assertEqual(self.js('JSON.stringify(selected)'), '[42,{"active":true}]')
 
@@ -368,7 +373,7 @@ class ExtensionTests(unittest.TestCase):
         self.assertEqual(self.js("blocked('reddit.com')"), 'true')
         self.assertEqual(self.js('reblocked.length'), '1')
         self.assertEqual(self.js('reblocked[0].id'), '21')
-        self.assertEqual(self.js('reblocked[0].url'), 'blocked.html')
+        self.assertEqual(self.js('reblocked[0].url'), 'chrome-extension://fixture/blocked.html')
         self.assertEqual(self.js('detours'), '0')
 
         # System domains can never be peeked.
@@ -494,7 +499,7 @@ class ExtensionTests(unittest.TestCase):
                      domains: ['youtube.com'], blocked_sites: []});
         """)
         self.assertEqual(self.js('swept.map(x => x.id).join()'), '31')
-        self.assertEqual(self.js('swept[0].url'), 'blocked.html')
+        self.assertEqual(self.js('swept[0].url'), 'chrome-extension://fixture/blocked.html')
         self.assertEqual(self.js('detours'), '0')
 
         # Adding a newly blocked site mid-session also sweeps inactive tabs without inflating detours.
