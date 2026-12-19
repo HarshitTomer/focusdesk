@@ -1,4 +1,5 @@
 """Local work items. Timers and schedule decisions never imply an outcome."""
+from contextlib import nullcontext
 import datetime as dt
 import re
 import statistics
@@ -38,6 +39,13 @@ def _active_intervals(start, finish, paused, resumed, lower, upper, gaps):
 def migrate(db):
     in_transaction = db.in_transaction
     for statement in (
+        """CREATE TABLE IF NOT EXISTS planner_clients (
+            origin TEXT PRIMARY KEY, key_hash TEXT NOT NULL, allow_purge INTEGER NOT NULL
+        )""",
+        """CREATE TABLE IF NOT EXISTS planner_receipts (
+            origin TEXT NOT NULL, request_id TEXT NOT NULL, digest TEXT NOT NULL,
+            receipt TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(origin, request_id)
+        )""",
         """CREATE TABLE IF NOT EXISTS day_blocks (
             id INTEGER PRIMARY KEY AUTOINCREMENT, first_day TEXT NOT NULL, until_day TEXT,
             weekdays TEXT NOT NULL, clock TEXT NOT NULL, minutes INTEGER NOT NULL,
@@ -112,6 +120,7 @@ def migrate(db):
         ('sessions', 'work_id', 'INTEGER'),
         ('sessions', 'result', "TEXT DEFAULT ''"),
         ('subtasks', 'work_id', 'INTEGER'),
+        ('work_items', 'trashed_at', 'INTEGER'),
         ('work_items', 'archived', 'INTEGER NOT NULL DEFAULT 0'),
         ('work_items', 'goal_id', 'INTEGER'),
         ('work_items', 'manual_minutes', 'INTEGER NOT NULL DEFAULT 0'),
@@ -188,7 +197,7 @@ def workspace_resources(item):
 
 def create(db, task, profile, source='manual', action='', resource='', now=None, goal_id=None,
            course_id=None, kind='', due_at=None, estimate_minutes=0, waiting_on='',
-           workspace_extra='', open_on_start=False, *, parked_id=None):
+           workspace_extra='', open_on_start=False, *, parked_id=None, commit=True):
     stamp = int(time.time() if now is None else now)
     if not task.strip() or profile not in ('closed', 'research'):
         raise ValueError('Choose a task and profile.')
@@ -213,7 +222,7 @@ def create(db, task, profile, source='manual', action='', resource='', now=None,
             raise ValueError('Choose an existing course.')
         if goal_id is None and row[0] is not None:
             goal_id = row[0]
-    with db:
+    with db if commit else nullcontext():
         if parked_id is not None:
             if not _has_table(db, 'parking_lot') or db.execute(
                 'UPDATE parking_lot SET done = 1 WHERE id = ? AND done = 0',
@@ -231,7 +240,7 @@ def create(db, task, profile, source='manual', action='', resource='', now=None,
         ).lastrowid
 
 
-def update(db, work_id, **values):
+def update(db, work_id, *, commit=True, **values):
     """Only write explicitly supplied fields. Empty outcome means unreported."""
     if values.keys() - {'archived', 'action', 'profile', 'resource', 'outcome', 'result', 'first_work',
                         'goal_id', 'manual_day', 'manual_minutes', 'course_id', 'kind',
@@ -242,6 +251,8 @@ def update(db, work_id, **values):
         raise ValueError('Choose Archive or Restore.')
     if 'waiting_on' in values:
         values['waiting_on'] = (values['waiting_on'] or '').strip()
+    if values.get('archived') is False:
+        values['trashed_at'] = None
     if 'task' in values:
         values['task'] = (values['task'] or '').strip()
         if not values['task']:
@@ -301,7 +312,7 @@ def update(db, work_id, **values):
             values['done_on'] = ''
     values['updated'] = int(time.time())
     fields = ', '.join(f'{key}=?' for key in values)
-    with db:
+    with db if commit else nullcontext():
         db.execute(f'UPDATE work_items SET {fields} WHERE id=?', (*values.values(), work_id))
         if 'task' in values:
             db.execute('UPDATE subtasks SET task=? WHERE work_id=?', (values['task'], work_id))
@@ -311,6 +322,28 @@ def update(db, work_id, **values):
                 decision = 'cancelled'
             db.execute(f"""UPDATE appointments SET decision=? WHERE work_id=?
                           AND decision IN {PENDING_SQL}""", (decision, work_id, *PENDING_DECISIONS))
+
+
+def trash_task(db, wid, *, commit=True):
+    """Archive for all existing queries and keep the original history and links."""
+    with db if commit else nullcontext():
+        update(db, wid, archived=True, commit=False)
+        db.execute('UPDATE work_items SET trashed_at=? WHERE id=?', (int(time.time()), wid))
+
+
+def purge_task(db, wid, *, commit=True):
+    """Remove a trashed task. Keep independent session history and assessments."""
+    with db if commit else nullcontext():
+        item = get(db, wid)
+        if not item or not item['trashed_at'] or not item['archived'] or item['source'] == 'study':
+            raise ValueError('Only a task in Trash can be permanently deleted.')
+        for table in ('appointments', 'subtasks', 'focus_draft'):
+            db.execute(f'DELETE FROM {table} WHERE work_id=?', (wid,))
+        for table in ('next_up_pin', 'next_up_order'):
+            db.execute(f"DELETE FROM {table} WHERE kind='work' AND item_id=?", (wid,))
+        for table in ('sessions', 'assessments'):
+            db.execute(f'UPDATE {table} SET work_id=NULL WHERE work_id=?', (wid,))
+        db.execute('DELETE FROM work_items WHERE id=?', (wid,))
 
 
 def validate_log(day, minutes):
@@ -362,7 +395,14 @@ def list_work(db, since=0, today=None, goal_id=None, course_id=None):
                                w.updated DESC, w.id DESC
     """, (goal_id, goal_id, course_id, course_id, today, today, today,
           today, today, today, today, today, since, since, since, *PENDING_DECISIONS, today, since, now))
-    totals = {item['id']: 0 for item in items if item['timers']}
+    totals = timer_totals(db, (item['id'] for item in items if item['timers']), now)
+    for item in items:
+        item['timer_seconds'] = totals.get(item['id'], 0)
+    return items
+
+
+def timer_totals(db, work_ids, now):
+    totals = dict.fromkeys(work_ids, 0)
     ids = list(totals)
     for offset in range(0, len(ids), 500):
         group = ids[offset:offset + 500]
@@ -381,9 +421,15 @@ def list_work(db, since=0, today=None, goal_id=None, course_id=None):
         for wid, start, finish, paused, resumed in timers:
             intervals = _active_intervals(start, finish, paused, resumed, start, now, gaps.get(start, []))
             totals[wid] += sum(b - a for a, b in intervals)
-    for item in items:
-        item['timer_seconds'] = totals.get(item['id'], 0)
-    return items
+    return totals
+
+
+def logged_seconds(item, timer_seconds=None):
+    """Whole-task effort. Timer totals already exclude pauses and non-starts."""
+    if timer_seconds is None:
+        timer_seconds = item['timer_seconds']
+    manual = 0 if item.get('outcome') == "Didn't start" else item.get('manual_minutes', 0)
+    return timer_seconds + (manual or 0) * 60
 
 
 def summary(db, since):
@@ -406,11 +452,11 @@ def summary(db, since):
     return text
 
 
-def book(db, work_id, planned, automatic, key=None, *, minutes=None):
+def book(db, work_id, planned, automatic, key=None, *, minutes=None, commit=True):
     if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= 360):
         raise ValueError('Choose a focus time from 1 to 360 minutes.')
     key = key or uuid.uuid4().hex
-    with db:
+    with db if commit else nullcontext():
         db.execute(f"""UPDATE appointments SET decision='replaced' WHERE work_id=?
                       AND decision IN {PENDING_SQL}""", (work_id, *PENDING_DECISIONS))
         db.execute('INSERT INTO appointments(key, work_id, planned, due, automatic, minutes) VALUES (?,?,?,?,?,?)',
@@ -485,7 +531,7 @@ def smaller_step(task):
 
 def erase(db):
     with db:
-        for table in ('day_skips', 'day_blocks', 'focus_draft', 'study_days', 'timer_breaks', 'focus_pauses', 'sessions', 'activity', 'events', 'appointments',
+        for table in ('planner_clients', 'planner_receipts', 'day_skips', 'day_blocks', 'focus_draft', 'study_days', 'timer_breaks', 'focus_pauses', 'sessions', 'activity', 'events', 'appointments',
                       'work_items', 'goals', 'subtasks', 'parking_lot', 'next_up_pin', 'next_up_order'):
             db.execute(f'DELETE FROM {table}')
         for table in ('attendance_log', 'class_overrides', 'assessments'):

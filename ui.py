@@ -7,6 +7,7 @@ import gi
 import worklog
 import study
 import planning
+import planner
 import planning_ui
 
 gi.require_version('Gtk', '3.0')
@@ -933,6 +934,8 @@ class DashboardWindow(Gtk.Window):
         self.first_entry.get_accessible().set_name('First step (optional)')
         self.first_entry.connect('activate', lambda *_: self._on_start_clicked())
         form.pack_start(self.first_entry, False, False, 0)
+        self.ready_checkpoint = self._checkpoint_label()
+        form.pack_start(self.ready_checkpoint, False, False, 0)
         self.plan_details = Gtk.MenuButton()
         self.plan_details.get_style_context().add_class('fd-options')
         self.plan_details.set_tooltip_text('Change timer, break or goal')
@@ -1040,6 +1043,8 @@ class DashboardWindow(Gtk.Window):
         self.active_carry_label = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=46)
         self.active_carry_label.get_style_context().add_class('fd-title')
         context.pack_start(self.active_carry_label, False, False, 0)
+        self.active_checkpoint = self._checkpoint_label()
+        context.pack_start(self.active_checkpoint, False, False, 0)
         top_active.pack_start(context, True, True, 0)
         self.active_box.pack_start(top_active, False, False, 0)
         step_actions = Gtk.Box(spacing=6)
@@ -1051,7 +1056,10 @@ class DashboardWindow(Gtk.Window):
         ], description='Choose a smaller step or record a blocker')
         for btn in (self.advance_btn, self.open_btn, self.started_btn):
             step_actions.pack_start(btn, False, False, 0)
+        self.checkpoint_btn = make_button('Checkpoint', self._save_checkpoint, 'fd-mini')
+        self.checkpoint_btn.set_tooltip_text('Record a finding and where to resume without ending the timer')
         step_actions.pack_end(self.stuck_btn, False, False, 0)
+        step_actions.pack_end(self.checkpoint_btn, False, False, 0)
         self.active_box.pack_start(step_actions, False, False, 0)
         self.note_row = Gtk.Box(spacing=6)
         note_row = self.note_row
@@ -1708,6 +1716,8 @@ class DashboardWindow(Gtk.Window):
                     self._original_form = (self._selected_title, self._original_action)
                     self._filling_form = False
                     self._queue_draft()
+                if self.selected_work:
+                    self._show_checkpoint(self.ready_checkpoint, selected)
             self._keep_draft = False
             self._sync_ready_pills()
         elif in_session:
@@ -1719,6 +1729,8 @@ class DashboardWindow(Gtk.Window):
                 context.append(task)
             self.active_task_label.set_text('   ·   '.join(context))
             self.active_carry_label.set_text(cue)
+            self.checkpoint_btn.set_visible(bool(item and not item['archived']))
+            self._show_checkpoint(self.active_checkpoint, item)
             self.active_task_label.set_visible(bool(context) and context != [cue])
             self.advance_btn.set_visible(bool(self.app.state.get('carry_note') or list_subtasks(
                 self.app.db, self.app.state['task'], True, self.app.state.get('work_id'))))
@@ -2039,6 +2051,28 @@ class DashboardWindow(Gtk.Window):
         self.finish_row.add(close)
         self.finish_row.show_all()
 
+    @staticmethod
+    def _checkpoint_label():
+        label = styled(Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=46), 'fd-muted')
+        label.set_no_show_all(True)
+        return label
+
+    @staticmethod
+    def _show_checkpoint(label, item):
+        result = (item or {}).get('result', '').strip()
+        label.set_text('Checkpoint · ' + ' '.join(result.split()) if result else '')
+        label.set_tooltip_text(result or None)
+        label.set_visible(bool(result))
+
+    def _save_checkpoint(self):
+        state = self.app.state
+        if state.get('phase') not in ('focus', 'paused'):
+            return
+        item = worklog.get(self.app.db, state.get('work_id'))
+        if item and not item['archived']:
+            self._edit_session_dialog(dict(start=state['start'], task=item['task'], result=item['result'],
+                                           note=item['action']), checkpoint=item)
+
     def _select_work(self, item, draft_id=None):
         self._flush_draft()
         self._draft_id = draft_id
@@ -2059,6 +2093,7 @@ class DashboardWindow(Gtk.Window):
                 "SELECT 1 FROM work_items WHERE task=? AND (outcome='Done' OR archived=1 OR waiting_on!='')", (default,)).fetchone():
             default = ''
         self.selected_work = item['id'] if item else None
+        self._show_checkpoint(self.ready_checkpoint, item)
         self._selected_title = item['task'] if item else ''
         self.goal_entry.set_text(self._selected_title if item else default)
         goal_ui.choices(self.goal_choice, self.app.db, item['goal_id'] if item else None)
@@ -3145,11 +3180,14 @@ class DashboardWindow(Gtk.Window):
             initial = self.first_entry.get_text()
         extras = area
         if not plan:
-            fold = Gtk.Expander(label='Next action and pinned work')
-            fold.set_expanded(bool(initial or (item and item['resource'])))
+            fold = Gtk.Expander(label='Next action, pinned work and estimate')
+            fold.set_expanded(bool(initial or (item and (item['resource'] or item['estimate_minutes']))))
             extras = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             fold.add(extras)
             area.pack_start(fold, False, False, 0)
+            estimate = Gtk.SpinButton.new_with_range(0, 1440, 1)
+            estimate.set_value(item['estimate_minutes'] if item else 0)
+            field('Whole task estimate · minutes (0 if unknown)', estimate, extras)
         action = field('Next action', Gtk.Entry(text=initial), extras)
         pin = field('Pinned work · absolute path or web link', Gtk.Entry(text=item['resource'] if item else ''), extras)
         if plan:
@@ -3208,6 +3246,9 @@ class DashboardWindow(Gtk.Window):
                         or (plan and (current_item['outcome'] == 'Done' or current_item['waiting_on']))):
                     self.feedback('Task changed', 'Changes were not saved.')
                     break
+                if not plan and any(current_item[k] != item[k] for k in ('action', 'result', 'outcome', 'estimate_minutes')):
+                    self.feedback('Work log changed', 'Kept the newer entry. Reopen it to make changes.')
+                    break
                 if plan and planned and worklog.pending_for(self.app.db, item['id']) != pending:
                     self.feedback('Reminder changed', 'Kept the newer reminder.')
                     break
@@ -3228,6 +3269,8 @@ class DashboardWindow(Gtk.Window):
                 if from_focus:
                     updates['profile'] = self.selected_profile
             else:
+                if not item or estimate.get_value_as_int() != item['estimate_minutes']:
+                    updates['estimate_minutes'] = estimate.get_value_as_int()
                 updates.update(result=result.get_text().strip(), outcome=outcome.get_active_text() if outcome.get_active() else '')
             if plan and not item:
                 self.app.db.execute('UPDATE subtasks SET work_id=? WHERE task=? AND work_id IS NULL', (wid, name))
@@ -3275,15 +3318,18 @@ class DashboardWindow(Gtk.Window):
                 lines.append(academics_ui.due_text(item['due_at']))
             if item.get('goal_name') and item['goal_name'] != item['task']:
                 lines.append('Goal · ' + item['goal_name'])
+            effort = academics_ui.effort_text(item)
+            if effort:
+                lines.append(effort)
             times = []
             if item['timer_seconds']:
                 times.append(f"{format_duration(item['timer_seconds'])} on timer")
-            if item['manual_minutes']:
+            if item['manual_minutes'] and item['outcome'] != "Didn't start":
                 times.append(f"{item['manual_minutes']} min outside timers")
             if times:
                 lines.append('   ·   '.join(times))
             if item['result']:
-                lines.append(item['result'])
+                lines.append('Checkpoint · ' + item['result'])
             if item['action'] and status != 'Done':
                 lines.append('Next · ' + item['action'])
             if item.get('waiting_on') and status != 'Done':
@@ -4347,9 +4393,12 @@ class DashboardWindow(Gtk.Window):
                 row = Gtk.Box(spacing=8)
                 row.get_style_context().add_class('fd-row')
                 when = dt.datetime.fromtimestamp(sess['start']).strftime('%b %d %H:%M')
+                elapsed = format_duration(sess['duration_sec'])
+                if sess['planned_minutes']:
+                    elapsed = f"Timer · {sess['planned_minutes']}m planned · {elapsed} elapsed"
                 parts = [
                     when,
-                    format_duration(sess['duration_sec']),
+                    elapsed,
                     sess['profile'],
                     sess['status'],
                 ]
@@ -4522,11 +4571,12 @@ class DashboardWindow(Gtk.Window):
 
         self.radar_card.show_all()
 
-    def _edit_session_dialog(self, sess):
+    def _edit_session_dialog(self, sess, *, checkpoint=None):
         orig = self.app.db.execute(
             'SELECT work_id, outcome, note, result FROM sessions WHERE start=?', (sess['start'],)
         ).fetchone()
-        dlg = Gtk.Dialog(title='Edit session log', transient_for=self, modal=True)
+        title = 'Research checkpoint' if checkpoint else 'Edit session log'
+        dlg = Gtk.Dialog(title=title, transient_for=self, modal=True)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
         dlg.get_style_context().add_class('fd-root')
         area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -4534,24 +4584,30 @@ class DashboardWindow(Gtk.Window):
         academics_ui.wrap_dialog_content(dlg, area)
 
         area.pack_start(Gtk.Label(label=sess['task'] or 'Untitled', xalign=0, wrap=True), False, False, 0)
-        outcome_cb = Gtk.ComboBoxText()
-        choices = ['Unknown', *worklog.OUTCOMES]
-        previous = {'Reached target': 'Done', 'Made progress': 'Progress'}.get(sess['outcome'], sess['outcome'])
-        for c in choices:
-            outcome_cb.append_text(c)
-        outcome_cb.set_active(choices.index(previous) if previous in choices else 0)
-        area.pack_start(outcome_cb, False, False, 0)
+        if checkpoint:
+            area.add(goal_ui.label('What changed? Record a finding, result or blocker.'))
+        else:
+            outcome_cb = Gtk.ComboBoxText()
+            choices = ['Unknown', *worklog.OUTCOMES]
+            previous = {'Reached target': 'Done', 'Made progress': 'Progress'}.get(sess['outcome'], sess['outcome'])
+            for c in choices:
+                outcome_cb.append_text(c)
+            outcome_cb.set_active(choices.index(previous) if previous in choices else 0)
+            area.pack_start(outcome_cb, False, False, 0)
 
         result_entry = Gtk.Entry(text=sess['result'], placeholder_text='Result or blocker')
         area.pack_start(result_entry, False, False, 0)
+        if checkpoint:
+            area.add(goal_ui.label('Where will you pick up?'))
         note_entry = Gtk.Entry(text=sess['note'], placeholder_text='Next step when you return')
         area.pack_start(note_entry, False, False, 0)
 
-        fatigue_cb = Gtk.ComboBoxText()
-        for f in ('Energy · skip', 'Fresh', 'Okay', 'Drained'):
-            fatigue_cb.append_text(f)
-        fatigue_cb.set_active(sess['fatigue'] if 0 <= sess['fatigue'] <= 3 else 0)
-        area.pack_start(fatigue_cb, False, False, 0)
+        if not checkpoint:
+            fatigue_cb = Gtk.ComboBoxText()
+            for f in ('Energy · skip', 'Fresh', 'Okay', 'Drained'):
+                fatigue_cb.append_text(f)
+            fatigue_cb.set_active(sess['fatigue'] if 0 <= sess['fatigue'] <= 3 else 0)
+            area.pack_start(fatigue_cb, False, False, 0)
 
         dlg.show_all()
         if dlg.run() == Gtk.ResponseType.OK:
@@ -4562,15 +4618,26 @@ class DashboardWindow(Gtk.Window):
                 self.feedback('Session changed', 'Kept the newer session record.')
                 dlg.destroy()
                 return
-            selected = outcome_cb.get_active_text() if outcome_cb.get_active() else ''
-            self.record_outcome(
-                sess['start'],
-                outcome=selected if selected != previous else None,
-                note=note_entry.get_text().strip() if note_entry.get_text().strip() != sess['note'] else None,
-                result=result_entry.get_text().strip() if result_entry.get_text().strip() != sess['result'] else None,
-                fatigue=fatigue_cb.get_active(),
-            )
-            self._refresh_insights()
+            result = result_entry.get_text().strip()
+            note = note_entry.get_text().strip()
+            changes = dict(note=note if note != sess['note'] else None,
+                           result=result if result != sess['result'] else None)
+            if checkpoint:
+                state = self.app.state
+                wid = checkpoint['id']
+                latest = worklog.get(self.app.db, wid)
+                if (state.get('phase') not in ('focus', 'paused') or state.get('start') != sess['start']
+                        or state.get('work_id') != wid or orig[0] != wid or not latest
+                        or any(latest[k] != checkpoint[k] for k in ('action', 'result', 'archived', 'outcome'))):
+                    self.feedback('Task changed', 'Kept the latest checkpoint.')
+                elif any(v is not None for v in changes.values()):
+                    self.record_outcome(sess['start'], None, **changes)
+                    self.feedback('Checkpoint saved', 'The timer is unchanged.')
+            else:
+                selected = outcome_cb.get_active_text() if outcome_cb.get_active() else ''
+                self.record_outcome(sess['start'], selected if selected != previous else None,
+                                    fatigue=fatigue_cb.get_active(), **changes)
+                self._refresh_insights()
         dlg.destroy()
 
     def _export_json(self):
@@ -4599,7 +4666,7 @@ class DashboardWindow(Gtk.Window):
             buttons=Gtk.ButtonsType.NONE,
             text='Delete saved local activity and session history?',
         )
-        dlg.format_secondary_text('This clears Day plans and routines, Focus drafts, goals and reminders, activity, results, attendance logs, assessments, study comparisons, events, steps and saved thoughts. Schedules in Settings, rules and your class timetable are preserved.')
+        dlg.format_secondary_text('This revokes planner keys and clears Trash, Day plans and routines, Focus drafts, goals and reminders, activity, results, attendance logs, assessments, study comparisons, events, steps and saved thoughts. Schedules in Settings, rules and your class timetable are preserved.')
         dlg.add_buttons('Keep History', Gtk.ResponseType.CANCEL, 'Delete History', Gtk.ResponseType.OK)
         if dlg.run() == Gtk.ResponseType.OK:
             if self.app.state or self.app.starting:
@@ -4718,6 +4785,60 @@ class DashboardWindow(Gtk.Window):
         if text != self.browser_status.get_text():
             self.browser_status.set_text(text)
 
+    def _copy_planner_guide(self):
+        try:
+            guide = (version.ROOT / 'PLANNER.md').read_text(encoding='utf-8')
+        except OSError:
+            self.feedback('Guide unavailable', 'Reinstall the current desktop build.')
+            return
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(guide, -1)
+        self.feedback('Planner guide copied', 'No key or personal data included.')
+
+    def _pair_planner(self):
+        dialog = Gtk.Dialog(title='Connect a planner', transient_for=self, modal=True)
+        dialog.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Grant access', Gtk.ResponseType.OK)
+        box = dialog.get_content_area()
+        box.set_spacing(10)
+        box.set_border_width(16)
+        box.add(goal_ui.label('Only connect a trusted web app. It can read all tasks and checkpoints, '
+                              'see free time, edit outcomes, schedule reminders and move tasks to Trash. '
+                              'Reconnecting the same site replaces its key.'))
+        origin = Gtk.Entry(placeholder_text='https://planner.example')
+        origin.get_accessible().set_name('Planner website origin')
+        box.add(origin)
+        purge = Gtk.CheckButton(label='Also allow permanent deletion from Trash')
+        box.add(purge)
+        error = goal_ui.label('')
+        box.add(error)
+        dialog.set_default_size(440, -1)
+        dialog.show_all()
+        while dialog.run() == Gtk.ResponseType.OK:
+            try:
+                site, token = planner.pair(self.app.db, origin.get_text(), purge.get_active())
+                break
+            except ValueError as exc:
+                error.set_text(str(exc))
+        else:
+            dialog.destroy()
+            return
+        dialog.destroy()
+        receipt = Gtk.Dialog(title='Planner key', transient_for=self, modal=True)
+        receipt.add_button('Close', Gtk.ResponseType.CLOSE)
+        area = receipt.get_content_area()
+        area.set_border_width(16)
+        area.set_spacing(10)
+        area.add(goal_ui.label(f'Copy this key once into the secure connection settings for {site}. '
+                               'Keep it out of chat and shared instructions.'))
+        area.add(Gtk.Entry(text=token, editable=False, width_chars=48))
+        receipt.show_all()
+        receipt.run()
+        receipt.destroy()
+        self._refresh_setup()
+
+    def _revoke_planner(self, site):
+        planner.revoke(self.app.db, site)
+        self._refresh_setup()
+
     def _refresh_setup(self):
         clear_children(self.setup_box)
 
@@ -4791,4 +4912,19 @@ class DashboardWindow(Gtk.Window):
             br_card.pack_start(row, False, False, 0)
 
         self.setup_box.pack_start(br_card, False, False, 0)
+        clients = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), 'fd-card')
+        clients.add(goal_ui.label('Connected planners · Chrome', 'fd-section'))
+        clients.add(goal_ui.label('Allow a web app to manage tasks through Focusdesk Companion. '
+                                  'Revoking access keeps existing reminders.'))
+        for site, purge in self.app.db.execute('SELECT origin,allow_purge FROM planner_clients ORDER BY origin'):
+            row = Gtk.Box(spacing=6)
+            permissions = 'Manage tasks and delete forever' if purge else 'Manage tasks and Trash'
+            row.pack_start(goal_ui.label(f'{site} · {permissions}'), True, True, 0)
+            row.add(make_button('Revoke', lambda origin=site: self._revoke_planner(origin), 'fd-mini'))
+            clients.add(row)
+        actions = Gtk.Box(spacing=8)
+        actions.add(make_button('Connect a planner', self._pair_planner, 'fd-pill'))
+        actions.add(make_button('Copy planner guide', self._copy_planner_guide, 'fd-mini'))
+        clients.add(actions)
+        self.setup_box.pack_start(clients, False, False, 0)
         self.setup_box.show_all()

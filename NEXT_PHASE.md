@@ -75,6 +75,22 @@ The [daily guide](docs/daily-use.md) covers the changed controls. The ten change
 
 1. **Desktop verification.** Check real COSMIC panel actions, a lock during reminder delivery, sleep across a timer boundary and the guard going offline. In Chromium and Firefox, test draft memory pressure, cancelling reload, history-disabled forms and restoring a previous tab without recording form data.
 
+2. **Device walkthrough for Day and Ctrl+K.** Use a long list and a duplicate title. Move a selected result beyond row 40, scroll in both directions, press Enter and verify the task ID. Check that Escape returns to the original field. Keep a Day action focused through a minute change and a booking edit. Cover travel boundaries, live timers and midnight rollover.
+
+### Day and launcher measurements
+
+Five-sample medians on virtual X, comparing the working tree based on `14d1a8e` with the earlier launcher selection fix against the same tree with Day row reuse and launcher paging. Times cover synchronous callbacks and exclude painting. The visibility check runs after GTK layout. These are performance measurements only.
+
+| Scenario | Before | After |
+| --- | ---: | ---: |
+| Day minute change | 9.94 ms, 21 rows built | 1.37 ms, 0 rows built |
+| Day refresh after invalidation with unchanged events | 12.88 ms, 21 rows built | 1.66 ms, 0 rows built |
+| Clean Day switch | 0.67 ms | 0.67 ms |
+| Ctrl+K selection moves from 2 to 280 of 300 | 55.09 ms, 280 rows | 9.47 ms, 40 rows |
+| Correct selection visible after layout | 0/5 | 5/5 |
+
+Run `tests/profile_refresh.py` and `tests/profile_launcher.py` with Python 3 and GTK3. The two Day refresh cases still use 23 SQL statements each. Clean switches use zero. Launcher results load in both directions as needed.
+
 Use the sections below as acceptance checks, including regression checks for work that is already implemented.
 
 ## 1 · P0 — Trust the timer through interruptions
@@ -160,6 +176,25 @@ Use the sections below as acceptance checks, including regression checks for wor
 **Verification (tested code commit `54a5ebc`).** `python3 -m unittest discover -s tests -q` ran 256 tests in 81.331s in an isolated temporary `HOME` on virtual X11. **All 256 passed with no skips**. `git diff --check` was clean. Code coverage spans P0 reconciliation and prompt prioritization (`02defd5`), P1 Ready/draft/temporary-duration/dialog-guard workflows (`dff1d3c`), and P1 launcher ranking, disambiguation, selection and focus retention (`54a5ebc`).
 
 - [ ] Verify native COSMIC and Wayland behavior, panel controls and browser draft/navigation on the devices in the matrix above.
+
+## Muse and Dot · client integration pilot
+
+The generic Chrome and desktop connection is implemented. See [PLANNER.md](PLANNER.md) for commands, pairing and one-time guidance. No external planner is enrolled. Each paired site has broad task access. The owner's preferences in the guide direct the planner's behavior. Per-goal permission enforcement and automatic background planning are future work.
+
+- [ ] Verify the intended web client supports top-level Chrome extension messaging, secure credential storage, persistent instructions and scheduled execution. Give the client the guide once and check that it can fetch live context. A chat-only client needs an adapter.
+- [ ] Pair a disposable client in Chrome, create a 30-minute CP reminder, retry after a disconnect, then verify it appears once in Day and still fires with Chrome closed. Record the outcome, reconnect and adapt the next exercise. Check skipped reminders, revocation and recovery from Trash.
+- [ ] Test conflicting edits from two clients and a person. Consider adding planner attribution, changes that can be undone, optional enforcement per goal and automatic replanning only if the pilot shows a benefit.
+- [ ] Keep calendar ownership in Muse. Focusdesk handles local bookings, timers and progress. Reuse the same operations for Dot. For new decisions while Chrome is closed, evaluate a supported client invocation mechanism before adding a separate local API or MCP adapter.
+
+### Is the guidance useful?
+
+- **CP practice.** Muse books a 30-minute block for one problem and a short explanation. After 24 minutes the student records “failed on duplicate values” and leaves “write a counterexample” as the next step. Muse schedules that step on the next eligible day instead of raising difficulty based on elapsed time. An unknown outcome stays unknown. Respect deliberate skips.
+- **Research.** Dot sees “baseline reproduced” and “compare run B” on an authorized task. It can book an available window for that step. If the task is waiting on GPU access, leave it blocked and choose another approved task. Avoid adding a separate calendar, chat screen or new progress form.
+- **When to skip the connector.** A fixed daily practice time and unchanged curriculum already fit Goals and Day. The extra integration earns its place if the planner adapts the work to findings, blockers or real schedule changes.
+
+[Four interruption studies](https://doi.org/10.1287/orsc.2017.1184) found that briefly planning a return to work reduced attention residue under anticipated time pressure. A [meta-analysis of 138 randomized studies](https://doi.org/10.1037/bul0000025) found an average benefit from monitoring progress. In contrast, a [college study with over 9,000 students](https://www.nber.org/papers/w25036) found no gains in grades, credits or retention from scheduling and low-touch support. These studies leave the benefit of autonomous scheduling open.
+
+**Personal pilot.** Compare five matched pairs of practice days with the same time budget and similar problem difficulty. Randomize which day uses a fixed reminder and which uses adaptive planning. Agree on a result in advance, such as an accepted solution with a written explanation. Compare results delivered by the deadline, unknown outcomes, unwanted interruptions and manual schedule repairs. Keep the simpler reminder if adaptive planning only increases timer minutes or adds more corrections. Treat this as a personal signal. Use the existing log and optional comparison workflow without enrolling anyone automatically.
 
 ## Existing experiment · Does Focusdesk help me finish?
 

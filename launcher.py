@@ -421,19 +421,30 @@ def open_palette_dialog(
     )
     area.pack_start(hint, False, False, 0)
 
+    batch = 40
+    first = 0
+    pending_scroll = None
     rendered_items = []
     matches = []
     catalog = []
     revision = None
+    automatic_row = None
 
     def current_revision():
         state = app.state
         return (state.get('phase', 'ready'), bool(state.get('extended')), state.get('start'),
                 app.db.total_changes, int(time.time() // 60))
 
-    def populate():
-        nonlocal catalog, revision
+    def populate(*, preserve_selection=False):
+        nonlocal catalog, revision, automatic_row, first, pending_scroll
+        pending_scroll = None
+        first = 0
+        # Follow the best match while typing unless the user picked a row.
         prev_row = listbox.get_selected_row()
+        explicit = prev_row is not None and prev_row is not automatic_row
+        automatic_row = None
+        if not explicit and not preserve_selection:
+            prev_row = None
         prev_item = (rendered_items[prev_row.get_index()]
                      if prev_row is not None and 0 <= prev_row.get_index() < len(rendered_items)
                      else None)
@@ -458,27 +469,35 @@ def open_palette_dialog(
             listbox.add(row)
             listbox.show_all()
             return
-        target_idx = 0
+        target_idx = None
         if prev_item is not None:
             prev_key = _item_key(prev_item)
             if prev_key is not None:
                 target_idx = next(
                     (i for i, it in enumerate(matches) if _item_key(it) == prev_key),
-                    0,
+                    None,
                 )
             elif prev_item in matches:
                 target_idx = matches.index(prev_item)
-        if target_idx == 0:
-            scroll.get_vadjustment().set_value(0)
+        restored = target_idx is not None and explicit
+        target_idx = target_idx or 0
+        # Start around a deep match instead of constructing every preceding row.
+        first = min(max(0, target_idx - batch // 2), max(0, len(matches) - batch))
         render_more()
-        while len(rendered_items) <= target_idx:
-            render_more()
-        listbox.select_row(listbox.get_row_at_index(target_idx))
+        row = listbox.get_row_at_index(target_idx - first)
+        if not restored:
+            automatic_row = row
+        select(row)
 
-    def render_more():
-        # Search the complete catalog, but build GTK rows only as needed.
-        offset = len(rendered_items)
-        for item in matches[offset:offset + 40]:
+    def render_more(*, backwards=False):
+        nonlocal first
+        if backwards:
+            start, stop = max(0, first - batch), first
+            first = start
+        else:
+            start = first + len(rendered_items)
+            stop = start + batch
+        for index, item in enumerate(matches[start:stop]):
             row = Gtk.ListBoxRow()
             row.set_can_focus(False)
             row.get_style_context().add_class('fd-palette-row')
@@ -500,13 +519,49 @@ def open_palette_dialog(
                 False, False, 0,
             )
             row.add(hbox)
-            listbox.add(row)
-            rendered_items.append(item)
+            if backwards:
+                listbox.insert(row, index)
+                rendered_items.insert(index, item)
+            else:
+                listbox.add(row)
+                rendered_items.append(item)
         listbox.show_all()
 
-    def on_scroll(adjustment):
-        if (len(rendered_items) < len(matches)
-                and adjustment.get_value() + adjustment.get_page_size() >= adjustment.get_upper() - 100):
+    def reveal(row, _allocation=None):
+        nonlocal pending_scroll
+        if pending_scroll is None or pending_scroll[0] is not row:
+            return
+        _, anchor = pending_scroll
+        pending_scroll = None
+        adj = scroll.get_vadjustment()
+        bounds = row.get_allocation()
+        if anchor is None:
+            adj.clamp_page(bounds.y, bounds.y + bounds.height)
+        else:
+            adj.set_value(bounds.y - anchor)
+
+    def select(row):
+        nonlocal pending_scroll
+        listbox.select_row(row)
+        pending_scroll = (row, None)
+        if row.get_allocated_height() > 1:
+            reveal(row)
+        else:
+            # GTK knows the new row's position only after layout.
+            row.connect('size-allocate', reveal)
+
+    def on_scroll(adj):
+        nonlocal pending_scroll
+        if pending_scroll or not rendered_items or not adj.get_page_size():
+            return
+        if first and adj.get_value() < 100:
+            # Prepending must keep the visible rows at the same screen position.
+            anchor = listbox.get_row_at_index(0)
+            pending_scroll = (anchor, anchor.get_allocation().y - adj.get_value())
+            anchor.connect('size-allocate', reveal)
+            render_more(backwards=True)
+        elif (first + len(rendered_items) < len(matches)
+              and adj.get_value() + adj.get_page_size() >= adj.get_upper() - 100):
             render_more()
 
     scroll.get_vadjustment().connect('value-changed', on_scroll)
@@ -520,21 +575,12 @@ def open_palette_dialog(
     def move_selection(delta):
         if not rendered_items:
             return
-        if selected_index() + delta >= len(rendered_items) and len(rendered_items) < len(matches):
+        target = max(0, min(len(matches) - 1, first + selected_index() + delta))
+        if target < first:
+            render_more(backwards=True)
+        elif target >= first + len(rendered_items):
             render_more()
-        idx = max(0, min(len(rendered_items) - 1, selected_index() + delta))
-        row = listbox.get_row_at_index(idx)
-        if row is not None:
-            listbox.select_row(row)
-            alloc = row.get_allocation()
-            vadj = scroll.get_vadjustment()
-            top = vadj.get_value()
-            page = vadj.get_page_size()
-            if alloc.height > 0:
-                if alloc.y < top:
-                    vadj.set_value(alloc.y)
-                elif alloc.y + alloc.height > top + page:
-                    vadj.set_value(alloc.y + alloc.height - page)
+        select(listbox.get_row_at_index(target - first))
 
     closed_for_action = False
     focus_restored = False
@@ -568,7 +614,7 @@ def open_palette_dialog(
             # A timer may have changed under the open dialog. Never apply an
             # old command to a new attempt or launch a different search hit.
             if revision[:3] != latest[:3] or item not in candidates:
-                populate()
+                populate(preserve_selection=True)
                 hint.set_text('Results changed. Check the selection and press Enter again.')
                 return
         if open_resource:
@@ -590,6 +636,13 @@ def open_palette_dialog(
         mods = event.state & Gtk.accelerator_get_default_mod_mask()
         if keyval == Gdk.KEY_Escape:
             cancel_dialog()
+            return True
+        if keyval in (Gdk.KEY_Page_Up, Gdk.KEY_Page_Down):
+            row = listbox.get_selected_row()
+            if row:
+                height = max(1, row.get_allocated_height())
+                step = min(batch, max(1, int(scroll.get_vadjustment().get_page_size() / height)))
+                move_selection(-step if keyval == Gdk.KEY_Page_Up else step)
             return True
         if keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
             move_selection(1)

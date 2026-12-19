@@ -156,7 +156,47 @@ function broadcast() {
   } catch {}
 }
 
+// Web clients have a separate, narrow interface. Never forward arbitrary
+// native messages, browser policy, or an origin supplied by the caller.
+const plannerCalls = new Map();
+let lastPlannerCall = 0;
+
+function fromPlanner(request, sender, respond) {
+  if (!sender.tab || sender.id || sender.frameId !== 0 || !sender.origin?.startsWith('https://') ||
+      new URL(sender.url).origin !== sender.origin || request?.version !== 1 ||
+      typeof request.key !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(request.key)) return false;
+  if (!port || plannerCalls.size >= 4 || Date.now() - lastPlannerCall < 200) {
+    respond({ok: false, error: 'Unavailable or busy. Retry later.'});
+    return false;
+  }
+  const call = crypto.randomUUID();
+  const message = {planner: {call, origin: sender.origin, request}};
+  if (new TextEncoder().encode(JSON.stringify(message)).length > 4096) {
+    respond({ok: false, error: 'Request too large.'});
+    return false;
+  }
+  lastPlannerCall = Date.now();
+  const timeout = setTimeout(() => finish({ok: false, error: 'Timeout. Retry with the same request_id.'}), 8000);
+  function finish(result) {
+    if (!plannerCalls.delete(call)) return;
+    clearTimeout(timeout);
+    respond(result);
+  }
+  plannerCalls.set(call, finish);
+  try { port.postMessage(message); }
+  catch { finish({ok: false, error: 'Desktop unavailable.'}); }
+  return true;
+}
+
+if (family === 'chromium' && api.runtime.onMessageExternal) {
+  api.runtime.onMessageExternal.addListener(fromPlanner);
+}
+
 async function receive(next) {
+  if (next.plannerReply) {
+    plannerCalls.get(next.plannerReply)?.(next.result);
+    return;
+  }
   if (!readyDone && ready) await ready;
   if (next.receipt) {
     const reply = pending.get(next.receipt);
@@ -205,6 +245,7 @@ function connect() {
     void api.runtime.lastError;
     port = null;
     for (const reply of pending.values()) reply(false);
+    for (const reply of plannerCalls.values()) reply({ok: false, error: 'Disconnected. Retry with the same request_id.'});
     broadcast();
     clearTimeout(retry);
     retry = setTimeout(connect, 5000);

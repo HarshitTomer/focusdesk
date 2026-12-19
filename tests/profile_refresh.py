@@ -152,12 +152,14 @@ def main():
             wrap(page_obj, 'refresh', 'pages')
         wrap(win.tasks_page, '_task_row', 'rows')
 
+        wrap(win.day_page, 'row', 'day_rows')
+
         def on_sql(_stmt):
             if counts['active']:
                 counts['sql'] += 1
 
         def measure(fn):
-            counts.update(active=True, sql=0, pages=0, rows=0)
+            counts.update(active=True, sql=0, pages=0, rows=0, day_rows=0)
             app.db.set_trace_callback(on_sql)
             t0 = _PERF()
             try:
@@ -166,11 +168,11 @@ def main():
                 ms = (_PERF() - t0) * 1000.0
                 counts['active'] = False
                 app.db.set_trace_callback(None)
-            return ms, counts['sql'], counts['pages'], counts['rows']
+            return ms, counts['sql'], counts['pages'], counts['rows'], counts['day_rows']
 
         def emit(label, rows):
             print(f"{label:<28} {statistics.median(r[0] for r in rows):7.2f} {statistics.median(r[1] for r in rows):5.0f} "
-                  f"{statistics.median(r[2] for r in rows):5.0f} {statistics.median(r[3] for r in rows):5.0f}")
+                  f"{statistics.median(r[2] for r in rows):5.0f} {statistics.median(r[3] for r in rows):5.0f} {statistics.median(r[4] for r in rows):5.0f}")
 
         def go(page):
             clock['wall'] = BASE.timestamp()
@@ -211,7 +213,7 @@ def main():
                 _drain()
             emit(label, rows)
 
-        print(f"{'event':<28} {'ms':>7} {'sql':>5} {'pages':>5} {'trows':>5}")
+        print(f"{'event':<28} {'ms':>7} {'sql':>5} {'pages':>5} {'trows':>5} {'drows':>5}")
         go(0)
         run('idle steady (p0)', win.tick_update, steady)
         go(0)

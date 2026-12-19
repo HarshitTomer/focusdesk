@@ -217,6 +217,7 @@ class LauncherFindingWorkTests(unittest.TestCase):
                 entry2.set_text('lab')
                 top = listbox2.get_row_at_index(0)
                 self.assertIn('Beta lab renamed', [l.get_text() for l in _find_widgets(top, Gtk.Label)])
+                self.assertEqual(listbox2.get_selected_row().get_index(), 0)
 
                 # Escape restores original focus once; DELETE_EVENT afterward does not double-fire.
                 esc = Gdk.Event.new(Gdk.EventType.KEY_PRESS)

@@ -55,6 +55,21 @@ class ExtensionTests(unittest.TestCase):
             receive(current)
         """)
 
+    def test_planner_route_uses_browser_origin_and_keeps_reply_out_of_policy(self):
+        self.js("""
+            URL = function(x) {this.origin = x.split('/').slice(0,3).join('/')};
+            function TextEncoder() {this.encode = text => text;}
+            const client = {url:'https://client.example/app',origin:'https://client.example',tab:{id:8},frameId:0};
+            const request = {version:1,key:'a'.repeat(43),op:'day'};
+            const reply = data => {answer = data};
+        """)
+        self.assertEqual(self.js("fromPlanner(request,{...client,frameId:1},reply)"), 'false')
+        self.assertEqual(self.js("fromPlanner(request,{...client,origin:'https://bad.example'},reply)"), 'false')
+        self.assertEqual(self.js("fromPlanner(request,client,reply)"), 'true')
+        self.assertEqual(self.js("messages.at(-1).planner.origin"), 'https://client.example')
+        self.js("receive({plannerReply:'abc',result:{ok:true,secret:'private'}})")
+        self.assertEqual(self.js("answer.ok && !policy.secret && policy.session==='a'"), 'true')
+
     def test_draft_requests_discard_protection_until_cleared(self):
         self.js("""
             const policies = [], inputs = [], elements = {};

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import select
+import socket
 import struct
 import sys
 import time
@@ -77,41 +78,81 @@ def handle_message(msg, state, entry_path, run_dir=RUN, alive=True):
         write(entry_path, {'host': host, 'at': time.time(), 'family': str(msg.get('family', ''))[:16]})
 
 
+def read_exact(stream, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = stream.read(size - len(data))
+        if not chunk:
+            break
+        data.extend(chunk)
+    return data
+
+
+def send_packet(message):
+    packet = json.dumps(message, ensure_ascii=False).encode()
+    sys.stdout.buffer.write(struct.pack('=I', len(packet)) + packet)
+    sys.stdout.buffer.flush()
+
+
+def planner_socket(run_dir):
+    # Linux autobind keeps the reply address private to this native host.
+    peer = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        peer.bind('')
+        peer.setblocking(False)
+        peer.connect(str(run_dir / 'command'))
+        return peer
+    except OSError:
+        peer.close()
+        raise
+
+
 def main():
     os.umask(0o077)
     RUN.mkdir(parents=True, exist_ok=True)
     entry = RUN / ('browser-' + str(os.getpid()))
-    receipt = None
+    peer = None
+    stdin = os.fdopen(sys.stdin.fileno(), "rb", buffering=0, closefd=False)
     try:
         while True:
             state = read(RUN / 'web.json', {})
-            alive = daemon_alive(RUN)
-            packet = json.dumps({'receipt': receipt} if receipt else build_policy(state, alive=alive)).encode()
-            ack = bool(receipt)
-            receipt = None
-            sys.stdout.buffer.write(struct.pack('=I', len(packet)) + packet)
-            sys.stdout.buffer.flush()
-            if ack:
+            send_packet(build_policy(state, alive=daemon_alive(RUN)))
+            inputs = [sys.stdin] + ([peer] if peer else [])
+            ready = select.select(inputs, [], [], 2)[0]
+            if peer and peer in ready:
+                send_packet(json.loads(peer.recv(121000)))
+            if sys.stdin not in ready:
                 continue
-            if not select.select([sys.stdin], [], [], 2)[0]:
-                continue
-            head = os.read(0, 4)
+            head = read_exact(stdin, 4)
             if len(head) != 4:
                 break
             size = struct.unpack('=I', head)[0]
             if size > 4096:
                 break
-            data = b''
-            while len(data) < size:
-                chunk = os.read(0, size - len(data))
-                if not chunk:
-                    return
-                data += chunk
+            data = read_exact(stdin, size)
+            if len(data) != size:
+                break
             msg = json.loads(data)
+            if 'planner' in msg:
+                # Don't block policy updates or thought capture waiting for GTK.
+                try:
+                    if peer is None:
+                        peer = planner_socket(RUN)
+                    peer.send(b'planner:' + json.dumps(msg['planner'], ensure_ascii=False).encode())
+                except OSError:
+                    if peer:
+                        peer.close()
+                        peer = None
+                    send_packet(dict(plannerReply=msg['planner']['call'],
+                                     result=dict(ok=False, error='Desktop unavailable.')))
+                continue
             receipt = handle_message(msg, state, entry, run_dir=RUN, alive=daemon_alive(RUN))
-            # Send policy on a steady cadence even during tab changes.
+            if receipt:
+                send_packet({'receipt': receipt})
             time.sleep(0.15)
     finally:
+        if peer:
+            peer.close()
         entry.unlink(missing_ok=True)
 
 

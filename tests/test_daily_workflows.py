@@ -46,6 +46,42 @@ class DailyWorkflows(unittest.TestCase):
         while self.app.starting:
             desk.Gtk.main_iteration_do(False)
 
+    def test_research_checkpoint_and_effort(self):
+        import academics_ui
+        from test_ui_smoke import _find_widgets
+        win = self.window()
+        wid = self.task(estimate_minutes=15)
+        other = self.task()
+        start = self.launch(wid)
+        end = self.app.state['end']
+
+        def save(dialog):
+            result, step = _find_widgets(dialog, desk.Gtk.Entry)
+            result.set_text('Baseline reproduced')
+            step.set_text('Compare run B')
+            return desk.Gtk.ResponseType.OK
+
+        with patch.object(desk.Gtk.Dialog, 'run', save):
+            win._save_checkpoint()
+        self.assertEqual(self.app.state['end'], end)
+        self.assertEqual(self.app.cue(), 'Compare run B')
+        self.assertEqual(self.db.execute('SELECT result,note,outcome FROM sessions WHERE start=?',
+                                         (start,)).fetchone(), ('Baseline reproduced', 'Compare run B', ''))
+        self.assertEqual(worklog.get(self.db, other)['result'], '')
+        self.clock.return_value += 300
+        self.app.pause_focus()
+        self.clock.return_value += 120
+        self.app.finish_early()
+        win._select_work(worklog.get(self.db, wid))
+        self.assertIn('Baseline reproduced', win.ready_checkpoint.get_text())
+        self.assertEqual(win.first_entry.get_text(), 'Compare run B')
+        win._select_work(worklog.get(self.db, other))
+        self.assertFalse(win.ready_checkpoint.get_visible())
+        worklog.update(self.db, wid, manual_day=self.now.date().isoformat(), manual_minutes=12)
+        items = {w['id']: w for w in worklog.list_work(self.db)}
+        self.assertIn('15m planned · 17m logged · 2m over estimate', academics_ui.effort_text(items[wid]))
+        self.assertFalse(academics_ui.effort_text(items[other]))
+
     def test_manual_finish_counts_only_unpaused_time(self):
         a = self.app
         wid = self.task()

@@ -111,6 +111,22 @@ def short_minutes(minutes):
     return f'{rem}m'
 
 
+def effort_text(item):
+    """Use the task estimate, never a reminder or a single timer's duration."""
+    planned = item.get('estimate_minutes')
+    if not planned:
+        return ''
+    seconds = worklog.logged_seconds(item)
+    actual = format_duration(seconds) if seconds else '0m'
+    text = f'Task total · {short_minutes(planned)} planned · {actual} logged'
+    delta = int((seconds - planned * 60) / 60)
+    if delta > 0:
+        text += f' · {short_minutes(delta)} over estimate'
+    elif seconds and delta < 0 and item.get('outcome') == 'Done':
+        text += f' · {short_minutes(-delta)} under estimate'
+    return text
+
+
 def attendance_line(stats):
     if stats['held'] == 0:
         base = f"No held classes yet · Target {stats['target']}% (only Present counts)"
@@ -1504,7 +1520,7 @@ class TasksPage(Gtk.ScrolledWindow):
         if self.filter_course not in {course['id'] for course in courses}:
             self.filter_course = None
         items = academics.list_tasks(self.db, course_id=self.filter_course, include_done=True,
-                                     archived=self.filter_status == 'archived')
+                                     archived=self.filter_status == 'archived', trash=self.filter_status == 'trash')
         query = self.search.get_text().strip().casefold()
         if query:
             fields = ('task', 'course_code', 'course_name', 'action', 'waiting_on')
@@ -1549,7 +1565,7 @@ class TasksPage(Gtk.ScrolledWindow):
                 child.destroy()
             top = Gtk.Box(spacing=8)
             top.pack_start(label('Tasks', 'fd-title'), True, True, 0)
-            for key, caption in (('open', 'Open'), ('done', 'Done'), ('all', 'All'), ('archived', 'Archived')):
+            for key, caption in (('open', 'Open'), ('done', 'Done'), ('all', 'All'), ('archived', 'Archived'), ('trash', 'Trash')):
                 btn = button(caption, lambda s=key: self._set_status(s), 'fd-pill')
                 if self.filter_status == key:
                     btn.get_style_context().add_class('fd-pill-active')
@@ -1574,6 +1590,8 @@ class TasksPage(Gtk.ScrolledWindow):
             empty.get_style_context().add_class('fd-card')
             if query:
                 empty.add(label('No matching tasks', 'fd-section'))
+            elif self.filter_status == 'trash':
+                empty.add(label('Trash is empty', 'fd-section'))
             elif self.filter_status == 'archived':
                 empty.add(label('No archived tasks', 'fd-section'))
             elif self.filter_course:
@@ -1677,13 +1695,14 @@ class TasksPage(Gtk.ScrolledWindow):
             reminder = dt.datetime.fromtimestamp(item['reminder_due'])
             mode = 'Auto start' if item['automatic'] else 'Reminder'
             meta.append(f'{mode} {reminder:%a %d %b, %H:%M}')
-        if item.get('estimate_minutes'):
-            meta.append(f"Est {item['estimate_minutes']}m")
+        effort = effort_text(item)
+        if effort:
+            meta.append(effort)
         if step_count:
             meta.append(f'Steps {done_steps}/{step_count}')
-        if item['timer_seconds']:
+        if not effort and item['timer_seconds']:
             meta.append(f"{format_duration(item['timer_seconds'])} on timer")
-        if item['manual_minutes']:
+        if not effort and item['manual_minutes'] and item['outcome'] != "Didn't start":
             meta.append(f"{item['manual_minutes']}m logged")
         if item['outcome'] and item['outcome'] != 'Done':
             meta.append(item['outcome'])
@@ -1696,6 +1715,8 @@ class TasksPage(Gtk.ScrolledWindow):
         row.pack_start(txt, True, True, 0)
 
         if item.get('archived'):
+            if item['trashed_at']:
+                row.pack_end(button('Delete forever', lambda: self._purge_task(item), 'fd-mini'), False, False, 0)
             row.pack_end(button('Restore', lambda: self.win.archive_task(item['id'], False), 'fd-pill'),
                          False, False, 0)
             return row
@@ -1705,6 +1726,8 @@ class TasksPage(Gtk.ScrolledWindow):
                          lambda: self.win._prompt_waiting_on(item['id'])))
         if self.app.state.get('work_id') != item['id']:
             more.append(('Archive', lambda: self.win.archive_task(item['id'])))
+            if item['source'] != 'study':
+                more.append(('Move to Trash', lambda: self._trash_task(item['id'])))
         if item['outcome'] != 'Done' and not item.get('waiting_on'):
             more.append(('Set reminder', lambda: self.win._work_dialog(item, plan=True)))
         row.pack_end(action_menu('•••', more, description=f"More actions for {item['task']}"), False, False, 0)
@@ -1734,6 +1757,31 @@ class TasksPage(Gtk.ScrolledWindow):
             row.pack_end(button('Reopen', lambda: self.app.update_work(item['id'], outcome=''), 'fd-mini'),
                          False, False, 0)
         return row
+
+    def _trash_task(self, wid):
+        if self.app.starting or self.app.state.get('work_id') == wid:
+            self.win.feedback('Timer active', 'Finish this timer before removing the task.')
+            return
+        self.win.reversible('Moved to Trash · reminders cancelled', {
+            'work_items': ('id=?', (wid,)), 'appointments': ('work_id=?', (wid,))},
+            lambda: worklog.trash_task(self.db, wid))
+
+    def _purge_task(self, item):
+        dialog = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.WARNING,
+                                   text='Delete this task forever?')
+        dialog.format_secondary_text(item['task'] + '\nSteps, drafts and reminders will be removed. '
+                                     'Session history stays. This cannot be undone.')
+        dialog.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Delete forever', Gtk.ResponseType.OK)
+        confirmed = dialog.run() == Gtk.ResponseType.OK
+        dialog.destroy()
+        if confirmed:
+            latest = worklog.get(self.db, item['id'])
+            if (not latest or latest['trashed_at'] != item['trashed_at'] or self.app.starting
+                    or self.app.state.get('work_id') == item['id']):
+                self.win.feedback('Task changed', 'Nothing was deleted.')
+                return
+            worklog.purge_task(self.db, item['id'])
+            self.win.refresh_all()
 
     def _steps_dialog(self, item):
         dlg = Gtk.Dialog(title=f"Steps · {item['task']}", transient_for=self.win, modal=True)
@@ -1918,6 +1966,11 @@ class TasksPage(Gtk.ScrolledWindow):
                 if res and res != item.get('resource'):
                     worklog.resource_uri(res)
                 if wid:
+                    latest = worklog.get(self.db, wid)
+                    if not latest or latest['archived'] or any(
+                            latest[k] != item[k] for k in ('task', 'course_id', 'kind', 'due_at', 'estimate_minutes', 'action')):
+                        self.win.feedback('Task changed', 'Reopen the task to edit the latest version.')
+                        break
                     updates = dict(
                         task=task_name,
                         course_id=cid,

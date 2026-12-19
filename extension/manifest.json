@@ -17,6 +17,7 @@
     "storage"
   ],
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnlL4NRcJpZ5Ph6+5w1n80sCvn5vEUCf7HQl/6I1GMQEm5l6oEFQFCIO6tjqwFcD22lCQzZGmSRI8Ft+epllcbfslgaKyc4T7YcU2SAXmpu7K0Bo92ljJ6tKJioxFkJg2Luv1+D/KyCq5NJXmbMrVf2DBSvohFj3etzpqjjVHSi80VVyhIxEi3PuXyLb2xcTTF4f5bkuL9Yexj/W4JUeRGSxxhpKdT/CakKQv8oN9xGeHlJcZYWF7F4zFZjoqYAx+j7bcF9uzqpfQdvDwIF/w9d9/s38bqabmBhBTX+p33wQz9Iot00dcBZm412MovgJ2t1fSoR3Z4fj8sACzANRsTwIDAQAB",
+  "externally_connectable": {"matches": ["https://*/*"]},
   "background": {
     "service_worker": "background.js"
   }

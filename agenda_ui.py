@@ -1,4 +1,6 @@
 """GTK day planner. Scheduled focus uses the normal reminder and guard paths."""
+from collections import defaultdict, deque
+from copy import deepcopy
 import datetime as dt
 
 from gi.repository import Gtk, Pango
@@ -86,6 +88,11 @@ class DayPage(Gtk.Box):
         self.scroll.add(self.flow)
         self.pack_start(self.scroll, True, True, 0)
         self.earlier = False
+        self._past = stack(4)
+        self._expander = Gtk.Expander()
+        self._expander.add(self._past)
+        self._expander.connect('notify::expanded', lambda w, *_: setattr(self, 'earlier', w.get_expanded()))
+        self._empty = label('')
         self.gaps = []
         self._render_key = None
 
@@ -138,37 +145,68 @@ class DayPage(Gtk.Box):
         self.now_line.set_text('     '.join(parts))
         self.now_line.set_visible(bool(parts))
         focused = getattr(self.win.get_focus(), '_day_control', None)
-        replacement = None
-        for child in self.flow.get_children():
-            child.destroy()
-        earlier = stack(4)
-        for start, end in self.gaps:
-            events.append(dict(start=start, end=end, kind='gap'))
-        for event in sorted(events, key=lambda e: e['start']):
-            container = earlier if day == now.date() and event['end'] <= now else self.flow
-            row = self.row(event, now)
-            container.add(row)
-            identity = (day, event['kind'], event.get('title'), event['end'])
-            for index, control in enumerate(row.get_children()):
-                if isinstance(control, Gtk.Button):
-                    control._day_control = (identity, index)
-                    if focused == control._day_control:
-                        replacement = control
-        if earlier.get_children():
-            exp = Gtk.Expander(label=f'Earlier today · {len(earlier.get_children())}')
-            exp.add(earlier)
-            exp.set_expanded(self.earlier)
-            exp.connect('notify::expanded', lambda w, *_: setattr(self, 'earlier', w.get_expanded()))
-            self.flow.add(exp)
-            self.flow.reorder_child(exp, 0)
-        if not events:
-            self.flow.add(label('No entries for this day.'))
-        elif not booked and self.gaps:
-            self.flow.add(label('Choose an open time to add a task, class or repeating break.'))
+        events.extend(dict(start=a, end=b, kind='gap') for a, b in self.gaps)
+        events.sort(key=lambda e: e['start'])
+        past = [e for e in events if day == now.date() and e['end'] <= now]
+        upcoming = [e for e in events if day != now.date() or e['end'] > now]
+        self._expander.set_label(f'Earlier today · {len(past)}')
+        self._expander.set_expanded(self.earlier)
+        if past and not self._expander.get_parent():
+            self.flow.add(self._expander)
+            self.flow.reorder_child(self._expander, 0)
+        elif not past and self._expander.get_parent():
+            self.flow.remove(self._expander)
+        if self._empty.get_parent():
+            self.flow.remove(self._empty)
+        past_focus = self._sync_rows(self._past, past, now, focused)
+        next_focus = self._sync_rows(self.flow, upcoming, now, focused, offset=int(bool(past)))
+        replacement = past_focus or next_focus
+        if not events or (not booked and self.gaps):
+            self._empty.set_text('Choose an open time to add a task, class or repeating break.'
+                                 if events else 'No entries for this day.')
+            self.flow.add(self._empty)
         self.flow.show_all()
         if replacement:
             replacement.grab_focus()
         self._render_key = (self.db.total_changes, day, now.date(), int(now.timestamp() // 60))
+
+    def _sync_rows(self, container, events, now, focused, offset=0):
+        # Keep widgets and callbacks together. A changed booking must never use
+        # the previous booking's actions, even when the visible title is identical.
+        previous = defaultdict(deque)
+        for row in container.get_children()[offset:]:
+            previous[row._day_key].append(row)
+        replacement = None
+        for index, event in enumerate(events):
+            block = event.get('block') or {}
+            if event['kind'] == 'focus' and block.get('goal_id'):
+                goal = goals.get(self.db, block['goal_id'])
+                event['goal_name'] = goal['name'] if goal else None
+            current = event['start'] <= now < event['end']
+            mode = (bool(self.app.state), self.app.cfg['profile']) if event['kind'] == 'focus' else None
+            context = (now.date(), current, mode)
+            key = (self.day, event['kind'], event.get('title'), event['end'],
+                   agenda.event_key(event), block.get('id'))
+            row = previous[key].popleft() if previous[key] else None
+            if row is not None and row._day_snapshot != (event, context):
+                row.destroy()
+                row = None
+            if row is None:
+                row = self.row(event, now)
+                row._day_key = key
+                row._day_snapshot = (deepcopy(event), context)
+                for position, control in enumerate(row.get_children()):
+                    if isinstance(control, Gtk.Button):
+                        control._day_control = (key, position)
+                        if focused == control._day_control:
+                            replacement = control
+                container.add(row)
+            if container.child_get_property(row, 'position') != index + offset:
+                container.reorder_child(row, index + offset)
+        for remaining in previous.values():
+            for row in remaining:
+                row.destroy()
+        return replacement
 
     def row(self, event, now):
         start, end, kind = event['start'], event['end'], event['kind']
@@ -222,10 +260,8 @@ class DayPage(Gtk.Box):
                          'Closed work' if mode == 'closed' else 'Research'])
             if appt and appt['decision'] in ('held', 'missed', 'snoozed'):
                 meta.append({'held': 'In log', 'missed': 'Missed', 'snoozed': 'Snoozed'}[appt['decision']])
-            if block and block.get('goal_id'):
-                goal = goals.get(self.db, block['goal_id'])
-                if goal:
-                    meta.append('Goal · ' + goal['name'])
+            if event.get('goal_name'):
+                meta.append('Goal · ' + event['goal_name'])
             if start.date() == now.date() and not self.app.state and not event['continued']:
                 row.add(button('Start now', lambda: self.act(event, 'requested'), 'fd-pill-active'))
         else:

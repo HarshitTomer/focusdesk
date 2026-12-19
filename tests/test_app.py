@@ -93,6 +93,21 @@ class AppIntegrationTests(unittest.TestCase):
         self.app.db.close()
         self.tmp.cleanup()
 
+    def test_planner_desktop_socket_receipt(self):
+        import planner
+        import native
+        origin, key = planner.pair(self.app.db, 'https://planner.example')
+        envelope = dict(call='example', origin=origin, request=dict(version=1, key=key, op='create',
+                        request_id='task-one', args={'fields': {'task': 'Demo'}}))
+        with native.planner_socket(self.run) as peer:
+            peer.settimeout(1)
+            peer.send(b'planner:' + json.dumps(envelope).encode())
+            self.app._drain_commands()
+            response = json.loads(peer.recv(4096))
+        self.assertEqual(response['plannerReply'], 'example')
+        self.assertTrue(response['result']['ok'])
+        self.assertEqual(worklog.get(self.app.db, response['result']['id'])['task'], 'Demo')
+
     def test_workspace_opens_only_after_successful_manual_entry(self):
         from gi.repository import Gio
         app = self.app

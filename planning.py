@@ -262,9 +262,7 @@ def _item_effort(db, item, ctx):
         topics = ctx['topics_cache'][cid]
 
     if has_estimate:
-        spent_sec = ctx['spent_by_work'].get(wid, 0)
-        if w.get('manual_minutes') and w.get('outcome') != "Didn't start":
-            spent_sec += w['manual_minutes'] * 60
+        spent_sec = worklog.logged_seconds(w, ctx['spent_by_work'].get(wid, 0))
         needed = max(0, w['estimate_minutes'] - spent_sec // 60)
         estimated = False
     elif aid is not None:

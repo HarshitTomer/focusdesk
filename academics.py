@@ -1430,15 +1430,15 @@ def create_prep_task(db, aid, profile='research'):
     return wid
 
 
-def list_tasks(db, course_id=None, include_done=True, *, archived=False):
+def list_tasks(db, course_id=None, include_done=True, *, archived=False, trash=False):
     items = worklog.list_work(db, since=0, course_id=course_id)
     linked = {a['work_id']: a for a in list_assessments(db) if a['work_id']}
     out = []
     for item in items:
-        if bool(item['archived']) != archived:
+        if bool(item['trashed_at']) != trash or bool(item['archived']) != (archived or trash):
             continue
         if (
-            course_id is None
+            not trash and course_id is None
             and item.get('source') in ('manual log', 'study', 'schedule', 'goal reminder')
             and not item.get('course_id')
             and not item.get('due_at')

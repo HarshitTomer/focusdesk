@@ -13,6 +13,7 @@ from pathlib import Path
 
 import worklog
 import planning
+import planner
 import goals
 import academics
 import agenda
@@ -1960,12 +1961,51 @@ class App:
         if changed:
             self.refresh_dashboard()
 
+    def _planner_request(self, packet, address):
+        # Only reply to ephemeral Linux abstract sockets, never a filesystem path.
+        if not isinstance(address, bytes) or not address.startswith(b'\0'):
+            return
+        try:
+            envelope = json.loads(packet)
+            if not isinstance(envelope, dict) or not isinstance(envelope.get('call'), str):
+                return
+            origin = envelope.get('origin')
+            result, wid = planner.handle(self, origin, envelope.get('request'))
+            response = dict(plannerReply=envelope['call'], result=result)
+            data = json.dumps(response, ensure_ascii=False).encode()
+            if len(data) > 120000:
+                response['result'] = dict(ok=False, error='Reply too large. Request a single task.')
+                data = json.dumps(response).encode()
+        except (ValueError, RecursionError):
+            return
+        try:
+            self.cmd.sendto(data, address)
+        except OSError:
+            pass  # Client disconnected. Writes have a durable retry receipt.
+        if wid is not None:
+            item = worklog.get(self.db, wid)
+            if not item or item['archived'] or item['waiting_on'] or item['outcome'] == 'Done':
+                if self.resume_id == wid:
+                    self.resume_id = None
+                if self.recovered_id == wid:
+                    self.recovered_id = None
+                if self.recent_finish and self.recent_finish['work_id'] == wid:
+                    self.recent_finish = None
+            self.refresh_dashboard()
+            if self.window:
+                op = envelope['request']['op']
+                self.window.feedback(f'Planner · {origin}', f'{op.capitalize()} · task #{wid}')
+
     def _drain_commands(self):
-        while True:
+        for _ in range(32):
             try:
-                cmd = self.cmd.recv(1024).decode(errors='replace').strip()
+                packet, address = self.cmd.recvfrom(8192)
             except BlockingIOError:
                 break
+            if packet.startswith(b'planner:'):
+                self._planner_request(packet[8:], address)
+                continue
+            cmd = packet.decode(errors='replace').strip()
             if cmd in ('dashboard', 'start', 'stop'):
                 getattr(self, cmd)()
             elif cmd == 'next':
