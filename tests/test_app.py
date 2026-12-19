@@ -413,7 +413,7 @@ class AppIntegrationTests(unittest.TestCase):
             start.assert_called_with(overrides={'work_id': other, 'minutes': app.cfg['minutes']})
 
     @patch('desk.locked', return_value=False)
-    def test_meals_protect_suggestions_even_without_classes(self, lock):
+    def test_meals_suppress_handoff_but_allow_explicit_next(self, lock):
         app = self.app
         worklog.create(app.db, 'Lab', 'research')
         with patch.object(app, 'start') as start, patch.object(desk, 'overlay') as popup:
@@ -422,8 +422,8 @@ class AppIntegrationTests(unittest.TestCase):
                 app._break_handoff(now.timestamp(), now.timestamp())
                 popup.assert_not_called()
                 app.start_next(now)
-                popup.reset_mock()
-            start.assert_not_called()
+                start.assert_called_once()
+                start.reset_mock()
             app.start_next(now.replace(hour=17, minute=30))
             start.assert_called_once()
 

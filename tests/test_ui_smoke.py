@@ -738,11 +738,11 @@ class UiSmokeTests(unittest.TestCase):
             self.assertEqual(calls[-1]['minutes'], 10)
             self.assertEqual(calls[-1]['goal_id'], gid)
 
-            window.return_value = dict(in_class=False, in_meal=True, suggested_minutes=0)
+            window.side_effect = [dict(in_class=False, in_meal=True, label='Lunch', ends_at='14:00', suggested_minutes=0), None]
             before = len(calls)
             ui.DashboardWindow._start_next_up(win, {'kind': 'work', 'work_id': wid})
-            self.assertEqual(len(calls), before)
-            window.return_value = None
+            self.assertEqual(len(calls), before + 1)
+            window.side_effect = None
             # _start_next_up handles work, assessment (creating prep task), and goal with selected_minutes
             win.selected_minutes = 50
             win.selected_profile = 'research'
@@ -1050,7 +1050,8 @@ class UiSmokeTests(unittest.TestCase):
             with patch.object(ui.dt, 'datetime', FakeDateTime):
                 win._refresh_today_card()
 
-            self.assertFalse(win._suggestion_buttons[0].get_sensitive())
+            self.assertTrue(win._suggestion_buttons[0].get_sensitive())
+            self.assertIn('Start anyway', win._suggestion_buttons[0].get_label())
             self.assertTrue(win.class_banner.get_visible())
             banner_labels = [w.get_text() for w in win.class_banner.get_children() if isinstance(w, Gtk.Label)]
             banner_buttons = {w.get_label(): w for w in win.class_banner.get_children() if isinstance(w, Gtk.Button)}

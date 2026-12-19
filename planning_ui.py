@@ -56,7 +56,7 @@ def _block_minutes(block, start_local, end_local):
     return max(0, int((end_local - start_local).total_seconds() // 60))
 
 
-def _block_row(block, eligible, on_start, *, can_start_early=False):
+def _block_row(block, eligible, on_start, *, can_start_early=False, early_label='Start early'):
     start_local = _local_dt(block['start'])
     end_local = _local_dt(block['end'])
     minutes = _block_minutes(block, start_local, end_local)
@@ -80,7 +80,7 @@ def _block_row(block, eligible, on_start, *, can_start_early=False):
     row.pack_start(text_box, True, True, 0)
     if (eligible or can_start_early) and on_start is not None and not item.get('not_before'):
         btn_style = 'fd-pill-active' if eligible else 'fd-plain'
-        caption = 'Start' if eligible else 'Start early'
+        caption = 'Start' if eligible else early_label
         row.pack_end(button(caption, lambda: on_start(block), btn_style), False, False, 0)
     return row
 
@@ -138,12 +138,16 @@ def render_plan(box, plan, on_start, now=None, *, on_edit=None):
     if today_blocks or future_days:
         content.pack_start(label('Today', 'fd-eyebrow'), False, False, 0)
         if today_blocks:
-            free_now = plan_data.get('free_minutes', 0) >= 10 or any(active for _, active in today_blocks)
+            notice = plan_data.get('break_notice')
+            if notice:
+                content.add(label(notice))
+            free_now = bool(notice) or plan_data.get('free_minutes', 0) >= 10 or any(active for _, active in today_blocks)
             if not free_now and any(_aware_dt(b['start']) > _aware_dt(now_dt) for b, _ in today_blocks):
                 content.add(label('Start early becomes available in a free gap of at least 10 minutes.'))
             for block, eligible in today_blocks:
                 later = _aware_dt(block['start']) > _aware_dt(now_dt)
-                row = _block_row(block, eligible, on_start, can_start_early=free_now and later)
+                row = _block_row(block, eligible, on_start, can_start_early=free_now and later,
+                                 early_label='Start anyway' if notice else 'Start early')
                 content.pack_start(row, False, False, 0)
         else:
             content.pack_start(label('No study blocks left today.', 'fd-muted'), False, False, 0)

@@ -1727,7 +1727,7 @@ class DashboardWindow(Gtk.Window):
             can_continue = bool(item and not done and not item['waiting_on'])
             self.break_extend_btn.set_visible(can_continue and not self.app.state.get('extended', False))
             now = dt.datetime.now()
-            window = planning.suggestion_window(self.app.db, now, self.app.cfg['schedule'], self.app.cfg.get('meals'), self.app.cfg.get('routine'))
+            window, notice = planning.manual_window(self.app.db, now, self.app.cfg)
             minutes = academics.fit_focus_minutes(window, self.selected_minutes)
             can_continue = bool(can_continue and self.app._continuable(item['id'], now.timestamp()))
             self.continue_btn.set_visible(bool(minutes and can_continue))
@@ -1767,6 +1767,8 @@ class DashboardWindow(Gtk.Window):
             self.break_waiting_btn.set_label('Unblock' if item and item['waiting_on'] else 'Waiting on…')
             waiting = item and item.get('waiting_on')
             message = f'Saved · {outcome}' if outcome else 'Choose a result or skip'
+            if notice:
+                message += f'   ·   {notice}'
             if not minutes:
                 boundary = (f"{window['label']} until {window['ends_at']}" if window.get('ends_at')
                             else f"{window['next_label']} at {window['next_time']}")
@@ -1997,7 +1999,8 @@ class DashboardWindow(Gtk.Window):
             if hasattr(button, '_fit_reason'):
                 button._fit_reason.set_text(reason)
                 button._fit_reason.set_visible(bool(reason))
-            button.set_label(f'Start · {minutes} min' if minutes else 'Later')
+            action = 'Start anyway' if getattr(self, '_break_notice', '') else 'Start'
+            button.set_label(f'{action} · {minutes} min' if minutes else 'Later')
             button.set_sensitive(bool(minutes))
             button.set_visible(bool(minutes))
 
@@ -2288,7 +2291,7 @@ class DashboardWindow(Gtk.Window):
         if self.app.state.get('phase') in ('focus', 'paused') or self.app.starting:
             return
         self.notebook.set_current_page(0)
-        window = None if manual else planning.suggestion_window(self.app.db, None, self.app.cfg.get('schedule', ()), self.app.cfg.get('meals'), self.app.cfg.get('routine'))
+        window = None if manual else planning.manual_window(self.app.db, None, self.app.cfg)[0]
         selected = self.selected_minutes
         mins = selected if manual else worklog.suggestion_minutes(item, window, selected, dt.datetime.now())
         if not mins:
@@ -3200,7 +3203,13 @@ class DashboardWindow(Gtk.Window):
         self.start_course_work(item['task'], work_id=item['id'], minutes=self.selected_minutes)
 
     def _study_plan(self, now):
-        return planning.build_plan(self.app.db, now=now, **planning.options_from_config(self.app.cfg))
+        plan = planning.build_plan(self.app.db, now=now, **planning.options_from_config(self.app.cfg))
+        if plan['free_minutes'] < 10:
+            window, notice = planning.manual_window(self.app.db, now, self.app.cfg)
+            if notice:
+                plan['break_notice'] = notice
+                plan['manual_minutes'] = window['available_minutes'] if window else core.MAX_FOCUS_MINUTES
+        return plan
 
     def _refresh_plan(self):
         if not self.app.state and self.plan_expand.get_expanded():
@@ -3232,7 +3241,7 @@ class DashboardWindow(Gtk.Window):
         key = worklog.candidate_key(block['item'])
         selected = next((b for b in plan['blocks'] if worklog.candidate_key(b['item']) == key
                          and b['start'].date() == now.date() and now < b['end']), None)
-        available = current['minutes'] if current else plan.get('free_minutes', 0)
+        available = current['minutes'] if current else plan.get('manual_minutes', plan.get('free_minutes', 0))
         if selected and (current or available >= 10):
             self.app.start_next(candidate=selected['item'], minutes=min(available, selected['minutes']))
             return
@@ -3357,15 +3366,16 @@ class DashboardWindow(Gtk.Window):
         self.class_banner = styled(Gtk.Box(spacing=8), 'fd-dayline')
         if not self.app.state:
             now_dt = dt.datetime.now()
-            fw = planning.suggestion_window(self.app.db, now_dt, self.app.cfg['schedule'], self.app.cfg.get('meals'), self.app.cfg.get('routine'))
+            fw, notice = planning.manual_window(self.app.db, now_dt, self.app.cfg)
             unmarked_count = self._unmarked_count(now_dt)
-            parts = []
+            self._break_notice = notice
+            parts = [notice] if notice else []
             fit_mins = None
             if fw and fw['in_class']:
                 parts.append(f"In class · {fw['label']} until {fw['ends_at']}")
             elif fw and fw.get('in_meal'):
                 parts.append(f"{fw['label']} until {fw['ends_at']}")
-            elif fw:
+            elif fw and not notice:
                 if fw['suggested_minutes'] >= 10:
                     gap_str = academics_ui.short_minutes(fw['gap_minutes'])
                     parts.append(f"Free window · {gap_str} until {fw['next_label']} ({fw['next_time']})")
@@ -3379,7 +3389,7 @@ class DashboardWindow(Gtk.Window):
                     caption = f"{unmarked_count} unmarked class{'es' if unmarked_count != 1 else ''}"
                     review = make_button(caption, self.timetable_page.review_unmarked, 'fd-mini')
                     self.class_banner.pack_start(review, False, False, 0)
-                elif fw.get('in_class') or fw.get('boundary') == 'class':
+                elif fw and (fw.get('in_class') or fw.get('boundary') == 'class'):
                     self.class_banner.pack_end(make_button('Open Classes', lambda: self.notebook.set_current_page(6),
                                                             'fd-mini'), False, False, 0)
                 if fit_mins is not None:

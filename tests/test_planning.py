@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import academics
+import agenda
 import core
 import planning
 import study
@@ -19,6 +20,25 @@ class PlanningTests(unittest.TestCase):
         self.db = core.setup(self.root, self.root, self.root)
         self.addCleanup(self.db.close)
         self.monday = dt.date(2024, 4, 1)
+
+    def test_manual_breaks_leave_automatic_windows_and_commitments_intact(self):
+        cfg = {'routine': {'usual': dict(wake='08:00', bed='22:00',
+                                         breaks={'Walk': ['16:00', '16:45']})}}
+        agenda.save_block(self.db, self.monday, 'Rest', '10:00', 30, 'break')
+        for hour, label in [(7, 'Sleep'), (10, 'Rest'), (16, 'Walk'), (23, 'Sleep')]:
+            now = dt.datetime.combine(self.monday, dt.time(hour, 5))
+            window, notice = planning.manual_window(self.db, now, cfg)
+            self.assertIn(label, notice)
+            self.assertEqual(academics.fit_focus_minutes(window, 25), 25)
+            auto = planning.suggestion_window(self.db, now, routine=cfg['routine'])
+            self.assertEqual(academics.fit_focus_minutes(auto, 25), 0)
+        now = now.replace(hour=16)
+        cfg['schedule'] = [dict(days=[0], time='16:20', minutes=25)]
+        self.assertEqual(planning.manual_window(self.db, now, cfg)[0]['available_minutes'], 15)
+        agenda.save_block(self.db, self.monday, 'Meeting', '16:00', 30, 'fixed')
+        window, notice = planning.manual_window(self.db, now, cfg)
+        self.assertEqual(window['label'], 'Meeting')
+        self.assertFalse(notice)
 
     def test_start_early_window_respects_commitments_before_first_block(self):
         now = dt.datetime.combine(self.monday, dt.time(7, 20))

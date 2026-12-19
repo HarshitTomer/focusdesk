@@ -504,6 +504,28 @@ class DailyWorkflows(unittest.TestCase):
         self.assertEqual(worklog.get(self.db, wid)['task'], 'Write conclusion')
         self.assertFalse(self.db.execute('SELECT * FROM focus_draft').fetchall())
 
+    def test_start_anyway_from_next_up_during_personal_break(self):
+        wid = self.task()
+        agenda.save_block(self.db, self.now.date(), 'Walk', '08:50', 30, 'break')
+        now = self.now
+
+        class Clock(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromtimestamp(now.timestamp(), tz)
+
+        with patch('datetime.datetime', Clock):
+            win = self.window()
+            win.refresh_all()
+            button = win._suggestion_buttons[0]
+            self.assertTrue(button.get_visible())
+            self.assertIn('Start anyway', button.get_label())
+            self.assertEqual(win._study_plan(Clock.now())['break_notice'], 'Walk until 09:20')
+            button.clicked()
+            self.flush()
+            self.assertEqual(self.app.state['work_id'], wid)
+            self.assertEqual(agenda.quiet_at(self.db, now), 'Walk')
+
     def test_meal_controls_and_fit_reason(self):
         win = self.window()
         win._refresh_rules()

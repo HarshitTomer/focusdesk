@@ -115,14 +115,32 @@ def _upcoming_slots(db, day, schedule):
             yield dt.datetime.combine(day, dt.time.fromisoformat(slot['time'])), slot
 
 
-def suggestion_window(db, now, schedule=(), meals=None, routine=None):
+def manual_window(db, now, cfg):
+    """Return the fitted window and an advisory when a break would prevent starting."""
+    now = _coerce_now(now)
+    args = (db, now, cfg.get('schedule', ()), cfg.get('meals'), cfg.get('routine'))
+    window = suggestion_window(*args)
+    if not window or window['suggested_minutes'] or window['in_class']:
+        return window, ''
+    if window.get('in_meal'):
+        notice = f"{window['label']} until {window['ends_at']}"
+    elif window.get('boundary') in ('meal', 'break'):
+        notice = f"{window['next_label']} at {window['next_time']}"
+    else:
+        return window, ''
+    # Recheck commitments hidden by the break, including overlapping classes.
+    fitted = suggestion_window(*args, ignore_breaks=True)
+    return fitted, notice if not fitted or fitted['suggested_minutes'] else ''
+
+
+def suggestion_window(db, now, schedule=(), meals=None, routine=None, *, ignore_breaks=False):
     """Fit a suggested start around classes, meals and upcoming appointments."""
     now = _coerce_now(now)
-    window = academics.suggestion_window(db, now, meals={'Lunch': None, 'Snacks': None} if routine else meals)
+    window = academics.suggestion_window(db, now, meals={'Lunch': None, 'Snacks': None} if routine or ignore_breaks else meals)
     if window and (window['in_class'] or window.get('in_meal')):
         return window
     day = now.date()
-    upcoming, names = [], {}
+    upcoming, names, breaks = [], {}, set()
     last = day + routines.DAY if routine and now.hour >= 18 else day
     appointments = _pending_appointments_by_day(db, day, last, 1)
     for date in dict.fromkeys((day, last)):
@@ -130,15 +148,21 @@ def suggestion_window(db, now, schedule=(), meals=None, routine=None):
         slots = list(schedule) + goals.reminder_slots(db, check)
         upcoming.extend(start for start, _ in _upcoming_slots(db, date, slots) if start > now)
         upcoming.extend(start for start, _ in appointments[date] if start > now)
-        quiet = [(a, b, block['title']) for a, b, block in agenda.quiet_blocks(db, date)]
-        quiet.extend((a, b, label) for a, b, label, _ in routines.windows(routine, date))
-        for start, end, label in quiet:
+        quiet = [(a, b, block['title'], block['kind'] == 'break')
+                 for a, b, block in agenda.quiet_blocks(db, date)]
+        if not ignore_breaks:
+            quiet.extend((a, b, label, True) for a, b, label, _ in routines.windows(routine, date))
+        for start, end, label, is_break in quiet:
+            if is_break and ignore_breaks:
+                continue
             if start <= now < end:
                 return dict(in_class=False, in_meal=True, label=label, ends_at=end.strftime('%H:%M'),
                             available_minutes=0, suggested_minutes=0)
             if start > now:
                 upcoming.append(start)
                 names[start] = label
+                if is_break:
+                    breaks.add(start)
     if not upcoming:
         return window
     next_time = min(upcoming)
@@ -146,7 +170,7 @@ def suggestion_window(db, now, schedule=(), meals=None, routine=None):
     if window and window['available_minutes'] <= gap:
         return window
     return dict(in_class=False, next_time=next_time.strftime('%H:%M'), next_label=names.get(next_time, 'Reminder'),
-                boundary='reminder', gap_minutes=gap, available_minutes=gap,
+                boundary='break' if next_time in breaks else 'reminder', gap_minutes=gap, available_minutes=gap,
                 suggested_minutes=min(gap, MAX_FOCUS_MINUTES) if gap >= 10 else 0)
 
 

@@ -729,7 +729,7 @@ class App:
                                self.cue())
             return
         now = now or dt.datetime.now()
-        window = planning.suggestion_window(self.db, now, self.cfg['schedule'], self.cfg.get('meals'), self.cfg.get('routine'))
+        window, _ = planning.manual_window(self.db, now, self.cfg)
         requested = minutes or self.cfg['minutes']
         if not academics.fit_focus_minutes(window, requested):
             if window.get('in_meal'):
@@ -1243,7 +1243,7 @@ class App:
     def start_after_break(self, *, work_id=None, minutes=None):
         work_id = work_id or self.state.get('work_id') or self.resume_id
         if self._continuable(work_id, time.time()):
-            window = planning.suggestion_window(self.db, None, self.cfg['schedule'], self.cfg.get('meals'), self.cfg.get('routine'))
+            window, _ = planning.manual_window(self.db, None, self.cfg)
             minutes = academics.fit_focus_minutes(window, minutes or self.cfg['minutes'])
             if minutes:
                 self.start(overrides={'work_id': work_id, 'minutes': minutes})
