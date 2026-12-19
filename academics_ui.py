@@ -1771,6 +1771,7 @@ class TasksPage(Gtk.ScrolledWindow):
         item = dict(task=parked['text'], course_id=None, kind='') if parked else (item or {})
         wid = item.get('id')
         created_id = None
+        updated = False
         dlg = Gtk.Dialog(title='Edit task' if wid else 'New task', transient_for=self.win, modal=True)
         dlg.set_default_size(500, -1)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save task', Gtk.ResponseType.OK)
@@ -1920,6 +1921,7 @@ class TasksPage(Gtk.ScrolledWindow):
                             open_on_start=open_on_start,
                         )
                     self.app.update_work(wid, **updates)
+                    updated = True
                 else:
                     created_id = worklog.create(
                         self.db,
@@ -1945,5 +1947,6 @@ class TasksPage(Gtk.ScrolledWindow):
                 error.set_can_focus(True)
                 error.grab_focus()
         dlg.destroy()
-        self.win.refresh_all()
+        if not updated:
+            self.win.refresh_all()
         return created_id

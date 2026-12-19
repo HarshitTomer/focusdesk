@@ -13,6 +13,7 @@ from gi.repository import GLib, Gtk
 import academics
 import academics_ui
 import core
+import desk
 import goals
 import study
 import worklog
@@ -445,6 +446,120 @@ class TaskCaptureTests(unittest.TestCase):
         self.assertEqual(edited['resource'], str(doc1))
         self.assertEqual(edited['workspace_extra'], str(doc2))
         self.assertEqual(edited['open_on_start'], 1)
+
+    def test_task_dialog_refresh_count(self):
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+
+        app = desk.App(
+            conf_dir=self.root / 'conf',
+            data_dir=self.root / 'data',
+            run_dir=self.root / 'run',
+            guard_fn=lambda op='status', minutes=None: {'end': 0, 'domains': []},
+            enable_tray=False,
+            enable_desktop=False,
+            enable_timer=False,
+        )
+        self.addCleanup(app.cmd.close)
+        self.addCleanup(app.lock.close)
+        self.addCleanup(app.db.close)
+
+        win = Gtk.Window()
+        self.addCleanup(win.destroy)
+        win.app = app
+        app.window = win
+        win.selected_profile = 'research'
+        win.selected_minutes = 25
+        refreshes = 0
+
+        def record_refresh():
+            nonlocal refreshes
+            refreshes += 1
+
+        win.refresh_all = record_refresh
+        page = academics_ui.TasksPage(win)
+        errors = []
+
+        def find_dialog(title):
+            return next(d for d in Gtk.Window.list_toplevels() if isinstance(d, Gtk.Dialog) and d.get_title() == title)
+
+        def task_grid(dialog):
+            return dialog.get_content_area().get_children()[0].get_child().get_child()
+
+        def schedule(title, action, text=None):
+            def act():
+                dlg = find_dialog(title)
+                try:
+                    if text is not None:
+                        task_grid(dlg).get_child_at(1, 0).set_text(text)
+                    dlg.response(action)
+                except BaseException as exc:
+                    errors.append(exc)
+                    dlg.response(Gtk.ResponseType.CANCEL)
+                return False
+
+            GLib.idle_add(act)
+
+        # Create save refreshes once
+        refreshes = 0
+        schedule('New task', Gtk.ResponseType.OK, 'Created task')
+        created_id = page._task_dialog()
+        self.assertEqual(errors, [])
+        self.assertIsNotNone(created_id)
+        self.assertEqual(worklog.get(app.db, created_id)['task'], 'Created task')
+        self.assertEqual(refreshes, 1)
+
+        # Create cancel refreshes once
+        refreshes = 0
+        schedule('New task', Gtk.ResponseType.CANCEL, 'Cancelled create')
+        self.assertIsNone(page._task_dialog())
+        self.assertEqual(errors, [])
+        self.assertEqual(refreshes, 1)
+
+        # Existing task edit save refreshes once via App.update_work -> save -> refresh_dashboard
+        refreshes = 0
+        schedule('Edit task', Gtk.ResponseType.OK, 'Edited task')
+        self.assertIsNone(page._task_dialog(worklog.get(app.db, created_id)))
+        self.assertEqual(errors, [])
+        self.assertEqual(worklog.get(app.db, created_id)['task'], 'Edited task')
+        self.assertEqual(refreshes, 1)
+
+        # Existing task edit cancel refreshes once
+        refreshes = 0
+        schedule('Edit task', Gtk.ResponseType.CANCEL, 'Cancelled edit')
+        page._task_dialog(worklog.get(app.db, created_id))
+        self.assertEqual(errors, [])
+        self.assertEqual(worklog.get(app.db, created_id)['task'], 'Edited task')
+        self.assertEqual(refreshes, 1)
+
+        # Failed edit validation followed by cancel still refreshes once
+        def invalid_then_cancel():
+            dlg = find_dialog('Edit task')
+            try:
+                grid = task_grid(dlg)
+                grid.get_child_at(1, 0).set_text('')
+
+                def check_error_and_cancel():
+                    try:
+                        self.assertTrue(grid.get_child_at(0, 5).get_text())
+                    except BaseException as exc:
+                        errors.append(exc)
+                    dlg.response(Gtk.ResponseType.CANCEL)
+                    return False
+
+                GLib.idle_add(check_error_and_cancel)
+                dlg.response(Gtk.ResponseType.OK)
+            except BaseException as exc:
+                errors.append(exc)
+                dlg.response(Gtk.ResponseType.CANCEL)
+            return False
+
+        refreshes = 0
+        GLib.idle_add(invalid_then_cancel)
+        page._task_dialog(worklog.get(app.db, created_id))
+        self.assertEqual(errors, [])
+        self.assertEqual(worklog.get(app.db, created_id)['task'], 'Edited task')
+        self.assertEqual(refreshes, 1)
 
 
 if __name__ == '__main__':
