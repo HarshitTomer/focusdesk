@@ -2332,6 +2332,21 @@ class TasksPage(Gtk.ScrolledWindow):
             row.pack_end(primary_btn, False, False, 0)
         return row
 
+    def show_today(self):
+        """Switch Tasks to Today view (page 8), preserving a back route if changing filters."""
+        if self.filter_status != 'today' or self.filter_course is not None or self.search.get_text():
+            self._previous_view = (self.filter_status, self.filter_course, self.search.get_text())
+        self._syncing_filters = True
+        try:
+            self.search.set_text('')
+            self.filter_course = None
+            self.filter_status = 'today'
+        finally:
+            self._syncing_filters = False
+        self.win.notebook.set_current_page(8)
+        self.refresh()
+        self.get_vadjustment().set_value(0)
+
     def show_course(self, course_id):
         self._previous_view = (self.filter_status, self.filter_course, self.search.get_text())
         self._syncing_filters = True

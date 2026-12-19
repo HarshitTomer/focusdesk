@@ -1257,10 +1257,12 @@ class DailyWorkflows(unittest.TestCase):
             worklog.update(self.db, due_wid, outcome='Done')
             self.assertEqual(win._morning_candidate()['id'], ready_wid)
 
-            # Future reminder shows as Upcoming, not as a ready Start suggestion.
+            # Future reminder shows in the small Focus schedule (Later today), not duplicated in Next Up.
             win._refresh_today_card()
-        labels = [lbl.get_text() for lbl in _find_widgets(win.next_up_box, desk.Gtk.Label)]
-        self.assertTrue(any(t.startswith('Upcoming · ') and 'Later reminder' in t for t in labels))
+        later_labels = [lbl.get_text() for lbl in _find_widgets(win.focus_later_box, desk.Gtk.Label)]
+        nu_labels = [lbl.get_text() for lbl in _find_widgets(win.next_up_box, desk.Gtk.Label)]
+        self.assertTrue(any('Later reminder' in t for t in later_labels))
+        self.assertFalse(any(t.startswith('Upcoming · ') for t in nu_labels))
         self.assertFalse(any(i.get('work_id') == future_wid for i in win._suggestion_candidates))
 
         # Typed text and cursor/selection survive tab switch + minute tick + hidden refresh.
