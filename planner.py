@@ -30,11 +30,15 @@ def pair(db, origin, allow_purge=False):
     """Issue the secret once. Rotating a key immediately disables the old one."""
     origin = origin.strip().rstrip('/').lower()
     url = urlsplit(origin)
-    if (not re.fullmatch(r'https://[a-z0-9.-]+(:[0-9]{1,5})?', origin)
+    if (not re.fullmatch(r'https?://[a-z0-9.-]+(:[0-9]{1,5})?', origin)
             or not url.hostname or len(origin) > 255 or url.port == 0):
-        raise ValueError('Enter an exact HTTPS origin, e.g. https://planner.example')
-    if url.port == 443:
-        origin = 'https://' + url.hostname
+        raise ValueError('Enter just the origin, including scheme and port, without a path.')
+    if url.scheme == 'http' and url.hostname not in ('127.0.0.1', 'localhost'):
+        raise ValueError('Use HTTPS for remote sites. HTTP is only available on localhost or 127.0.0.1.')
+    default_port = 443 if url.scheme == 'https' else 80
+    origin = f'{url.scheme}://{url.hostname}'
+    if url.port and url.port != default_port:
+        origin += f':{url.port}'
     key = secrets.token_urlsafe(32)
     with db:
         db.execute('INSERT OR REPLACE INTO planner_clients VALUES(?,?,?)',

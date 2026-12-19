@@ -55,6 +55,20 @@ class ExtensionTests(unittest.TestCase):
             receive(current)
         """)
 
+    def test_planner_http_is_limited_to_loopback(self):
+        self.js("""
+            URL = function(x) {this.origin = x.split('/').slice(0,3).join('/')};
+            function TextEncoder() {this.encode = text => text;}
+            function attempt(origin) {
+              const sender = {url:origin+'/',origin,tab:{id:1},frameId:0};
+              return fromPlanner({version:1,key:'a'.repeat(43),op:'context'}, sender, () => {});
+            }
+        """)
+        self.assertEqual(self.js("attempt('http://muse.ai')"), 'false')
+        self.assertEqual(self.js("attempt('http://localhost.example:1234')"), 'false')
+        self.assertEqual(self.js("attempt('http://127.0.0.1:43123')"), 'true')
+        self.assertEqual(self.js("messages.at(-1).planner.origin"), 'http://127.0.0.1:43123')
+
     def test_planner_route_uses_browser_origin_and_keeps_reply_out_of_policy(self):
         self.js("""
             URL = function(x) {this.origin = x.split('/').slice(0,3).join('/')};

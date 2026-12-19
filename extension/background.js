@@ -162,7 +162,9 @@ const plannerCalls = new Map();
 let lastPlannerCall = 0;
 
 function fromPlanner(request, sender, respond) {
-  if (!sender.tab || sender.id || sender.frameId !== 0 || !sender.origin?.startsWith('https://') ||
+  const local = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(sender.origin);
+  if (!sender.tab || sender.id || sender.frameId !== 0 || !sender.url ||
+      (!local && !sender.origin?.startsWith('https://')) ||
       new URL(sender.url).origin !== sender.origin || request?.version !== 1 ||
       typeof request.key !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(request.key)) return false;
   if (!port || plannerCalls.size >= 4 || Date.now() - lastPlannerCall < 200) {

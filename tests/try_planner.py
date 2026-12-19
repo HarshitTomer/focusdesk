@@ -1,9 +1,5 @@
-"""Serve a disposable HTTPS planner client on loopback. Run with Python 3 and OpenSSL."""
+"""Serve the Chrome connection check exclusively on the local machine."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-import ssl
-import subprocess
-import tempfile
 
 
 PAGE = b"""<!doctype html>
@@ -32,7 +28,8 @@ byId('site').textContent = location.origin;
 const request_id = 'try-' + location.port + '-' + Date.now();
 let connected = false, created = false;
 async function call(op, args = {}) {
-  if (!window.chrome?.runtime?.sendMessage) throw Error('Reload Companion in Chrome, then reload this page.');
+  if (!window.chrome?.runtime?.sendMessage) throw Error('Reload the updated Companion in Chrome, then reload this page.');
+  if (!/^[A-Za-z0-9_-]{43}$/.test(key.value.trim())) throw Error('Paste the key generated for ' + location.origin);
   const msg = {version: 1, key: key.value.trim(), op, args};
   if (op === 'create') msg.request_id = request_id;
   const answer = await chrome.runtime.sendMessage('danefcelfpjianfbkefapngmlngngdce', msg);
@@ -74,7 +71,7 @@ class Page(BaseHTTPRequestHandler):
         try:
             super().handle()
         except ConnectionError:
-            # Browsers can close a certificate inspection connection before GET.
+            # Browsers can close speculative connections before GET.
             pass
 
     def do_GET(self):
@@ -96,17 +93,9 @@ class Page(BaseHTTPRequestHandler):
 
 
 def main():
-    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Page) as server:
-        cert, key = Path(tmp) / 'cert.pem', Path(tmp) / 'key.pem'
-        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
-                        '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
-                        '-keyout', key, '-out', cert], check=True)
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(cert, key)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
-        site = f'https://127.0.0.1:{server.server_port}'
-        print(f'Open {site} in Chrome. Verify the temporary certificate fingerprint below.', flush=True)
-        subprocess.run(['openssl', 'x509', '-in', cert, '-noout', '-fingerprint', '-sha256'], check=True)
+    with ThreadingHTTPServer(('127.0.0.1', 0), Page) as server:
+        site = f'http://127.0.0.1:{server.server_port}'
+        print(f'Open {site} in Chrome. Pair this exact address, including the port.', flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

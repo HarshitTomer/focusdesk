@@ -33,6 +33,19 @@ class PlannerTests(unittest.TestCase):
             self.assertIsNone(changed)
         return reply
 
+    def test_http_loopback_only_and_exact_port(self):
+        self.site, self.key = planner.pair(self.db, 'http://127.0.0.1:43123/')
+        self.send('context')
+        for other in ['http://127.0.0.1:43124', 'http://localhost:43123', 'https://127.0.0.1:43123']:
+            self.site = other
+            self.send('context', fail=True)
+        self.assertEqual(planner.pair(self.db, 'http://localhost:80')[0], 'http://localhost')
+        self.assertEqual(planner.pair(self.db, 'https://muse.ai:443/')[0], 'https://muse.ai')
+        for bad in ['http://muse.ai', 'http://localhost.example', 'http://127.0.0.1.example',
+                    'http://localhost@other.example', 'http://localhost:7777/api', 'http://0.0.0.0']:
+            with self.assertRaises(ValueError):
+                planner.pair(self.db, bad)
+
     def test_pairing_privacy_and_revocation(self):
         with self.assertRaises(ValueError):
             planner.pair(self.db, 'http://planner.example')

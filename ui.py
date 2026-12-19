@@ -4802,6 +4802,7 @@ class DashboardWindow(Gtk.Window):
         box.set_border_width(16)
         box.add(goal_ui.label('Only connect a trusted web app. It can read all tasks and checkpoints, '
                               'see free time, edit outcomes, schedule reminders and move tasks to Trash. '
+                              'Enter the website origin only. HTTP works only on localhost or 127.0.0.1. '
                               'Reconnecting the same site replaces its key.'))
         origin = Gtk.Entry(placeholder_text='https://planner.example')
         origin.get_accessible().set_name('Planner website origin')

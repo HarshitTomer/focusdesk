@@ -12,7 +12,11 @@ Help me finish work I choose. Use my current task list, real availability and re
 
 ## One-time connection setup
 
-Use a compatible HTTPS web app with a trusted integration. In **Settings → Setup & version → Connected planners**, grant the exact website origin. Save the one-time key in the integration's private credential store. Never paste it into model prompts, chat, URLs or logs. The website and its scripts must be trusted with task access. Each authorized site can read and change all ordinary tasks, including those created by other sites. Permanent deletion is a separate checkbox. Reconnect to rotate a key or use **Revoke** to stop future access.
+The planner must run in a Chrome tab on the same computer as Companion. Focusdesk asks for the **origin of the page calling Chrome**, such as `https://planner.example`. A page at `https://planner.example/settings` has the same origin. An origin is not a server endpoint. This build provides no HTTP API or MCP URL to paste into a cloud connector.
+
+[Meta Muse](https://muse.ai/) provides its agent with a separate cloud computer. Opening Muse in local Chrome does not install Companion in that cloud browser. Pairing `https://muse.ai` would only work if the Muse page on the laptop implemented the client below. Keep the key private. Do not share it in a chat or expose the test page over a tunnel.
+
+Use a compatible HTTPS web app with a trusted integration. For local testing, HTTP is accepted only for `127.0.0.1` and `localhost`. In **Settings → Setup & version → Connected planners**, grant the exact website origin. Save the one-time key in the integration's private credential store. Never paste it into model prompts, chat, URLs or logs. The website and its scripts must be trusted with task access. Each authorized site can read and change all ordinary tasks, including those created by other sites. Permanent deletion is a separate checkbox. Reconnect to rotate a key or use **Revoke** to stop future access.
 
 The extension ID is `danefcelfpjianfbkefapngmlngngdce`. The client must run the following code in its top-level Chrome page. Give the AI a tool wrapping this function and inject the key outside the model. A chat that can only read this document cannot make calls.
 
@@ -79,6 +83,8 @@ const edited = await focusdesk(key, 'edit', {
 ## Local Chrome check without a planner
 
 1. Finish any running timer. In a COSMIC terminal run `bash install.sh` as your normal user from the repository. At `chrome://extensions`, reload Companion or use **Developer mode → Load unpacked** with `/usr/local/lib/focusdesk/extension`. Confirm the extension ID above and run `focusdesk status`.
-2. Run `python3 tests/try_planner.py`. Open the printed HTTPS address in Chrome. The helper binds only to 127.0.0.1 and generates a temporary self-signed certificate. Verify the exact address and SHA-256 fingerprint against the terminal before accepting the local certificate warning. Never install a root certificate for this check.
+2. Run `python3 tests/try_planner.py`. Open the printed address in Chrome, including `http://127.0.0.1` and its port. This temporary page listens only on your laptop. It needs no certificate. If Chrome tries HTTPS, check the address and use the original HTTP URL.
 3. Pair the printed address including its port in Focusdesk. Leave permanent deletion off. Enter the temporary key on the local page and click **Check connection**. Expect the date and number of openings. Optionally click **Create one test task** and find it in Tasks.
 4. Revoke that local address in Focusdesk. **Check connection** should now return **Access denied**. Close the tab, stop the helper with Ctrl+C and trash the sample task. Use a fresh pairing for the actual client.
+
+Each launch uses a fresh port. Pair the exact printed address again if the port changes. HTTP and HTTPS, localhost and 127.0.0.1, and different ports are separate origins. If the pairing dialog still requires HTTPS, update the desktop installation. If Chrome cannot find Companion, reload the extension and then refresh the test tab. If the desktop is unavailable, check `focusdesk status` and `systemctl --user status focusdesk`.
