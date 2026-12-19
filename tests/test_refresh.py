@@ -56,6 +56,7 @@ class RefreshTests(unittest.TestCase):
     def setUp(self):
         if not Gtk.init_check([])[0]:
             self.skipTest('No graphical display available')
+        desk._ensure_gui()
         self.clock = {'wall': BASE.timestamp(), 'mono': 1000.0}
         self.guard_end = 0
         clock = self.clock
@@ -333,6 +334,27 @@ class RefreshTests(unittest.TestCase):
         other = 'closed' if win.selected_profile == 'research' else 'research'
         win._set_profile(other)
         self.assertIn(8, win._dirty_pages)
+
+    def test_update_work_invalidates_only_task_pages(self):
+        wid = worklog.create(self.app.db, 'Draft paper', 'research', 'course', 'Outline')
+        win = self._open_dashboard()
+        win.notebook.set_current_page(6)
+        _drain()
+        win._dirty_pages = {1}
+        with (
+            patch.object(win, '_refresh_header', wraps=win._refresh_header) as header,
+            patch.object(win.timetable_page, 'refresh', wraps=win.timetable_page.refresh) as timetable,
+            patch.object(win, '_refresh_rules', wraps=win._refresh_rules) as rules,
+        ):
+            self.app.update_work(wid, task='Draft paper v2')
+            header.assert_called_once()
+            timetable.assert_not_called()
+            self.assertEqual(win._dirty_pages, {0, 1, 2, 5, 7, 8, 9})
+            win.notebook.set_current_page(1)
+            _drain()
+            rules.assert_called_once()
+            self.app.save()
+            self.assertEqual(win._dirty_pages, {0, 2, 3, 4, 5, 6, 7, 8, 9})
 
 
 if __name__ == '__main__':

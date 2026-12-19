@@ -470,11 +470,10 @@ class TaskCaptureTests(unittest.TestCase):
         app.window = win
         win.selected_profile = 'research'
         win.selected_minutes = 25
-        refreshes = 0
+        refreshes = []
 
-        def record_refresh():
-            nonlocal refreshes
-            refreshes += 1
+        def record_refresh(*, work_only=False):
+            refreshes.append(work_only)
 
         win.refresh_all = record_refresh
         page = academics_ui.TasksPage(win)
@@ -501,36 +500,36 @@ class TaskCaptureTests(unittest.TestCase):
             GLib.idle_add(act)
 
         # Create save refreshes once
-        refreshes = 0
+        refreshes.clear()
         schedule('New task', Gtk.ResponseType.OK, 'Created task')
         created_id = page._task_dialog()
         self.assertEqual(errors, [])
         self.assertIsNotNone(created_id)
         self.assertEqual(worklog.get(app.db, created_id)['task'], 'Created task')
-        self.assertEqual(refreshes, 1)
+        self.assertEqual(refreshes, [False])
 
         # Create cancel refreshes once
-        refreshes = 0
+        refreshes.clear()
         schedule('New task', Gtk.ResponseType.CANCEL, 'Cancelled create')
         self.assertIsNone(page._task_dialog())
         self.assertEqual(errors, [])
-        self.assertEqual(refreshes, 1)
+        self.assertEqual(refreshes, [False])
 
         # Existing task edit save refreshes once via App.update_work -> save -> refresh_dashboard
-        refreshes = 0
+        refreshes.clear()
         schedule('Edit task', Gtk.ResponseType.OK, 'Edited task')
         self.assertIsNone(page._task_dialog(worklog.get(app.db, created_id)))
         self.assertEqual(errors, [])
         self.assertEqual(worklog.get(app.db, created_id)['task'], 'Edited task')
-        self.assertEqual(refreshes, 1)
+        self.assertEqual(refreshes, [True])
 
         # Existing task edit cancel refreshes once
-        refreshes = 0
+        refreshes.clear()
         schedule('Edit task', Gtk.ResponseType.CANCEL, 'Cancelled edit')
         page._task_dialog(worklog.get(app.db, created_id))
         self.assertEqual(errors, [])
         self.assertEqual(worklog.get(app.db, created_id)['task'], 'Edited task')
-        self.assertEqual(refreshes, 1)
+        self.assertEqual(refreshes, [False])
 
         # Failed edit validation followed by cancel still refreshes once
         def invalid_then_cancel():
@@ -554,12 +553,12 @@ class TaskCaptureTests(unittest.TestCase):
                 dlg.response(Gtk.ResponseType.CANCEL)
             return False
 
-        refreshes = 0
+        refreshes.clear()
         GLib.idle_add(invalid_then_cancel)
         page._task_dialog(worklog.get(app.db, created_id))
         self.assertEqual(errors, [])
         self.assertEqual(worklog.get(app.db, created_id)['task'], 'Edited task')
-        self.assertEqual(refreshes, 1)
+        self.assertEqual(refreshes, [False])
 
 
 if __name__ == '__main__':

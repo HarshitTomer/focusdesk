@@ -551,6 +551,7 @@ def overlay(title, message, actions=(), duration=7, *, detail='', center=False,
 
 
 NAV_TAB_ORDER = tuple(page for page, _, _ in PALETTE_TABS if page != 9)
+TASK_PAGES = (0, 2, 5, 7, 8, 9)
 
 
 class DashboardWindow(Gtk.Window):
@@ -1568,16 +1569,18 @@ class DashboardWindow(Gtk.Window):
         if page == 0:
             self._refresh_hero_dynamic()
 
-    def refresh_all(self):
+    def refresh_all(self, *, work_only=False):
         self._clients_due = 0
-        self._unmarked_cache = None
+        if not work_only:
+            self._unmarked_cache = None
         self._refresh_header()
-        self._dirty_pages.update((*NAV_TAB_ORDER, 9))
+        self._dirty_pages.update(TASK_PAGES if work_only else (*NAV_TAB_ORDER, 9))
         page = self.notebook.get_current_page()
         if page != 0 and self._last_mode != self.app.state.get('phase', 'ready'):
             # A whole timer can pass while another page is visible.
             self._last_mode = 'hidden'
-        self._refresh_page(page)
+        if page in self._dirty_pages:
+            self._refresh_page(page)
 
     def _refresh_header(self, clients=None):
         phase = self.app.state.get('phase', 'ready')

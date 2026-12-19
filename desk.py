@@ -511,11 +511,11 @@ class App:
             self.desktop = None
         self.observe()
 
-    def save(self):
+    def save(self, *, work_only=False):
         write(self.data_dir / 'session.json', self.state)
         self.publish()
         self._update_timer()
-        self.refresh_dashboard()
+        self.refresh_dashboard(work_only=work_only)
 
     def cue(self):
         task = self.state.get('task', '')
@@ -1313,7 +1313,7 @@ class App:
                 self.state['profile'] = item['profile']
                 if 'action' in changes:
                     self.state['carry_note'] = item['action']
-        self.save()
+        self.save(work_only=True)
 
     def park_thought(self, text, source='desktop'):
         rid = add_park_item(self.db, text, source=source)
@@ -2019,9 +2019,9 @@ class App:
             print('Focusdesk:', e, file=sys.stderr, flush=True)
         return True
 
-    def refresh_dashboard(self):
+    def refresh_dashboard(self, *, work_only=False):
         if self.window:
-            self.window.refresh_all()
+            self.window.refresh_all(work_only=work_only)
 
     def dashboard(self):
         if self.window:
