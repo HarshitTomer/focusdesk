@@ -1104,6 +1104,92 @@ class AppIntegrationTests(unittest.TestCase):
             self.assertEqual([c.args[0] for c in popup.call_args_list], ['Blocking service unavailable'])
             self.assertFalse(app.degraded)
 
+    def test_theme_startup_reload_and_restart_persistence(self):
+        import gi
+        gi.require_version('Gtk', '3.0')
+        from gi.repository import Gtk
+        import ui
+
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        settings = Gtk.Settings.get_default()
+        orig_theme = settings.get_property('gtk-theme-name')
+        orig_prefer = settings.get_property('gtk-application-prefer-dark-theme')
+        orig_choice = ui._theme_choice
+
+        def restore():
+            settings.set_property('gtk-theme-name', orig_theme)
+            settings.set_property('gtk-application-prefer-dark-theme', orig_prefer)
+            ui.install_style(orig_choice)
+
+        self.addCleanup(restore)
+        settings.set_property('gtk-theme-name', 'adw-gtk3-dark')
+        settings.set_property('gtk-application-prefer-dark-theme', False)
+
+        # Persist light mode and open dashboard; forced light wins over OS dark
+        self.assertTrue(self.app.update_config(lambda d: d.update(theme='light')))
+        self.assertFalse(ui._resolved_dark)
+        self.app.dashboard()
+        self.addCleanup(lambda: self.app.window and self.app.window.destroy())
+        win = self.app.window
+        win.goal_entry.set_text('Draft survives reload')
+        now_ts = int(time.time())
+        self.app.state = {
+            'phase': 'paused', 'task': 'Paused task', 'profile': 'research',
+            'start': now_ts - 120, 'end': now_ts + 900, 'remaining': 900, 'planned_minutes': 25,
+        }
+        handlers = ui._style_handlers
+
+        # External settings.json change to dark reloads live without losing draft or timer
+        settings_path = self.conf / 'settings.json'
+        data = core.read(settings_path)
+        data['theme'] = 'dark'
+        core.write(settings_path, data)
+        os.utime(settings_path, ns=(settings_path.stat().st_atime_ns, self.app.cfgstamp + 1_000_000_000))
+        with patch.object(self.app, '_drain_commands'), patch.object(self.app, 'drain_inbox'), \
+             patch('desk.locked', return_value=False):
+            self.app.tick()
+        self.assertEqual(self.app.cfg['theme'], 'dark')
+        self.assertTrue(ui._resolved_dark)
+        self.assertTrue(win.theme_buttons['dark'].get_active())
+        self.assertEqual(win.goal_entry.get_text(), 'Draft survives reload')
+        self.assertEqual(self.app.state['phase'], 'paused')
+        self.assertEqual(self.app.state['remaining'], 900)
+        self.assertEqual(ui._style_handlers, handlers)
+
+        # Invalid theme in settings.json falls back to system without protection alert or rewrite
+        bad = core.read(settings_path)
+        bad['theme'] = 'invalid-mode'
+        core.write(settings_path, bad)
+        raw_bad = settings_path.read_text()
+        os.utime(settings_path, ns=(settings_path.stat().st_atime_ns, self.app.cfgstamp + 1_000_000_000))
+        with patch.object(self.app, '_drain_commands'), patch.object(self.app, 'drain_inbox'), \
+             patch('desk.locked', return_value=False), patch.object(desk, 'overlay') as popup:
+            self.app.tick()
+        self.assertEqual(popup.call_count, 0)
+        self.assertEqual(self.app.cfg['theme'], 'system')
+        self.assertTrue(ui._resolved_dark)  # follows OS adw-gtk3-dark
+        self.assertEqual(settings_path.read_text(), raw_bad)
+
+        # Persist light, destroy app, restart fresh process-like App on same dirs under OS dark
+        self.assertTrue(self.app.update_config(lambda d: d.update(theme='light')))
+        win.destroy()
+        self.app.cmd.close()
+        self.app.lock.close()
+        self.app.db.close()
+
+        restarted = desk.App(
+            conf_dir=self.conf, data_dir=self.data, run_dir=self.run,
+            guard_fn=lambda op='status', minutes=None: {'end': 0, 'domains': []},
+            enable_tray=False, enable_desktop=False, enable_timer=False,
+        )
+        restarted.desktop = FakeDesktop()
+        restarted.tray = FakeTray()
+        self.app = restarted  # tearDown closes restarted
+        self.assertEqual(restarted.cfg['theme'], 'light')
+        self.assertFalse(ui._resolved_dark)
+        self.assertEqual(ui._style_handlers, handlers)
+
 
 if __name__ == '__main__':
     unittest.main()

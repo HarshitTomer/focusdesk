@@ -154,7 +154,7 @@ button, button.text-button {
 button label { color: inherit; }
 button:hover, button.text-button:hover { background: @fd_soft; color: @fd_accent; border-color: @fd_edge; }
 button:active { background: @fd_tint; }
-button:disabled { color: @fd_disabled; background: @fd_disabled_bg; }
+button:disabled { color: @fd_disabled; background: @fd_disabled_bg; border-color: @fd_line; }
 button:focus, checkbutton:focus, expander:focus, notebook tab:focus {
     outline: 2px solid @fd_ring; outline-offset: -3px;
 }
@@ -217,7 +217,13 @@ entry, spinbutton, textview, combobox button {
     border-radius: 9px; padding: 6px 10px; min-height: 27px;
     caret-color: @fd_ring; box-shadow: none;
 }
-textview text, combobox box, combobox cellview { color: inherit; }
+entry:disabled, spinbutton:disabled, textview:disabled, textview:disabled text, combobox button:disabled {
+    color: @fd_disabled; background-color: @fd_disabled_bg; border-color: @fd_line;
+}
+entry:disabled placeholder { color: @fd_disabled; }
+textview text, combobox box, combobox cellview, combobox button label, combobox arrow { color: inherit; }
+combobox button:disabled label, combobox button:disabled arrow { color: @fd_disabled; }
+spinbutton text { color: inherit; background: transparent; }
 textview text { background: @fd_field; }
 .fd-badge-warn { color: @fd_warning; }
 entry.fd-goal { font-size: 17px; font-weight: 500; padding: 8px 12px; background: @fd_surface; }
@@ -225,8 +231,20 @@ entry:focus, spinbutton:focus { border-color: @fd_ring; box-shadow: 0 0 0 2px @f
 entry placeholder { color: @fd_muted; font-weight: 400; }
 entry selection, label selection, textview text selection { color: white; background-color: @fd_selection; }
 spinbutton button { padding: 0 5px; min-height: 18px; }
-checkbutton check { color: @fd_accent; }
-checkbutton check:checked { background: @fd_selection; color: white; }
+checkbutton check, radiobutton radio {
+    background-color: @fd_field; border: 1px solid @fd_edge; color: @fd_accent;
+}
+checkbutton check:checked, radiobutton radio:checked {
+    background-color: @fd_selection; border-color: @fd_selection; color: white;
+}
+checkbutton:disabled check, radiobutton:disabled radio {
+    background-color: @fd_disabled_bg; border-color: @fd_line; color: @fd_disabled;
+}
+checkbutton:disabled label, radiobutton:disabled label { color: @fd_disabled; }
+.fd-segmented button { border-radius: 0; margin-left: -1px; }
+.fd-segmented button:first-child { border-top-left-radius: 9px; border-bottom-left-radius: 9px; margin-left: 0; }
+.fd-segmented button:last-child { border-top-right-radius: 9px; border-bottom-right-radius: 9px; }
+.fd-segmented button:checked { background: @fd_tint; color: @fd_accent; border-color: @fd_edge; }
 expander title { padding: 6px 0; color: @fd_muted; }
 expander title label { color: @fd_muted; font-weight: 500; }
 expander arrow, expander expander { color: @fd_muted; }
@@ -255,8 +273,18 @@ progressbar progress { background: @fd_ring; border: none; border-radius: 5px; m
 dialog headerbar, .fd-root headerbar { background: @fd_surface; color: @fd_text; box-shadow: none; border: none; }
 dialog .dialog-action-area { background-color: @fd_page; padding: 6px 12px 12px; }
 tooltip, tooltip label { color: white; background: #262943; }
-menu, menuitem, popover { background-color: @fd_surface; color: @fd_text; }
-menuitem:hover { background: @fd_soft; }
+menu, menuitem, popover, popover > box { background-color: @fd_surface; color: @fd_text; }
+popover { border: 1px solid @fd_line; }
+menuitem label, menuitem arrow { color: inherit; }
+menuitem:hover, menuitem:hover label { background-color: @fd_soft; color: @fd_text; }
+menuitem:disabled, menuitem:disabled label { color: @fd_disabled; }
+menu separator { background-color: @fd_line; min-height: 1px; }
+calendar { background-color: @fd_field; color: @fd_text; border: 1px solid @fd_line; }
+calendar.header { background-color: @fd_soft; color: @fd_text; border-bottom: 1px solid @fd_line; }
+calendar.button { color: @fd_accent; background: transparent; border: none; }
+calendar:selected { background-color: @fd_selection; color: white; border-radius: 6px; }
+calendar:indeterminate { color: @fd_muted; }
+list, listbox { background-color: @fd_surface; color: @fd_text; }
 .fd-palette-list { background: @fd_surface; border: 1px solid @fd_line; border-radius: 12px; }
 .fd-palette-row { padding: 8px 12px; border-top: 1px solid @fd_line; }
 .fd-palette-row:selected, .fd-palette-row:selected label { background: @fd_selection; color: white; }
@@ -284,29 +312,88 @@ button.fd-tt-cell.fd-tt-now, button.fd-tt-cell.fd-tt-now:hover, .fd-tt-cell.fd-t
 """
 APP_CSS = _palette_css(False) + _RULES
 _style_provider = None
+_style_settings = None
+_style_screen = None
+_style_handlers = ()
+_theme_choice = 'system'
+_resolved_dark = None
 
 
-def install_style():
-    """Follow GTK's actual theme, including named dark themes and live switches."""
-    global _style_provider
-    if _style_provider is not None:
-        return
-    settings = Gtk.Settings.get_default()
-    _style_provider = Gtk.CssProvider()
+def _system_is_dark(settings=None):
+    settings = settings or Gtk.Settings.get_default()
+    if settings is None:
+        return False
+    # Query GTK's own base, independent of the app's surface colors.
+    known, bg = Gtk.Label().get_style_context().lookup_color('theme_bg_color')
+    dark = bool(settings.get_property('gtk-application-prefer-dark-theme'))
+    if known:
+        dark = dark or (bg.red * .21 + bg.green * .72 + bg.blue * .07 < .5)
+    return dark
 
-    def refresh(*_):
-        # Query GTK's own base, independent of the app's surface colors.
-        known, bg = Gtk.Label().get_style_context().lookup_color('theme_bg_color')
-        dark = settings.get_property('gtk-application-prefer-dark-theme')
-        if known:
-            dark = dark or (bg.red * .21 + bg.green * .72 + bg.blue * .07 < .5)
+
+def resolve_dark(theme=None, settings=None):
+    choice = core.normalize_theme(_theme_choice if theme is None else theme)
+    if choice == 'dark':
+        return True
+    if choice == 'light':
+        return False
+    return _system_is_dark(settings)
+
+
+def theme_is_dark():
+    if _resolved_dark is None:
+        return resolve_dark(_theme_choice, _style_settings)
+    return _resolved_dark
+
+
+def refresh_style(theme=None, *, force=False):
+    """Apply the selected theme choice, reloading CSS only when the resolved palette changes."""
+    global _theme_choice, _resolved_dark
+    if theme is not None:
+        _theme_choice = core.normalize_theme(theme)
+    if _style_provider is None:
+        return resolve_dark(_theme_choice, _style_settings)
+    dark = resolve_dark(_theme_choice, _style_settings)
+    changed = force or _resolved_dark is None or dark != _resolved_dark
+    if changed:
+        _resolved_dark = dark
         _style_provider.load_from_data(_palette_css(True) + _RULES if dark else APP_CSS)
+    for win in Gtk.Window.list_toplevels():
+        if changed:
+            win.queue_draw()
+        if isinstance(win, DashboardWindow):
+            win._sync_theme()
+    return dark
 
-    refresh()
-    Gtk.StyleContext.add_provider_for_screen(
-        Gdk.Screen.get_default(), _style_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    settings.connect('notify::gtk-theme-name', refresh)
-    settings.connect('notify::gtk-application-prefer-dark-theme', refresh)
+
+def _on_gtk_theme_changed(*_):
+    refresh_style()
+
+
+def install_style(theme=None):
+    """Register the single app CSS provider once and apply `theme` (system/light/dark)."""
+    global _style_provider, _style_settings, _style_screen, _style_handlers, _theme_choice
+    if theme is not None:
+        _theme_choice = core.normalize_theme(theme)
+    screen = Gdk.Screen.get_default()
+    if screen is None:
+        return None
+    if _style_provider is None:
+        _style_settings = Gtk.Settings.get_default()
+        _style_screen = screen
+        _style_provider = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, _style_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        if _style_settings is not None:
+            _style_handlers = (
+                _style_settings.connect('notify::gtk-theme-name', _on_gtk_theme_changed),
+                _style_settings.connect('notify::gtk-application-prefer-dark-theme', _on_gtk_theme_changed),
+            )
+    elif screen is not _style_screen:
+        _style_screen = screen
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, _style_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    return refresh_style(_theme_choice)
 
 
 def _paint(widget, cr, role):
@@ -602,6 +689,7 @@ class DashboardWindow(Gtk.Window):
         self._erase_dialog = None
         self._reset_epoch = 0
         self._saved_focus_entry = None
+        self._syncing_theme = False
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.add(root)
@@ -1405,6 +1493,38 @@ class DashboardWindow(Gtk.Window):
         adv_card.pack_start(btn_row, False, False, 0)
         box.pack_start(adv_card, False, False, 0)
         box.reorder_child(adv_card, 0)
+
+        appearance_card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), 'fd-card')
+        appearance_card.pack_start(styled(Gtk.Label(label='Appearance', xalign=0), 'fd-section'), False, False, 0)
+        theme_row = Gtk.Box(spacing=10)
+        theme_lbl = Gtk.Label(label='Theme', xalign=0)
+        theme_row.pack_start(theme_lbl, False, False, 0)
+        seg_box = styled(Gtk.Box(spacing=0), 'fd-segmented')
+        seg_box.get_style_context().add_class('linked')
+        self.theme_buttons = {}
+        group = None
+        for key, caption in (('system', 'System'), ('light', 'Light'), ('dark', 'Dark')):
+            btn = Gtk.RadioButton.new_with_label_from_widget(group, caption)
+            btn.set_mode(False)
+            btn.get_accessible().set_name(f'Theme: {caption}')
+            if group is None:
+                group = btn
+            self.theme_buttons[key] = btn
+            seg_box.pack_start(btn, False, False, 0)
+        theme_lbl.set_mnemonic_widget(self.theme_buttons[core.normalize_theme(self.app.cfg.get('theme'))])
+        theme_row.pack_start(seg_box, False, False, 0)
+        self.theme_status_label = styled(Gtk.Label(label='', xalign=0), 'fd-muted')
+        self.theme_status_label.set_no_show_all(True)
+        theme_row.pack_start(self.theme_status_label, False, False, 0)
+        appearance_card.pack_start(theme_row, False, False, 0)
+        self.theme_error_label = styled(Gtk.Label(label='', xalign=0, wrap=True), 'fd-error')
+        self.theme_error_label.set_no_show_all(True)
+        appearance_card.pack_start(self.theme_error_label, False, False, 0)
+        self._sync_theme()
+        for key, btn in self.theme_buttons.items():
+            btn.connect('toggled', lambda b, choice=key: self._on_theme_toggled(choice, b))
+        box.pack_start(appearance_card, False, False, 0)
+        box.reorder_child(appearance_card, 0)
 
         return scroll
 
@@ -3854,7 +3974,53 @@ class DashboardWindow(Gtk.Window):
             self.open_apps.pack_start(row, False, False, 0)
         self.open_apps.show_all()
 
+    def _sync_theme(self):
+        if not hasattr(self, 'theme_buttons'):
+            return
+        choice = core.normalize_theme(self.app.cfg.get('theme'))
+        dark = resolve_dark(choice, _style_settings)
+        self._syncing_theme = True
+        try:
+            btn = self.theme_buttons.get(choice, self.theme_buttons['system'])
+            if not btn.get_active():
+                btn.set_active(True)
+            for key, opt in self.theme_buttons.items():
+                ctx = opt.get_style_context()
+                if key == choice:
+                    ctx.add_class('fd-pill-active')
+                else:
+                    ctx.remove_class('fd-pill-active')
+            if choice == 'system':
+                self.theme_status_label.set_text('Currently dark' if dark else 'Currently light')
+                self.theme_status_label.show()
+            else:
+                self.theme_status_label.set_text('')
+                self.theme_status_label.hide()
+        finally:
+            self._syncing_theme = False
+
+    def _on_theme_toggled(self, choice, btn):
+        if self._syncing_theme or not btn.get_active():
+            return
+        if choice == core.normalize_theme(self.app.cfg.get('theme')):
+            self.theme_error_label.set_text('')
+            self.theme_error_label.hide()
+            self._sync_theme()
+            return
+        saved = self.app.update_config(lambda d: d.update(theme=choice))
+        if saved:
+            self.theme_error_label.set_text('')
+            self.theme_error_label.hide()
+            self._sync_theme()
+        else:
+            reason = getattr(self.app, 'last_config_error', '') or 'Check settings.json and try again.'
+            self.app.style()
+            self._sync_theme()
+            self.theme_error_label.set_text(f'Could not save theme: {reason}')
+            self.theme_error_label.show()
+
     def _refresh_rules(self):
+        self._sync_theme()
         self._sync_meals()
         self._refresh_open_apps()
         self._rule_drafts = {key: entry.get_text() for key, entry in getattr(self, '_rule_entries', {}).items()}

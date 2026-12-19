@@ -105,6 +105,7 @@ class App:
         else:
             self._protection_alert_until = 0
         self.cfgstamp = self._settings_mtime()
+        self.last_config_error = ''
         self.state = {}
         self.settings = read(self.conf_dir / 'preferences.json', {})
         if not isinstance(self.settings, dict):
@@ -391,7 +392,7 @@ class App:
         if Gdk.Screen.get_default() is None:
             return
         Gtk.Window.set_default_icon_from_file(str(version.ICON))
-        install_style()
+        install_style(self.cfg.get('theme', 'system'))
 
     def panel(self):
         gi.require_version('AyatanaAppIndicator3', '0.1')
@@ -1444,11 +1445,14 @@ class App:
             updater(data)
             validated = validate_config(data)
             write(self.conf_dir / 'settings.json', data)
+            self.last_config_error = ''
             self.cfg = validated
             self.cfgstamp = self._settings_mtime()
+            self.style()
             self.publish()
             self.refresh_dashboard()
         except (ValueError, KeyError, TypeError, OSError) as e:
+            self.last_config_error = str(e)
             overlay('Settings error', str(e))
             return False
         return True
@@ -2106,9 +2110,12 @@ class App:
             self.cfgstamp = stamp
             try:
                 self.cfg = config(self.conf_dir)
+                self.last_config_error = ''
+                self.style()
                 self.publish()
                 self.refresh_dashboard()
             except (TypeError, KeyError, ValueError, OSError) as e:
+                self.last_config_error = str(e)
                 self._set_protection_alert()
                 protection_alert = True
                 overlay('Settings need attention', str(e))

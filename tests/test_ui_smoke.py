@@ -58,12 +58,273 @@ def _find_widgets(root, kind):
 
 class UiSmokeTests(unittest.TestCase):
     def test_css_loads_cleanly(self):
-        provider = Gtk.CssProvider()
-        errors = []
-        provider.connect('parsing-error', lambda _p, _sec, err: errors.append(err.message))
-        provider.load_from_data(ui.APP_CSS)
-        self.assertEqual(errors, [])
+        for css in (ui.APP_CSS, ui._palette_css(True) + ui._RULES):
+            provider = Gtk.CssProvider()
+            errors = []
+            provider.connect('parsing-error', lambda _p, _sec, err: errors.append(err.message))
+            provider.load_from_data(css)
+            self.assertEqual(errors, [])
         self.assertIn(b'.fd-tt-now', ui.APP_CSS)
+        self.assertIn(b'.fd-segmented', ui.APP_CSS)
+
+    def test_palette_contrast_light_and_dark(self):
+        def srgb_to_lin(c):
+            return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+        def lum(hex_color):
+            h = hex_color.lstrip('#')
+            r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+            return 0.2126 * srgb_to_lin(r) + 0.7152 * srgb_to_lin(g) + 0.0722 * srgb_to_lin(b)
+
+        def ratio(c1, c2):
+            l1, l2 = lum(c1), lum(c2)
+            if l1 < l2:
+                l1, l2 = l2, l1
+            return (l1 + 0.05) / (l2 + 0.05)
+
+        text_pairs = [
+            ('text', 'page'), ('text', 'surface'), ('text', 'soft'), ('text', 'field'),
+            ('muted', 'page'), ('muted', 'surface'), ('muted', 'soft'), ('muted', 'field'),
+            ('accent', 'page'), ('accent', 'surface'), ('accent', 'soft'), ('accent', 'tint'),
+            ('warning', 'warning_bg'), ('warning', 'surface'),
+            ('danger', 'danger_bg'), ('danger', 'surface'),
+            ('rest', 'rest_bg'), ('rest', 'surface'),
+            ('disabled', 'disabled_bg'),
+            ('ink0', 'tile0'), ('ink1', 'tile1'), ('ink2', 'tile2'),
+            ('ink3', 'tile3'), ('ink4', 'tile4'), ('ink5', 'tile5'),
+        ]
+        for idx, mode in enumerate(('light', 'dark')):
+            for fg, bg in text_pairs:
+                r = ratio(ui._COLORS[fg][idx], ui._COLORS[bg][idx])
+                self.assertGreaterEqual(r, 4.5, f'{mode} {fg} on {bg}: {r:.2f}:1')
+            sel_r = ratio('#ffffff', ui._COLORS['selection'][idx])
+            self.assertGreaterEqual(sel_r, 4.5, f'{mode} white on selection: {sel_r:.2f}:1')
+            for bg in ('page', 'surface'):
+                ring_r = ratio(ui._COLORS['ring'][idx], ui._COLORS[bg][idx])
+                self.assertGreaterEqual(ring_r, 3.0, f'{mode} ring on {bg}: {ring_r:.2f}:1')
+
+    def test_theme_provider_single_registration_and_os_override(self):
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        settings = Gtk.Settings.get_default()
+        orig_theme = settings.get_property('gtk-theme-name')
+        orig_prefer = settings.get_property('gtk-application-prefer-dark-theme')
+        orig_choice = ui._theme_choice
+
+        def restore():
+            settings.set_property('gtk-theme-name', orig_theme)
+            settings.set_property('gtk-application-prefer-dark-theme', orig_prefer)
+            ui.install_style(orig_choice)
+
+        self.addCleanup(restore)
+
+        # No-display startup returns safely without crashing
+        with patch.object(Gdk.Screen, 'get_default', return_value=None):
+            self.assertIsNone(ui.install_style('dark'))
+
+        # Repeated calls reuse one provider and register the two GTK handlers once
+        settings.set_property('gtk-theme-name', 'adw-gtk3-dark')
+        settings.set_property('gtk-application-prefer-dark-theme', False)
+        ui.install_style('system')
+        provider = ui._style_provider
+        handlers = ui._style_handlers
+        self.assertIsNotNone(provider)
+        self.assertEqual(len(handlers), 2)
+        self.assertTrue(ui._resolved_dark)
+
+        # Forced light overrides OS dark (both named dark theme and prefer-dark)
+        self.assertFalse(ui.install_style('light'))
+        self.assertIs(ui._style_provider, provider)
+        self.assertEqual(ui._style_handlers, handlers)
+        with patch.object(provider, 'load_from_data', wraps=provider.load_from_data) as load_spy:
+            settings.set_property('gtk-theme-name', 'adw-gtk3')
+            settings.set_property('gtk-application-prefer-dark-theme', False)
+            settings.set_property('gtk-theme-name', 'adw-gtk3-dark')
+            settings.set_property('gtk-application-prefer-dark-theme', True)
+            self.assertFalse(ui._resolved_dark)
+            self.assertEqual(load_spy.call_count, 0)
+
+        # Returning to system immediately re-reads GTK and switches to dark
+        self.assertTrue(ui.install_style('system'))
+        self.assertTrue(ui._resolved_dark)
+
+        # Live OS switch while in system updates palette immediately
+        settings.set_property('gtk-application-prefer-dark-theme', False)
+        settings.set_property('gtk-theme-name', 'adw-gtk3')
+        self.assertFalse(ui._resolved_dark)
+        settings.set_property('gtk-theme-name', 'adw-gtk3-dark')
+        self.assertTrue(ui._resolved_dark)
+
+        # Forced dark overrides OS light and ignores live OS changes
+        settings.set_property('gtk-theme-name', 'adw-gtk3')
+        self.assertTrue(ui.install_style('dark'))
+        with patch.object(provider, 'load_from_data', wraps=provider.load_from_data) as load_spy:
+            settings.set_property('gtk-theme-name', 'adw-gtk3-dark')
+            settings.set_property('gtk-theme-name', 'adw-gtk3')
+            self.assertTrue(ui._resolved_dark)
+            self.assertEqual(load_spy.call_count, 0)
+
+        # Opposite-OS native widget colors match the forced app palette
+        for os_theme, app_choice, expect_dark in (
+            ('adw-gtk3-dark', 'light', False),
+            ('adw-gtk3', 'dark', True),
+        ):
+            settings.set_property('gtk-theme-name', os_theme)
+            settings.set_property('gtk-application-prefer-dark-theme', os_theme.endswith('dark'))
+            ui.install_style(app_choice)
+            w = Gtk.Window()
+            w.get_style_context().add_class('fd-root')
+            ed = Gtk.Entry()
+            ed.set_sensitive(False)
+            spd = Gtk.SpinButton.new_with_range(0, 10, 1)
+            spd.set_sensitive(False)
+            pop = Gtk.Popover()
+            cal = Gtk.Calendar()
+            pop.add(cal)
+            menu = Gtk.Menu()
+            mid = Gtk.MenuItem(label='Disabled')
+            mid.set_sensitive(False)
+            menu.append(mid)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            box.add(ed)
+            box.add(spd)
+            w.add(box)
+            w.show_all()
+            menu.show_all()
+            cal.show_all()
+            cal_fg = cal.get_style_context().get_color(cal.get_state_flags())
+            ed_fg = ed.get_style_context().get_color(ed.get_state_flags())
+            mid_fg = mid.get_style_context().get_color(mid.get_state_flags())
+            if expect_dark:
+                self.assertGreater(cal_fg.red, 0.7)
+                self.assertGreater(ed_fg.red, 0.5)
+                self.assertGreater(mid_fg.red, 0.5)
+            else:
+                self.assertLess(cal_fg.red, 0.35)
+                self.assertLess(ed_fg.red, 0.55)
+                self.assertLess(mid_fg.red, 0.55)
+            menu.destroy()
+            pop.destroy()
+            w.destroy()
+
+    def test_appearance_theme_control_live_switch_and_rollback(self):
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        settings = Gtk.Settings.get_default()
+        orig_theme = settings.get_property('gtk-theme-name')
+        orig_prefer = settings.get_property('gtk-application-prefer-dark-theme')
+        orig_choice = ui._theme_choice
+
+        def restore():
+            settings.set_property('gtk-theme-name', orig_theme)
+            settings.set_property('gtk-application-prefer-dark-theme', orig_prefer)
+            ui.install_style(orig_choice)
+
+        self.addCleanup(restore)
+        settings.set_property('gtk-theme-name', 'adw-gtk3')
+        settings.set_property('gtk-application-prefer-dark-theme', False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            conf, data, run = root / 'conf', root / 'data', root / 'run'
+            guard_end = 0
+
+            def fake_guard(op='status', minutes=None):
+                nonlocal guard_end
+                if op == 'start':
+                    guard_end = int(time.time()) + minutes * 60
+                elif op == 'stop':
+                    guard_end = 0
+                return {'end': guard_end, 'domains': []}
+
+            app = desk.App(
+                conf_dir=conf, data_dir=data, run_dir=run,
+                guard_fn=fake_guard, enable_tray=False, enable_desktop=False, enable_timer=False,
+            )
+            app.desktop = FakeDesktop()
+            app.clients = lambda: []
+            app.dashboard()
+            win = app.window
+            try:
+                handlers = ui._style_handlers
+                # Appearance card sits above Open apps and rule lists on Rules & schedule
+                win.notebook.set_current_page(1)
+                rules_box = win.notebook.get_nth_page(1).get_child().get_child()
+                first_card = rules_box.get_children()[0]
+                self.assertIn(win.theme_buttons['system'], _find_widgets(first_card, Gtk.RadioButton))
+                self.assertEqual(set(win.theme_buttons), {'system', 'light', 'dark'})
+                self.assertTrue(win.theme_buttons['system'].get_active())
+                self.assertEqual(win.theme_status_label.get_text(), 'Currently light')
+
+                # Live OS change updates System status label without saving config
+                with patch.object(app, 'update_config', wraps=app.update_config) as upd_spy:
+                    settings.set_property('gtk-theme-name', 'adw-gtk3-dark')
+                    self.assertEqual(win.theme_status_label.get_text(), 'Currently dark')
+                    self.assertEqual(upd_spy.call_count, 0)
+
+                # Create unsaved Focus draft, paused timer, and edited behavior preference
+                win.goal_entry.set_text('Unsaved thesis outline')
+                win.idle_spin.set_value(17)
+                win.halfway_chk.set_active(True)
+                now_ts = int(time.time())
+                app.state = {
+                    'phase': 'paused',
+                    'task': 'Active paused work',
+                    'profile': 'research',
+                    'start': now_ts - 300,
+                    'end': now_ts + 600,
+                    'remaining': 600,
+                    'planned_minutes': 25,
+                }
+
+                # Immediate Light switch persists independently of Save preferences
+                win.theme_buttons['light'].set_active(True)
+                self.assertEqual(core.config(conf)['theme'], 'light')
+                self.assertFalse(ui._resolved_dark)
+                self.assertEqual(win.goal_entry.get_text(), 'Unsaved thesis outline')
+                self.assertEqual(win.idle_spin.get_value_as_int(), 17)
+                self.assertTrue(win.halfway_chk.get_active())
+                self.assertEqual(app.state['phase'], 'paused')
+                self.assertEqual(app.state['remaining'], 600)
+                self.assertFalse(win.theme_status_label.get_visible())
+
+                # Failed save rolls back radio selection & colors, shows inline reason, no extra callback
+                calls = []
+
+                def failing_update(_updater):
+                    calls.append(1)
+                    app.last_config_error = 'Permission denied'
+                    return False
+
+                with patch.object(app, 'update_config', side_effect=failing_update):
+                    win.theme_buttons['dark'].set_active(True)
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(win.theme_buttons['light'].get_active())
+                self.assertFalse(ui._resolved_dark)
+                self.assertTrue(win.theme_error_label.get_visible())
+                self.assertIn('Permission denied', win.theme_error_label.get_text())
+                self.assertEqual(win.idle_spin.get_value_as_int(), 17)
+                self.assertEqual(win.goal_entry.get_text(), 'Unsaved thesis outline')
+                self.assertEqual(app.state['phase'], 'paused')
+
+                # External refresh syncs without triggering update_config
+                with patch.object(app, 'update_config', wraps=app.update_config) as upd_spy:
+                    win._refresh_rules()
+                    self.assertEqual(upd_spy.call_count, 0)
+
+                # Closing and reopening preserves persisted choice and handler count
+                win.destroy()
+                app.dashboard()
+                win = app.window
+                self.assertTrue(win.theme_buttons['light'].get_active())
+                self.assertFalse(ui._resolved_dark)
+                self.assertEqual(ui._style_handlers, handlers)
+            finally:
+                if app.window:
+                    app.window.destroy()
+                app.cmd.close()
+                app.lock.close()
+                app.db.close()
 
     def test_short_minutes_formatting(self):
         self.assertEqual(academics_ui.short_minutes(0), '0m')
