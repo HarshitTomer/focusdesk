@@ -74,6 +74,61 @@ def _free_intervals(window_start, window_end, blocked):
     return free
 
 
+def _local_dt(value):
+    return value.astimezone() if value.tzinfo is not None else value
+
+
+def _aware_dt(value):
+    return value.astimezone()
+
+
+def _is_active(start, end, now_dt):
+    if (start.tzinfo is None) == (end.tzinfo is None) == (now_dt.tzinfo is None):
+        return start <= now_dt < end
+    return _aware_dt(start) <= _aware_dt(now_dt) < _aware_dt(end)
+
+
+def _minute_stamp(value):
+    return _aware_dt(value).astimezone(dt.timezone.utc).replace(second=0, microsecond=0)
+
+
+def same_interval(expected, actual):
+    """Compare two block intervals at the minute precision shown in suggestions."""
+    if not isinstance(expected, dict) or not isinstance(actual, dict):
+        return False
+    if 'start' not in expected or 'end' not in expected or 'start' not in actual or 'end' not in actual:
+        return False
+    return (
+        _minute_stamp(expected['start']) == _minute_stamp(actual['start'])
+        and _minute_stamp(expected['end']) == _minute_stamp(actual['end'])
+    )
+
+
+def _block_minutes(block, start_local, end_local):
+    minutes = block.get('minutes')
+    if minutes is not None:
+        return max(0, int(minutes))
+    return max(0, int((end_local - start_local).total_seconds() // 60))
+
+
+def _group_candidate_key(item, fallback_id):
+    kind = item.get('kind') if isinstance(item, dict) or hasattr(item, 'get') else None
+    if kind:
+        ident = item.get(f'{kind}_id')
+        if ident is not None:
+            return (kind, ident)
+    return ('unkeyed', fallback_id)
+
+
+def _reservation_keys(plan):
+    keys = set()
+    for idx, block in enumerate((plan or {}).get('reservations') or ()):
+        item = block.get('item') or {}
+        ck = _group_candidate_key(item, f'res-{idx}')
+        keys.add((_aware_dt(block['start']), _aware_dt(block['end']), ck))
+    return keys
+
+
 def _pending_appointments_by_day(db, first_day, last_day, default_minutes):
     """Collect pending appointment time ranges indexed by local date."""
     by_day = defaultdict(list)
@@ -102,6 +157,86 @@ def _pending_appointments_by_day(db, first_day, last_day, default_minutes):
         if finish.date() > start_dt.date() and finish.time() != dt.time():
             by_day[finish.date()].append((start_dt, finish))
     return by_day
+
+
+def pending_appointments_by_work_day(db, first_day, last_day, default_minutes=25, *,
+                                     work_items=None, assessments=None, spent_by_work=None, now=None):
+    """Index eligible pending appointments by (work_id, local_date) using saved intervals.
+
+    Covers planned, snoozed, offered, missed and held reminders. Never clips bookings
+    to forecast reservations and never subtracts scheduled minutes from actual effort.
+    """
+    start_ts = int(dt.datetime.combine(first_day, dt.time.min).timestamp())
+    end_ts = int(dt.datetime.combine(last_day + dt.timedelta(days=1), dt.time.min).timestamp())
+    rows = db.execute(
+        f"""SELECT a.key, a.work_id, w.task, a.decision, a.automatic,
+                   a.planned, a.due, d.planned, d.deadline, a.minutes, w.estimate_minutes
+            FROM appointments a
+            JOIN work_items w ON w.id = a.work_id
+            LEFT JOIN study_days d ON d.work_id=a.work_id
+            LEFT JOIN courses c ON c.id=w.course_id
+            WHERE coalesce(c.archived,0)=0 AND a.decision IN {worklog.PENDING_SQL}
+              AND w.archived=0 AND w.outcome != 'Done' AND coalesce(trim(w.waiting_on), '')=''
+              AND coalesce(nullif(a.due, 0), a.planned) >= ?
+              AND coalesce(nullif(a.due, 0), a.planned) < ?""",
+        (*worklog.PENDING_DECISIONS, start_ts - MAX_FOCUS_MINUTES * 60, end_ts),
+    ).fetchall()
+    if not rows:
+        return {}
+
+    now_dt = _coerce_now(now)
+    now_ts = int(now_dt.timestamp())
+    today_start_ts = int(dt.datetime.combine(now_dt.date(), dt.time.min).timestamp())
+    work_by_id = {w['id']: w for w in (worklog.list_work(db) if work_items is None else work_items)}
+    assess_list = academics.list_assessments(db) if assessments is None else assessments
+    assess_by_work = {}
+    for a in assess_list:
+        if a.get('work_id') and a['work_id'] not in assess_by_work:
+            assess_by_work[a['work_id']] = a
+    needs_spent = spent_by_work is None and any((r[10] or 0) > 0 for r in rows)
+    spent = _session_totals(db, now_ts, today_start_ts)[0] if needs_spent else (spent_by_work or {})
+
+    by_work_day = defaultdict(list)
+    for key, wid, title, decision, automatic, planned, due, study_planned, study_deadline, minutes, est_min in rows:
+        when_ts = due or planned
+        start_dt = dt.datetime.fromtimestamp(when_ts)
+        dur = minutes or (10 if '/goal-' in key else default_minutes)
+        if study_planned and study_deadline and study_deadline > study_planned:
+            dur = max(1, (study_deadline - study_planned) // 60)
+        finish = start_dt + dt.timedelta(minutes=dur)
+
+        w = work_by_id.get(wid)
+        due_at = academics.effective_deadline(w or {}, assess_by_work.get(wid)) if (w or wid in assess_by_work) else None
+        est_value = (w.get('estimate_minutes') if w else est_min) or 0
+        if est_value > 0:
+            spent_sec = worklog.logged_seconds(w or {'manual_minutes': 0}, spent.get(wid, 0))
+            remaining_est = max(0, est_value - spent_sec // 60)
+        else:
+            remaining_est = None
+
+        record = {
+            'key': key,
+            'work_id': wid,
+            'title': title,
+            'decision': decision,
+            'automatic': bool(automatic),
+            'start': start_dt,
+            'end': finish,
+            'minutes': dur,
+            'due_at': due_at,
+            'remaining_estimate': remaining_est,
+            'needs_review': decision in ('held', 'missed'),
+        }
+        day = start_dt.date()
+        if first_day <= day <= last_day:
+            by_work_day[(wid, day)].append(record)
+        end_day = finish.date()
+        if end_day > day and finish.time() != dt.time() and first_day <= end_day <= last_day:
+            by_work_day[(wid, end_day)].append(record)
+
+    for entries in by_work_day.values():
+        entries.sort(key=lambda r: (r['start'], r['key']))
+    return dict(by_work_day)
 
 
 def _upcoming_slots(db, day, schedule):
@@ -380,7 +515,7 @@ def build_context(db, now=None, minutes=25, daily_minutes=120, schedule=(), brea
     }
 
 
-def allocate_item(db, ctx, item, day_free, day_budgets, reserved):
+def allocate_item(db, ctx, item, day_free, day_budgets, reserved, *, reserved_slots=None):
     """Allocate one item into mutable day_free/day_budgets under current constraints."""
     needed, deadline, estimated, topics = _item_effort(db, item, ctx)
     if not needed or (deadline is not None and deadline <= ctx['now_dt']):
@@ -412,6 +547,8 @@ def allocate_item(db, ctx, item, day_free, day_budgets, reserved):
             reserved.add(earliest)
             occupied = earliest + dt.timedelta(minutes=size)
             slots.append((earliest, occupied, size))
+            if reserved_slots is not None:
+                reserved_slots.add((earliest, occupied, size))
             day_free[idx] = [(max(a, occupied + rest) if a >= earliest else a, b)
                              for a, b in day_free[idx] if a < earliest or b > occupied + rest]
             day_budgets[idx] -= size
@@ -463,11 +600,13 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
     day_budgets = ctx['day_budgets']
     horizon_end = ctx['horizon_end']
     blocks = []
+    reservations = []
     shortfalls = []
     reserved = set()
     for item in queue:
+        item_reserved = set()
         slots, needed, remaining, estimated, deadline, topics = allocate_item(
-            db, ctx, item, day_free, day_budgets, reserved
+            db, ctx, item, day_free, day_budgets, reserved, reserved_slots=item_reserved
         )
         wid = item.get('work_id')
         w = ctx['work_by_id'].get(wid) if wid is not None else None
@@ -478,10 +617,13 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
         ))
         fallback = item.get('action') or worklog.smaller_step(item['title'])
         for idx, (start, end, size) in enumerate(sorted(slots)):
-            blocks.append({
+            block = {
                 'start': start, 'end': end, 'minutes': size, 'item': item,
                 'step': steps[idx] if idx < len(steps) else fallback,
-            })
+            }
+            blocks.append(block)
+            if (start, end, size) in item_reserved:
+                reservations.append(block)
         if remaining and deadline is not None and deadline <= horizon_end:
             shortfalls.append({
                 'title': item['title'], 'minutes': remaining,
@@ -491,7 +633,178 @@ def build_plan(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_m
             })
 
     blocks.sort(key=lambda b: (b['start'], b['end']))
-    return {'blocks': blocks, 'shortfalls': shortfalls, 'free_minutes': ctx['free_minutes'], 'budget': ctx['budget']}
+    reservations.sort(key=lambda b: (b['start'], b['end']))
+    return {
+        'blocks': blocks,
+        'reservations': reservations,
+        'shortfalls': shortfalls,
+        'free_minutes': ctx['free_minutes'],
+        'budget': ctx['budget'],
+    }
+
+
+def _make_group(day, key, blocks, now_dt, *, include_start, available, has_current_non_res, window, plan_data):
+    ordered = sorted(blocks, key=lambda b: (_aware_dt(b['start']), _aware_dt(b['end'])))
+    first = ordered[0]
+    item = first.get('item') or {}
+    title = str(item.get('title') or 'Untitled task')
+    step = next((str(b.get('step') or '').strip() for b in ordered if str(b.get('step') or '').strip()), '')
+    total_minutes = sum(_block_minutes(b, _local_dt(b['start']), _local_dt(b['end'])) for b in ordered)
+    is_future_reminder = bool(item.get('not_before'))
+
+    start_block = None
+    start_minutes = 0
+    start_active = False
+    start_reason = ''
+    if include_start and not is_future_reminder:
+        candidate = next((b for b in ordered if _aware_dt(b['end']) > _aware_dt(now_dt)), None)
+        if candidate is not None:
+            is_act = _is_active(candidate['start'], candidate['end'], now_dt)
+            blk_mins = _block_minutes(candidate, _local_dt(candidate['start']), _local_dt(candidate['end']))
+            now_local = _local_dt(now_dt)
+            offered, start_reason = worklog.suggestion_fit(item, window, blk_mins, now_local)
+            if offered > 0:
+                break_notice = plan_data.get('break_notice')
+                free_minutes = plan_data.get('free_minutes')
+                if break_notice:
+                    cap = plan_data.get('manual_minutes') if window is not None else available
+                elif is_act:
+                    cap = available if available > 0 else blk_mins
+                    if free_minutes is not None:
+                        cap = min(cap, free_minutes)
+                else:
+                    cap = free_minutes
+                    if cap is None and (window is None or has_current_non_res):
+                        cap = available
+                if cap is not None and cap < offered:
+                    if cap <= 0 or ((not is_act or break_notice) and cap < 10):
+                        offered = 0
+                    else:
+                        offered = cap
+                    start_reason = ''
+            if offered > 0:
+                start_block = candidate
+                start_minutes = offered
+                start_active = is_act
+
+    return {
+        'day': day,
+        'key': key,
+        'item': item,
+        'title': title,
+        'step': step,
+        'blocks': ordered,
+        'count': len(ordered),
+        'total_minutes': total_minutes,
+        'is_future_reminder': is_future_reminder,
+        'start_block': start_block,
+        'start_minutes': start_minutes,
+        'start_active': start_active,
+        'start_reason': start_reason,
+        'due_at': item.get('due_at'),
+    }
+
+
+def present_plan(plan, now=None, appointments=None, *, window=None):
+    """Transform a raw study plan into separated booked links and grouped optional suggestions.
+
+    Excludes reminder reservation rows and suppresses extra suggestions for any work ID
+    that already has a pending reminder on that local date. Groups remaining ideas by
+    (local_date, candidate_key) — never by title — keeping individual ranges distinct.
+    """
+    now_dt = now if isinstance(now, dt.datetime) else _coerce_now(now)
+    today_date = _local_dt(now_dt).date()
+    plan_data = plan or {}
+    appts = appointments or {}
+    res_keys = _reservation_keys(plan_data)
+    raw_blocks = sorted(
+        list(plan_data.get('blocks') or ()),
+        key=lambda b: (_aware_dt(b['start']), _aware_dt(b['end'])),
+    )
+
+    current_non_res = None
+    for idx, block in enumerate(raw_blocks):
+        item = block.get('item') or {}
+        ck = _group_candidate_key(item, idx)
+        is_res = bool(block.get('reserved')) or (_aware_dt(block['start']), _aware_dt(block['end']), ck) in res_keys
+        if not is_res and _is_active(block['start'], block['end'], now_dt):
+            current_non_res = block
+            break
+
+    if plan_data.get('break_notice'):
+        available = plan_data.get('manual_minutes', MAX_FOCUS_MINUTES)
+    elif current_non_res is not None:
+        available = _block_minutes(
+            current_non_res, _local_dt(current_non_res['start']), _local_dt(current_non_res['end'])
+        )
+    else:
+        available = plan_data.get('free_minutes', 0)
+
+    booked_by_key = {}
+    for (wid, day), entries in appts.items():
+        if day == today_date:
+            for entry in entries:
+                booked_by_key[(entry['key'], day)] = entry
+
+    today_buckets = defaultdict(list)
+    future_buckets = defaultdict(lambda: defaultdict(list))
+    for idx, block in enumerate(raw_blocks):
+        item = block.get('item') or {}
+        ck = _group_candidate_key(item, idx)
+        is_res = bool(block.get('reserved')) or (_aware_dt(block['start']), _aware_dt(block['end']), ck) in res_keys
+        active = _is_active(block['start'], block['end'], now_dt)
+        day = _local_dt(block['start']).date()
+        wid = item.get('work_id')
+
+        day_bookings = appts.get((wid, day)) if wid is not None else None
+        if not day_bookings and wid is not None and day < today_date and active:
+            day_bookings = appts.get((wid, today_date))
+        if day_bookings:
+            if day == today_date or (day < today_date and active):
+                for entry in day_bookings:
+                    booked_by_key[(entry['key'], today_date)] = entry
+            continue
+        if is_res:
+            continue
+
+        if day == today_date or (day < today_date and active):
+            today_buckets[ck].append(block)
+        elif day > today_date:
+            future_buckets[day][ck].append(block)
+
+    has_current_non_res = current_non_res is not None
+    today_groups = [
+        _make_group(today_date, key, blocks, now_dt, include_start=True,
+                    available=available, has_current_non_res=has_current_non_res,
+                    window=window, plan_data=plan_data)
+        for key, blocks in today_buckets.items()
+    ]
+    today_groups.sort(key=lambda g: (_aware_dt(g['blocks'][0]['start']),
+                                     _aware_dt(g['blocks'][0]['end']), str(g['key'])))
+
+    future_days = {}
+    for day in sorted(future_buckets):
+        groups = [
+            _make_group(day, key, blocks, now_dt, include_start=False,
+                        available=0, has_current_non_res=False,
+                        window=None, plan_data=plan_data)
+            for key, blocks in future_buckets[day].items()
+        ]
+        groups.sort(key=lambda g: (_aware_dt(g['blocks'][0]['start']),
+                                   _aware_dt(g['blocks'][0]['end']), str(g['key'])))
+        future_days[day] = groups
+
+    booked = sorted(booked_by_key.values(), key=lambda b: (_aware_dt(b['start']), b['key']))
+    return {
+        'today_groups': today_groups,
+        'future_days': future_days,
+        'booked': booked,
+        'shortfalls': list(plan_data.get('shortfalls') or ()),
+        'budget': plan_data.get('budget'),
+        'free_minutes': plan_data.get('free_minutes', 0),
+        'break_notice': plan_data.get('break_notice'),
+        'manual_minutes': plan_data.get('manual_minutes'),
+    }
 
 
 def weekly_review(db, now=None):

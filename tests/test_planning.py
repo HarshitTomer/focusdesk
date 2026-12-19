@@ -425,3 +425,251 @@ class PlanningTests(unittest.TestCase):
             (50, True, dt.datetime.fromtimestamp(due_1600)),
         )
         self.assertLessEqual(sum(b['minutes'] for b in est_plan['blocks']), 15)
+
+    def test_reproduction_separates_booking_from_suggestions_at_due_boundary(self):
+        t = dt.datetime.combine(self.monday, dt.time(9, 40))
+        ts = int(t.timestamp())
+        paper = worklog.create(self.db, 'Paper', 'research', estimate_minutes=40, due_at=ts + 150 * 60, now=ts - 3600)
+        worklog.book(self.db, paper, ts, False, minutes=90)
+        other = worklog.create(self.db, 'Other', 'research', now=ts - 3000)
+        self.db.commit()
+
+        before_changes = self.db.total_changes
+        for cap in (120, 480):
+            for clock in (dt.time(9, 39), dt.time(9, 40), dt.time(9, 41)):
+                now = dt.datetime.combine(self.monday, clock)
+                day_focus = [
+                    e for e in agenda.day_events(self.db, t.date(), dict(schedule=[], minutes=10), now=now)
+                    if e['kind'] == 'focus'
+                ]
+                self.assertEqual(len(day_focus), 1)
+                self.assertEqual(day_focus[0]['title'], 'Paper')
+                self.assertEqual(day_focus[0]['start'], t)
+                self.assertEqual(day_focus[0]['end'], t + dt.timedelta(minutes=90))
+
+                raw = planning.build_plan(self.db, now=now, minutes=10, break_minutes=5, daily_minutes=cap)
+                appts = planning.pending_appointments_by_work_day(self.db, t.date(), t.date(), 10, now=now)
+                presented = planning.present_plan(raw, now=now, appointments=appts)
+
+                if clock == dt.time(9, 39):
+                    self.assertEqual(len(raw['reservations']), 1)
+                    self.assertEqual(raw['reservations'][0]['start'], t)
+                    self.assertEqual(raw['reservations'][0]['minutes'], 40)
+                else:
+                    paper_raw = [b for b in raw['blocks'] if b['item']['work_id'] == paper]
+                    self.assertEqual(
+                        [b['start'].strftime('%H:%M') for b in paper_raw],
+                        ['11:10', '11:25', '11:40', '11:55'],
+                    )
+                    self.assertEqual(raw['reservations'], [])
+
+                # Saved booking is never clipped to the 40-minute forecast reservation.
+                self.assertEqual(len(presented['booked']), 1)
+                bk = presented['booked'][0]
+                self.assertEqual((bk['work_id'], bk['start'], bk['end'], bk['minutes']),
+                                 (paper, t, t + dt.timedelta(minutes=90), 90))
+                # Extra Paper rows disappear; Other stays inside optional suggestions only.
+                self.assertEqual([g['item']['work_id'] for g in presented['today_groups']], [other])
+                if clock != dt.time(9, 39):
+                    self.assertEqual(presented['today_groups'][0]['blocks'][0]['start'].strftime('%H:%M'), '12:10')
+
+        self.assertEqual(self.db.total_changes, before_changes)
+
+    def test_pending_decisions_suppress_suggestions_and_earn_no_credit(self):
+        t = dt.datetime.combine(self.monday, dt.time(9, 40))
+        ts = int(t.timestamp())
+        now = dt.datetime.combine(self.monday, dt.time(11, 20))
+        wid = worklog.create(self.db, 'Paper', 'research', estimate_minutes=150, due_at=ts + 240 * 60, now=ts - 3600)
+        key = worklog.book(self.db, wid, ts, False, minutes=90)
+        # Log 20 minutes of actual timer work; booking must never subtract from remaining estimate.
+        self.db.execute(
+            'INSERT INTO sessions(start, finish, task, profile, work_id, status) VALUES (?,?,?,?,?,?)',
+            (ts - 1800, ts - 600, 'Paper', 'research', wid, 'completed'),
+        )
+        for decision in worklog.PENDING_DECISIONS:
+            worklog.decide(self.db, key, decision)
+            raw = planning.build_plan(self.db, now=now, minutes=10, break_minutes=5, daily_minutes=240)
+            appts = planning.pending_appointments_by_work_day(self.db, self.monday, self.monday, 10, now=now)
+            presented = planning.present_plan(raw, now=now, appointments=appts)
+            self.assertNotIn(wid, [g['item']['work_id'] for g in presented['today_groups']], decision)
+            self.assertEqual(len(presented['booked']), 1, decision)
+            bk = presented['booked'][0]
+            self.assertEqual(bk['remaining_estimate'], 130, decision)
+            self.assertEqual(bk['minutes'], 90, decision)
+            self.assertEqual(bk['needs_review'], decision in ('held', 'missed'), decision)
+            self.assertEqual(bk['due_at'], ts + 240 * 60, decision)
+
+    def test_same_title_tasks_ten_minute_booking_empty_day_and_shortfall_only(self):
+        t = dt.datetime.combine(self.monday, dt.time(10, 0))
+        ts = int(t.timestamp())
+        w1 = worklog.create(self.db, 'Read paper', 'research', now=ts - 100)
+        w2 = worklog.create(self.db, 'Read paper', 'research', now=ts - 200)
+        # Empty day with no tasks except a 10-minute appointment on w1.
+        worklog.book(self.db, w1, ts + 3600, False, minutes=10)
+        raw = planning.build_plan(self.db, now=t, minutes=25, daily_minutes=120)
+        appts = planning.pending_appointments_by_work_day(self.db, self.monday, self.monday, 25, now=t)
+        presented = planning.present_plan(raw, now=t, appointments=appts)
+        self.assertEqual(len(presented['booked']), 1)
+        self.assertEqual(presented['booked'][0]['minutes'], 10)
+        self.assertEqual([g['item']['work_id'] for g in presented['today_groups']], [w2])
+
+        # Neither booked: both share a title but stay separate groups by candidate_key.
+        worklog.clear_reminder(self.db, w1)
+        raw2 = planning.build_plan(self.db, now=t, minutes=25, daily_minutes=120)
+        presented2 = planning.present_plan(raw2, now=t, appointments={})
+        self.assertEqual({g['key'] for g in presented2['today_groups']}, {('work', w1), ('work', w2)})
+
+        # Deadline shortage survives even when suggestions are empty.
+        shortfall = {'title': 'Proof', 'minutes': 30, 'remaining_minutes': 30,
+                     'free_minutes': 0, 'estimated': False,
+                     'deadline': t + dt.timedelta(hours=1), 'work_id': w1, 'assessment_id': None}
+        sf_only = planning.present_plan({'blocks': [], 'shortfalls': [shortfall]}, now=t, appointments={})
+        self.assertEqual(sf_only['today_groups'], [])
+        self.assertEqual(sf_only['future_days'], {})
+        self.assertEqual(sf_only['shortfalls'], [shortfall])
+
+        empty = planning.present_plan({'blocks': [], 'shortfalls': []}, now=t, appointments={})
+        self.assertEqual((empty['today_groups'], empty['future_days'], empty['booked'], empty['shortfalls']),
+                         ([], {}, [], []))
+
+    def test_present_plan_groups_distinct_ranges_and_blocks_future_reminder_start(self):
+        now = dt.datetime.combine(self.monday, dt.time(10, 0))
+        b1 = {
+            'start': dt.datetime.combine(self.monday, dt.time(10, 0)),
+            'end': dt.datetime.combine(self.monday, dt.time(10, 10)),
+            'minutes': 10,
+            'item': {'title': 'Task A', 'kind': 'work', 'work_id': 1, 'not_before': None},
+            'step': 'First step',
+        }
+        b2 = {
+            'start': dt.datetime.combine(self.monday, dt.time(10, 15)),
+            'end': dt.datetime.combine(self.monday, dt.time(10, 25)),
+            'minutes': 10,
+            'item': {'title': 'Task A', 'kind': 'work', 'work_id': 1, 'not_before': None},
+            'step': 'Second step',
+        }
+        b_future = {
+            'start': dt.datetime.combine(self.monday, dt.time(15, 0)),
+            'end': dt.datetime.combine(self.monday, dt.time(15, 25)),
+            'minutes': 25,
+            'item': {'title': 'Reminder item', 'kind': 'work', 'work_id': 2,
+                     'not_before': int(dt.datetime.combine(self.monday, dt.time(15, 0)).timestamp())},
+            'step': '',
+        }
+        presented = planning.present_plan(
+            {'blocks': [b1, b2, b_future], 'shortfalls': [], 'free_minutes': 25}, now=now, appointments={}
+        )
+        self.assertEqual(len(presented['today_groups']), 2)
+        g_a, g_f = presented['today_groups']
+        self.assertEqual(g_a['count'], 2)
+        self.assertEqual(g_a['total_minutes'], 20)
+        self.assertEqual([(b['start'].strftime('%H:%M'), b['end'].strftime('%H:%M')) for b in g_a['blocks']],
+                         [('10:00', '10:10'), ('10:15', '10:25')])
+        self.assertEqual(g_a['step'], 'First step')
+        self.assertEqual(g_a['start_minutes'], 10)
+        self.assertTrue(g_f['is_future_reminder'])
+        self.assertEqual(g_f['start_minutes'], 0)
+        self.assertIsNone(g_f['start_block'])
+
+    def test_allocate_item_reserved_slots_preserves_tuple_and_shortfall(self):
+        now = dt.datetime.combine(self.monday, dt.time(10, 0))
+        rem_dt = dt.datetime.combine(self.monday, dt.time(15, 0))
+        rem_ts = int(rem_dt.timestamp())
+        wid = worklog.create(self.db, 'Undated', 'research', estimate_minutes=45, now=int(now.timestamp()))
+        item = dict(worklog.next_up(self.db, now=now, ready_only=True, planning=True)[0], not_before=rem_ts)
+        worklog.book(self.db, wid, rem_ts, False, minutes=30)
+        ctx = planning.build_context(self.db, now=now)
+        res_slots = set()
+        slots, needed, remaining, estimated, deadline, topics = planning.allocate_item(
+            self.db, ctx, item, [list(s) for s in ctx['day_free']], list(ctx['day_budgets']), set(),
+            reserved_slots=res_slots,
+        )
+        self.assertEqual((needed, remaining, estimated, deadline), (45, 0, False, None))
+        self.assertEqual(len(res_slots), 1)
+        self.assertIn((rem_dt, rem_dt + dt.timedelta(minutes=30), 30), slots)
+        self.assertEqual(res_slots, {(rem_dt, rem_dt + dt.timedelta(minutes=30), 30)})
+        sf = planning.item_shortfall(
+            self.db, ctx, item, [list(s) for s in ctx['day_free']], list(ctx['day_budgets']), set()
+        )
+        self.assertEqual(sf, 0)
+
+    def test_present_plan_caps_start_minutes_with_window_and_free_gap(self):
+        now = dt.datetime.combine(self.monday, dt.time(10, 15))
+        b_active = {
+            'start': dt.datetime.combine(self.monday, dt.time(10, 0)),
+            'end': dt.datetime.combine(self.monday, dt.time(10, 45)),
+            'minutes': 15,
+            'item': {'title': 'Active', 'kind': 'work', 'work_id': 1},
+            'step': '',
+        }
+        b_later = {
+            'start': dt.datetime.combine(self.monday, dt.time(16, 0)),
+            'end': dt.datetime.combine(self.monday, dt.time(16, 45)),
+            'minutes': 45,
+            'item': {'title': 'Later', 'kind': 'work', 'work_id': 2},
+            'step': '',
+        }
+        open_window = {'in_class': False, 'available_minutes': 135, 'suggested_minutes': 90,
+                       'next_label': 'Lunch', 'next_time': '12:30', 'boundary': 'meal'}
+        tight_window = {'in_class': False, 'available_minutes': 20, 'suggested_minutes': 20,
+                        'next_label': 'Lunch', 'next_time': '10:35', 'boundary': 'meal'}
+        class_window = {'in_class': True, 'available_minutes': 0, 'suggested_minutes': 0}
+
+        # Missing free_minutes with active block caps non-active start even when window is open.
+        p_active_cap = planning.present_plan({'blocks': [b_active, b_later]}, now=now, window=open_window)
+        later_grp = next(g for g in p_active_cap['today_groups'] if g['key'] == ('work', 2))
+        self.assertEqual(later_grp['start_minutes'], 15)
+
+        # Explicit free_minutes represents the true continuous gap, overriding a shorter active block.
+        p_gap = planning.present_plan(
+            {'blocks': [b_active, b_later], 'free_minutes': 135}, now=now, window=open_window
+        )
+        self.assertEqual(next(g for g in p_gap['today_groups'] if g['key'] == ('work', 2))['start_minutes'], 45)
+
+        # Shorter free_minutes caps offered duration and suppresses start below 10 min; clears stale reason.
+        p_18 = planning.present_plan({'blocks': [b_later], 'free_minutes': 18}, now=now, window=tight_window)
+        g_18 = p_18['today_groups'][0]
+        self.assertEqual((g_18['start_minutes'], g_18['start_reason']), (18, ''))
+        p_9 = planning.present_plan({'blocks': [b_later], 'free_minutes': 9}, now=now, window=open_window)
+        self.assertEqual(p_9['today_groups'][0]['start_minutes'], 0)
+        p_0 = planning.present_plan({'blocks': [b_later], 'free_minutes': 0}, now=now, window=open_window)
+        self.assertEqual(p_0['today_groups'][0]['start_minutes'], 0)
+
+        # Window strictly smaller than free_minutes keeps the window fit and reason.
+        p_win = planning.present_plan({'blocks': [b_later], 'free_minutes': 60}, now=now, window=tight_window)
+        g_win = p_win['today_groups'][0]
+        self.assertEqual(g_win['start_minutes'], 20)
+        self.assertIn('Lunch at 10:35', g_win['start_reason'])
+
+        # In-class window blocks start even if free_minutes is positive.
+        p_cls = planning.present_plan({'blocks': [b_active, b_later], 'free_minutes': 60}, now=now, window=class_window)
+        self.assertTrue(all(g['start_minutes'] == 0 for g in p_cls['today_groups']))
+
+        # break_notice caps offered duration to manual_minutes when window ignores breaks.
+        p_brk = planning.present_plan(
+            {'blocks': [b_later], 'break_notice': 'Lunch until 14:00', 'manual_minutes': 25},
+            now=now, window=open_window,
+        )
+        self.assertEqual(p_brk['today_groups'][0]['start_minutes'], 25)
+
+        # Free gap of 0 on an active block refuses to start.
+        p_act_zero = planning.present_plan({'blocks': [b_active], 'free_minutes': 0}, now=now, window=open_window)
+        self.assertEqual(p_act_zero['today_groups'][0]['start_minutes'], 0)
+
+    def test_same_interval_uses_minute_precision_and_rejects_shifted_active_slots(self):
+        base = {'start': dt.datetime(2026, 12, 15, 10, 0, 2), 'end': dt.datetime(2026, 12, 15, 10, 45, 2)}
+        same_min = {'start': dt.datetime(2026, 12, 15, 10, 0, 55), 'end': dt.datetime(2026, 12, 15, 10, 45, 55)}
+        next_min = {'start': dt.datetime(2026, 12, 15, 10, 1, 1), 'end': dt.datetime(2026, 12, 15, 10, 46, 1)}
+        shifted = {'start': dt.datetime(2026, 12, 15, 10, 5), 'end': dt.datetime(2026, 12, 15, 10, 50)}
+        shrunk = {'start': dt.datetime(2026, 12, 15, 10, 0), 'end': dt.datetime(2026, 12, 15, 10, 30)}
+        aware_same = {
+            'start': dt.datetime(2026, 12, 15, 10, 0, 10).astimezone().astimezone(dt.timezone.utc),
+            'end': dt.datetime(2026, 12, 15, 10, 45, 10).astimezone().astimezone(dt.timezone.utc),
+        }
+        self.assertTrue(planning.same_interval(base, same_min))
+        self.assertTrue(planning.same_interval(base, aware_same))
+        self.assertFalse(planning.same_interval(base, next_min))
+        self.assertFalse(planning.same_interval(base, shifted))
+        self.assertFalse(planning.same_interval(base, shrunk))
+        self.assertFalse(planning.same_interval(base, None))
+        self.assertFalse(planning.same_interval(base, {'start': base['start']}))
