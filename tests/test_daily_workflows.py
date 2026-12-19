@@ -730,6 +730,7 @@ class DailyWorkflows(unittest.TestCase):
         wid = self.task('Personal')
         due = dt.datetime.combine(day, dt.time(10, 0))
         key = worklog.book(self.db, wid, int(due.timestamp()), False, minutes=30)
+        agenda.save_block(self.db, day, 'Away', '08:00', 14 * 60, 'fixed')
         reminder, = [e for e in agenda.day_events(self.db, day, self.app.cfg)
                      if (e.get('appointment') or {}).get('key') == key]
         expected = agenda.move_options(self.db, self.app.cfg, self.app.state, reminder)
@@ -737,6 +738,7 @@ class DailyWorkflows(unittest.TestCase):
         with patch.object(desk.Gtk.Dialog, 'run', side_effect=[2, desk.Gtk.ResponseType.OK]):
             page.move(reminder)
         self.assertEqual(dt.datetime.fromtimestamp(worklog.pending_for(self.db, wid)['due']), expected[1])
+        self.assertEqual(page.day, day + dt.timedelta(days=1))
 
     def test_phase4_sleep_meals_and_overrides(self):
         day = self.now.date()

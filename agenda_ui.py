@@ -248,7 +248,7 @@ class DayPage(Gtk.Box):
                                 lambda: self.remove(block, start.date(), True)))
             elif kind == 'focus':
                 if appt and '/' not in appt['key']:
-                    actions.append(('Reschedule', lambda: self.win._reminder_dialog(worklog.get(self.db, appt['work_id']))))
+                    actions.append(('Reschedule', lambda: self.reschedule(event)))
                     if movable and not event['conflict']:
                         actions.append(('Move…', lambda: self.move(event)))
                 actions.append(('Skip occurrence', lambda: self.act(event, 'skipped')))
@@ -327,8 +327,11 @@ class DayPage(Gtk.Box):
             suggested = None
         else:
             return
-        # Recheck live state after the chooser closes before opening an editor.
-        live = self._live_event(live, dt.datetime.now())
+        self.reschedule(live, suggested)
+
+    def reschedule(self, event, suggested=None):
+        # The reminder may have changed while the menu or time chooser was open.
+        live = self._live_event(event, dt.datetime.now())
         if not live:
             self._stale()
             return
@@ -339,7 +342,11 @@ class DayPage(Gtk.Box):
             if not item:
                 self._stale()
                 return
-            self.win._reminder_dialog(item, suggested=suggested)
+            saved = self.win._reminder_dialog(item, suggested=suggested)
+            if saved:
+                if saved.date() != self.day:
+                    self.navigate((saved.date() - self.day).days)
+                self.win.feedback('Reminder saved', f'{saved:%a %d %b · %H:%M}')
 
     def show_classes(self, day):
         today = dt.date.today()

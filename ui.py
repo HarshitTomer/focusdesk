@@ -3379,6 +3379,8 @@ class DashboardWindow(Gtk.Window):
             self._work_dialog(item)
 
     def _reminder_dialog(self, item, *, from_focus=False, suggested=None):
+        """Return the saved local time, or None if cleared or cancelled."""
+        saved = None
         now = dt.datetime.now()
         current = worklog.pending_for(self.app.db, item['id']) if item else None
         selected = suggested or (dt.datetime.fromtimestamp(current['due']) if current else
@@ -3499,6 +3501,7 @@ class DashboardWindow(Gtk.Window):
                                        goal_id=goal_ui.goal_id(self.goal_choice), profile=self.selected_profile)
                     worklog.book(self.app.db, wid, planned, automatic.get_active(),
                                  minutes=duration.get_value_as_int())
+                    saved = when
                     if from_focus and not self.app.state:
                         self._discard_draft()
                         self._select_work_keeping_duration(worklog.get(self.app.db, wid))
@@ -3508,6 +3511,7 @@ class DashboardWindow(Gtk.Window):
         finally:
             dlg.destroy()
         self.app.refresh_dashboard()
+        return saved
 
     def _work_dialog(self, item=None, plan=False, goal=None, *, tomorrow=False):
         if plan and not tomorrow:
