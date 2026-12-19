@@ -154,7 +154,8 @@ def day_events(db, day, cfg, now=None, state=None, *, reserve_goals=False):
             end = dt.datetime.fromtimestamp(state['end'])
         if now < tomorrow and end > max(now, midnight):
             title = 'Current break' if phase == 'break' else state['task']
-            add('live', title, now, end, phase=phase)
+            add('live', title, now, end, phase=phase,
+                session_start=state.get('start'), work_id=state.get('work_id'))
     events.sort(key=lambda e: e['start'])
     latest = None
     for event in events:
@@ -169,13 +170,14 @@ def day_events(db, day, cfg, now=None, state=None, *, reserve_goals=False):
             latest = event
 
     # Show actual work separately from bookings. Keep pauses and breaks out of totals.
-    for start, finish, task, status, paused, resumed in db.execute("""
-        SELECT start,finish,task,status,paused,resumed FROM sessions LEFT JOIN timer_breaks ON session=start
+    for start, finish, task, status, paused, resumed, work_id in db.execute("""
+        SELECT start,finish,task,status,paused,resumed,work_id FROM sessions LEFT JOIN timer_breaks ON session=start
         WHERE start<? AND finish>? AND coalesce(outcome,'')!=? """,
         (tomorrow.timestamp(), midnight.timestamp(), "Didn't start")):
         for a, b in worklog.timer_intervals(db, start, finish, paused, resumed,
                                              midnight.timestamp(), min(tomorrow.timestamp(), now.timestamp())):
-            add('logged', task, dt.datetime.fromtimestamp(a), dt.datetime.fromtimestamp(b), status=status)
+            add('logged', task, dt.datetime.fromtimestamp(a), dt.datetime.fromtimestamp(b),
+                status=status, session_start=start, work_id=work_id)
     return sorted(events, key=lambda e: e['start'])
 
 
@@ -275,3 +277,426 @@ def open_times(day, events, now, routine=None):
         if cursor >= limit:
             break
     return gaps
+
+
+def event_identity(event):
+    """Return a stable row identity without merging by title, nearest time or goal alone."""
+    kind = event['kind']
+    if kind == 'focus':
+        key = event_key(event)
+        if key:
+            return key
+        return f"focus:{event['start'].isoformat()}:{event['end'].isoformat()}"
+    if kind == 'class':
+        occ = event.get('occurrence') or {}
+        return (f"class:{occ.get('course_id')}:{occ.get('slot_id') or ''}:"
+                f"{occ.get('override_id') or ''}:{event['start'].isoformat()}")
+    if kind in ('sleep', 'meal'):
+        owner = event.get('owner') or event['start'].date()
+        return f"{kind}:{owner.isoformat()}:{event['title']}:{event['start'].isoformat()}"
+    if kind in ('fixed', 'break'):
+        block = event.get('block')
+        if block:
+            return f"{kind}:{block['id']}:{event['start'].isoformat()}"
+        return f"{kind}:{event['start'].isoformat()}:{event['title']}"
+    if kind == 'live':
+        session = event.get('session_start')
+        return f"live:{event.get('phase', '')}:{session if session is not None else event['start'].isoformat()}"
+    if kind == 'logged':
+        return f"logged:{event.get('session_start')}:{int(event['start'].timestamp())}:{int(event['end'].timestamp())}"
+    if kind == 'deadline':
+        return f"deadline:{event['work_id']}"
+    if kind == 'gap':
+        return f"gap:{event['start'].isoformat()}:{event['end'].isoformat()}"
+    return f"{kind}:{event['start'].isoformat()}:{event['end'].isoformat()}"
+
+
+def union_seconds(spans):
+    """Total seconds covered by the union of (start, end) intervals."""
+    valid = sorted((a, b) for a, b in spans if b > a)
+    if not valid:
+        return 0
+    cur_a, cur_b = valid[0]
+    total = 0.0
+    for a, b in valid[1:]:
+        if a <= cur_b:
+            if b > cur_b:
+                cur_b = b
+        else:
+            total += (cur_b - cur_a).total_seconds()
+            cur_a, cur_b = a, b
+    total += (cur_b - cur_a).total_seconds()
+    return int(total)
+
+
+def boundary_labels(event):
+    """Return overnight continuation/spillover labels in local 24-hour time."""
+    notes = []
+    if event.get('continued'):
+        notes.append('From yesterday')
+    until = event.get('until')
+    if until and until > event['end']:
+        days_ahead = (until.date() - event['start'].date()).days
+        if days_ahead == 1:
+            notes.append(f'Until {until:%H:%M} tomorrow')
+        else:
+            notes.append(f'Until {until:%H:%M %a %d %b}')
+    return notes
+
+
+def format_clock_range(start, end, *, today=None, include_day=False):
+    """Format a local 24-hour half-open interval, labeling dates outside today."""
+    end_text = '24:00' if end.date() > start.date() and end.time() == dt.time(0, 0) else f'{end:%H:%M}'
+    clock = f'{start:%H:%M}–{end_text}'
+    if include_day and today is not None and start.date() != today:
+        return f'{start:%a %d %b} · {clock}'
+    return clock
+
+
+def project_event(event, day, cfg, now, *, state=None, goals_by_id=None, work_by_id=None):
+    """Project a day_events entry into a GTK-free display row with stable identity."""
+    kind = event['kind']
+    start, end = event['start'], event['end']
+    until = event.get('until', end)
+    appt, slot, block = event.get('appointment'), event.get('slot'), event.get('block')
+    goals_by_id = goals_by_id or {}
+    work_by_id = work_by_id or {}
+    work_id = appt['work_id'] if appt else event.get('work_id')
+    work = work_by_id.get(work_id) if work_id is not None else None
+    goal_id = (block or {}).get('goal_id') or (slot or {}).get('goal_id') or (work or {}).get('goal_id')
+    goal_name = goals_by_id.get(goal_id) if goal_id is not None else None
+    decision = appt['decision'] if appt else ('preview' if slot else None)
+    automatic = False
+    needs_review = False
+    mode_label = None
+    if kind == 'focus':
+        source = appt or slot or {}
+        automatic = bool(source.get('automatic', True))
+        mode_label = 'Auto-start' if automatic else 'Reminder'
+        is_goal = bool((appt and '/goal-' in appt['key']) or (slot and slot.get('goal_id')))
+        duration_minutes = source.get('minutes') or (10 if is_goal else cfg['minutes'])
+        if appt:
+            if appt['decision'] in ('held', 'missed'):
+                label = 'Needs review'
+                needs_review = True
+            else:
+                label = mode_label
+        else:
+            label = 'Routine'
+    elif kind == 'live':
+        label = {'focus': 'Focusing', 'paused': 'Paused', 'break': 'On break'}[event['phase']]
+        duration_minutes = int((until - start).total_seconds() // 60)
+    elif kind == 'logged':
+        label = 'Logged'
+        duration_minutes = int((until - start).total_seconds() // 60)
+    elif kind == 'class':
+        label = 'Class'
+        duration_minutes = int((until - start).total_seconds() // 60)
+    elif kind == 'fixed':
+        label = 'Busy'
+        duration_minutes = int((until - start).total_seconds() // 60)
+    elif kind == 'meal':
+        label = event['title']
+        duration_minutes = int((until - start).total_seconds() // 60)
+    elif kind == 'sleep':
+        label = 'Sleep'
+        duration_minutes = int((until - start).total_seconds() // 60)
+    elif kind == 'break':
+        label = 'Break'
+        duration_minutes = int((until - start).total_seconds() // 60)
+    else:
+        label = kind.capitalize()
+        duration_minutes = int((until - start).total_seconds() // 60)
+
+    continued = bool(event.get('continued'))
+    start_text = f'{start:%H:%M}'
+    end_text = '24:00' if end.date() > start.date() and end.time() == dt.time(0, 0) else f'{end:%H:%M}'
+    can_start = bool(
+        kind == 'focus'
+        and not continued
+        and start.date() == now.date()
+        and not needs_review
+        and not state
+    )
+    return dict(
+        id=event_identity(event),
+        kind=kind,
+        title=event['title'],
+        start=start,
+        end=end,
+        until=until,
+        duration_minutes=duration_minutes,
+        display_minutes=int((end - start).total_seconds() // 60),
+        continued=continued,
+        conflict=bool(event.get('conflict')),
+        work_id=work_id,
+        decision=decision,
+        automatic=automatic,
+        label=label,
+        mode_label=mode_label or label,
+        needs_review=needs_review,
+        goal_id=goal_id,
+        goal_name=goal_name,
+        work=work,
+        is_current=bool(start <= now < end),
+        can_start=can_start,
+        start_text=start_text,
+        end_text=end_text,
+        range_text=format_clock_range(start, end, today=now.date(), include_day=False),
+        range_with_day=format_clock_range(start, end, today=now.date(), include_day=True),
+        boundary_notes=boundary_labels(event),
+        leave_by=event.get('reserve_from'),
+        event=event,
+    )
+
+
+def deadline_rows(db, day, now=None):
+    """Effective task deadlines due on `day`, grouped by work ID. Consumes no calendar time."""
+    rows = []
+    seen = set()
+    for item in academics.list_tasks(db, include_done=False):
+        due_ts = item.get('effective_due')
+        if due_ts is None or item.get('archived') or item.get('outcome') == 'Done':
+            continue
+        due = dt.datetime.fromtimestamp(due_ts)
+        if due.date() != day or item['id'] in seen:
+            continue
+        seen.add(item['id'])
+        rows.append(dict(
+            id=f"deadline:{item['id']}",
+            kind='deadline',
+            title=item['task'],
+            start=due,
+            end=due,
+            until=due,
+            duration_minutes=0,
+            display_minutes=0,
+            continued=False,
+            conflict=False,
+            work_id=item['id'],
+            decision=item.get('decision'),
+            automatic=False,
+            label=f'Due {due:%H:%M}',
+            mode_label='Deadline',
+            needs_review=False,
+            goal_id=item.get('goal_id'),
+            goal_name=None,
+            work=item,
+            is_current=False,
+            can_start=False,
+            start_text=f'{due:%H:%M}',
+            end_text=f'{due:%H:%M}',
+            range_text=f'Due {due:%H:%M}',
+            range_with_day=(f'Due {due:%H:%M}' if now is None or day == now.date()
+                            else f'Due {due:%a %d %b · %H:%M}'),
+            boundary_notes=[],
+            leave_by=None,
+            event=None,
+        ))
+    rows.sort(key=lambda r: (r['start'], r['work_id']))
+    return rows
+
+
+def day_totals(db, day, cfg, now=None, state=None, *, events=None, gaps=None):
+    """Compute honest daily totals matching planner._day for logged time."""
+    now = now or dt.datetime.now()
+    if events is None:
+        events = day_events(db, day, cfg, now, state)
+    if gaps is None:
+        gaps = open_times(day, events, now, cfg.get('routine'))
+    timer_seconds = sum(int((e['end'] - e['start']).total_seconds()) for e in events if e['kind'] == 'logged')
+    manual_minutes = db.execute(
+        """SELECT coalesce(sum(manual_minutes),0) FROM work_items
+           WHERE manual_day=? AND outcome!=?""",
+        (day.isoformat(), "Didn't start"),
+    ).fetchone()[0]
+    logged_seconds = timer_seconds + manual_minutes * 60
+    midnight = at(day, '00:00')
+    tomorrow = midnight + dt.timedelta(days=1)
+    cutoff = now if day == now.date() else (midnight if day > now.date() else tomorrow)
+    remaining_spans = []
+    live_event = None
+    live_elapsed_seconds = 0
+    has_conflict = False
+    conflict_count = 0
+    has_class_or_fixed_conflict = False
+    for event in events:
+        if event.get('conflict'):
+            has_conflict = True
+            conflict_count += 1
+            if event['kind'] in ('class', 'fixed', 'sleep', 'meal', 'break'):
+                has_class_or_fixed_conflict = True
+        if event['kind'] == 'live':
+            live_event = event
+        elif event['kind'] == 'logged' and event.get('status') == 'active':
+            live_elapsed_seconds += int((event['end'] - event['start']).total_seconds())
+        elif event['kind'] == 'focus':
+            appt = event.get('appointment')
+            if appt and appt['decision'] in ('held', 'missed'):
+                continue
+            start = max(event['start'], cutoff)
+            end = event['end']
+            if end > start:
+                remaining_spans.append((start, end))
+    live_remaining_seconds = int(max(0, (live_event['end'] - live_event['start']).total_seconds())) if live_event else 0
+    return dict(
+        timer_seconds=timer_seconds,
+        manual_minutes=manual_minutes,
+        logged_seconds=logged_seconds,
+        remaining_booked_seconds=union_seconds(remaining_spans),
+        open_seconds=int(sum((b - a).total_seconds() for a, b in gaps)),
+        target_minutes=cfg.get('daily_goal_minutes', 0),
+        live_phase=live_event['phase'] if live_event else None,
+        live_remaining_seconds=live_remaining_seconds,
+        live_elapsed_seconds=live_elapsed_seconds,
+        has_conflict=has_conflict,
+        conflict_count=conflict_count,
+        has_class_or_fixed_conflict=has_class_or_fixed_conflict,
+    )
+
+
+def _batch_details(db, events):
+    """Batch-load linked work items and goals in at most two queries."""
+    work_ids = sorted({
+        wid for wid in (
+            (e['appointment']['work_id'] if e.get('appointment') else e.get('work_id'))
+            for e in events
+        )
+        if wid is not None
+    })
+    work_by_id = {}
+    if work_ids:
+        marks = ','.join('?' for _ in work_ids)
+        for row in worklog.rows(
+            db,
+            f"""SELECT w.*, c.code AS course_code, c.name AS course_name,
+                       coalesce(c.archived,0) AS course_archived
+                FROM work_items w LEFT JOIN courses c ON c.id=w.course_id
+                WHERE w.id IN ({marks})""",
+            tuple(work_ids),
+        ):
+            work_by_id[row['id']] = row
+    goal_ids = sorted({
+        gid for gid in (
+            (e.get('block') or {}).get('goal_id')
+            or (e.get('slot') or {}).get('goal_id')
+            or (work_by_id.get(e['appointment']['work_id'] if e.get('appointment') else e.get('work_id')) or {}).get('goal_id')
+            for e in events
+        )
+        if gid is not None
+    })
+    goals_by_id = {}
+    if goal_ids:
+        marks = ','.join('?' for _ in goal_ids)
+        for gid, name in db.execute(f'SELECT id, name FROM goals WHERE id IN ({marks})', tuple(goal_ids)).fetchall():
+            goals_by_id[gid] = name
+    return work_by_id, goals_by_id
+
+
+def day_view(db, day, cfg, now=None, state=None, *, events=None, reserve_goals=False, include_deadlines=False):
+    """Project one day's events, open gaps, honest totals and optional deadlines without writes."""
+    now = now or dt.datetime.now()
+    if events is None:
+        events = day_events(db, day, cfg, now, state, reserve_goals=reserve_goals)
+    gaps = open_times(day, events, now, cfg.get('routine'))
+    work_by_id, goals_by_id = _batch_details(db, events)
+    rows = [
+        project_event(e, day, cfg, now, state=state, goals_by_id=goals_by_id, work_by_id=work_by_id)
+        for e in events
+    ]
+    totals = day_totals(db, day, cfg, now, state, events=events, gaps=gaps)
+    deadlines = deadline_rows(db, day, now) if include_deadlines else []
+    return dict(day=day, now=now, events=events, rows=rows, gaps=gaps, totals=totals, deadlines=deadlines)
+
+
+def validate_live_event(db, event, day, cfg, now=None, state=None, *, reserve_goals=False):
+    """Re-read and validate a focus event on its intended `day`, independent of UI state."""
+    now = now or dt.datetime.now()
+    if not event or event.get('kind') != 'focus' or event.get('continued'):
+        return None
+    if event['start'].date() != day:
+        return None
+    key = event_key(event)
+    if not key:
+        return None
+    events = day_events(db, day, cfg, now, state, reserve_goals=reserve_goals)
+    live = next((e for e in events if e['kind'] == 'focus' and not e['continued']
+                 and event_key(e) == key), None)
+    if not live:
+        return None
+    appt, block, slot = event.get('appointment'), event.get('block'), event.get('slot')
+    if live.get('appointment') != appt or live.get('block') != block:
+        return None
+    if live['start'] != event['start'] or live['end'] != event['end'] or live['until'] != event['until']:
+        return None
+    if appt:
+        current = worklog.appointment(db, key)
+        if not current or current['decision'] not in worklog.PENDING_DECISIONS:
+            return None
+        if any(appt.get(k) != v for k, v in current.items()):
+            return None
+        item = worklog.get(db, appt['work_id'])
+        if not item or item['archived'] or item['outcome'] == 'Done' or (item.get('waiting_on') or '').strip():
+            return None
+        if item['course_id'] and (academics.get_course(db, item['course_id']) or {}).get('archived'):
+            return None
+        if block:
+            return live
+        if '/' not in appt['key']:
+            pending = worklog.pending_for(db, appt['work_id'])
+            if pending and pending['key'] == appt['key']:
+                return live
+            return None
+        return live
+    if worklog.appointment(db, key):
+        return None
+    if live.get('slot') != slot:
+        return None
+    return live if block or slot else None
+
+
+def validate_schedule_action(db, event, day, decision, cfg, now=None, state=None,
+                             *, starting=False, eligible=None, require_same_day=False,
+                             allow_review=False, reserve_goals=False):
+    """Read-only validation for an explicit action on a scheduled focus event.
+
+    Returns (live_event, None) when valid, or (None, reason) otherwise.
+    Never creates tasks, appointments, or calls the scheduler.
+    """
+    now = now or dt.datetime.now()
+    state = state or {}
+    if decision not in ('requested', 'skipped', 'snoozed'):
+        return None, 'invalid'
+    if not event or event.get('kind') != 'focus' or event.get('continued'):
+        return None, 'stale'
+    if event['start'].date() != day:
+        return None, 'wrong_day'
+    if decision == 'requested' and (state or starting):
+        return None, 'busy'
+    if decision == 'requested' and require_same_day and day != now.date():
+        return None, 'wrong_day'
+    live = validate_live_event(db, event, day, cfg, now, state, reserve_goals=reserve_goals)
+    if not live:
+        return None, 'stale'
+    appt = live.get('appointment')
+    if appt:
+        if decision == 'requested' and not allow_review and appt['decision'] in ('held', 'missed'):
+            return None, 'needs_review'
+        if eligible is not None and not eligible(appt['work_id']):
+            return None, 'ineligible'
+        old_appt = event.get('appointment') or {}
+        if (old_appt.get('key') != appt['key']
+                or old_appt.get('due') != appt['due']
+                or old_appt.get('minutes') != appt['minutes']
+                or old_appt.get('automatic') != appt['automatic']
+                or old_appt.get('profile') != appt['profile']):
+            return None, 'stale'
+    else:
+        old_slot = event.get('slot') or {}
+        slot = live.get('slot') or {}
+        if (old_slot.get('minutes') != slot.get('minutes')
+                or old_slot.get('automatic', True) != slot.get('automatic', True)
+                or old_slot.get('profile', cfg.get('profile')) != slot.get('profile', cfg.get('profile'))
+                or old_slot.get('time') != slot.get('time')):
+            return None, 'stale'
+    return live, None
