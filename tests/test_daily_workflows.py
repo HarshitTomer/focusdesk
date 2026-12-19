@@ -1100,3 +1100,72 @@ class DailyWorkflows(unittest.TestCase):
             self.assertFalse(page.focus_occurrence({}))
             self.assertEqual(fb.call_count, 4)
         self.assertEqual((win.notebook.get_current_page(), page.week_offset), (0, prev_offset))
+
+    def test_next_up_uses_configured_plan_options_and_keeps_manual_order(self):
+        from test_ui_smoke import _find_widgets
+        self.app.cfg.update(minutes=25, daily_goal_minutes=60, break_minutes=5,
+                            schedule=[], routine={})
+        due = int(self.now.replace(hour=12).timestamp())
+        alpha = self.task('Alpha', due_at=due, estimate_minutes=50)
+        zeta = self.task('Zeta', due_at=due, estimate_minutes=90)
+        expected_opts = {
+            'minutes': 25, 'daily_minutes': 60, 'break_minutes': 5,
+            'schedule': [], 'meals': self.app.cfg.get('meals'), 'routine': {},
+        }
+        self.assertEqual(planning.options_from_config(self.app.cfg), expected_opts)
+
+        class FixedNow(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.combine(self.now.date(), self.now.time())
+
+        def row_titles(box):
+            rows = [w for w in _find_widgets(box, desk.Gtk.Box)
+                    if 'fd-row' in w.get_style_context().list_classes()]
+            return [
+                [lbl.get_text() for lbl in _find_widgets(row, desk.Gtk.Label)
+                 if 'fd-goal-line' in lbl.get_style_context().list_classes()][0]
+                for row in rows
+            ]
+
+        with patch.object(desk.dt, 'datetime', FixedNow):
+            now = FixedNow.now()
+            self.assertEqual(
+                [item['title'] for item in worklog.next_up(self.db, now=now, ready_only=True)],
+                ['Alpha', 'Zeta'],
+            )
+            self.assertEqual(
+                [item['title'] for item in worklog.next_up(
+                    self.db, now=now, ready_only=True, **expected_opts)],
+                ['Zeta', 'Alpha'],
+            )
+
+            win = self.window()
+            win.plan_expand.set_expanded(True)
+            win.refresh_all()
+            self.assertEqual(row_titles(win.next_up_box), ['Zeta', 'Alpha'])
+            self.assertEqual(row_titles(win.plan_box)[0], 'Zeta')
+            self.assertTrue(any('30 min short' in lbl.get_text()
+                                for lbl in _find_widgets(win.plan_box, desk.Gtk.Label)))
+
+            # Editing Zeta so both fit in the 60-min cap restores tie-break order in both views.
+            self.app.update_work(zeta, estimate_minutes=40)
+            win.refresh_all()
+            self.assertEqual(row_titles(win.next_up_box), ['Alpha', 'Zeta'])
+            self.assertEqual(row_titles(win.plan_box)[0], 'Alpha')
+
+            # Restoring Zeta's shortfall switches both back, then manual order overrides Next Up.
+            self.app.update_work(zeta, estimate_minutes=90)
+            win.refresh_all()
+            self.assertEqual(row_titles(win.next_up_box), ['Zeta', 'Alpha'])
+            self.assertEqual(row_titles(win.plan_box)[0], 'Zeta')
+            self.assertTrue(win._move_next_up(('work', alpha), ('work', zeta)))
+            win.refresh_all()
+            self.assertEqual(row_titles(win.next_up_box), ['Alpha', 'Zeta'])
+            self.assertEqual(row_titles(win.plan_box)[0], 'Zeta')
+
+            # Completing Alpha removes it from both views and leaves Zeta first.
+            win.complete_task(alpha)
+            self.assertEqual(row_titles(win.next_up_box), ['Zeta'])
+            self.assertEqual(row_titles(win.plan_box)[0], 'Zeta')
+            self.assertFalse(any(t == 'Alpha' for t in row_titles(win.plan_box)))

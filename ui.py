@@ -1727,7 +1727,8 @@ class DashboardWindow(Gtk.Window):
             can_continue = bool(can_continue and self.app._continuable(item['id'], now.timestamp()))
             self.continue_btn.set_visible(bool(minutes and can_continue))
             self.continue_btn.set_label(f'Continue · {minutes} min')
-            candidates = worklog.next_up(self.app.db, now=now, limit=1, ready_only=True)
+            candidates = worklog.next_up(self.app.db, now=now, limit=1, ready_only=True,
+                                         **planning.options_from_config(self.app.cfg))
             next_item = candidates[0] if candidates else None
             next_minutes, next_reason = (worklog.suggestion_fit(next_item, window, self.selected_minutes, now)
                                          if next_item else (0, ''))
@@ -3194,10 +3195,7 @@ class DashboardWindow(Gtk.Window):
         self.start_course_work(item['task'], work_id=item['id'], minutes=self.selected_minutes)
 
     def _study_plan(self, now):
-        cfg = self.app.cfg
-        return planning.build_plan(self.app.db, now=now, minutes=cfg['minutes'],
-                                   daily_minutes=cfg['daily_goal_minutes'], schedule=cfg['schedule'],
-                                   break_minutes=cfg['break_minutes'], meals=cfg.get('meals'), routine=cfg.get('routine'))
+        return planning.build_plan(self.app.db, now=now, **planning.options_from_config(self.app.cfg))
 
     def _refresh_plan(self):
         if not self.app.state and self.plan_expand.get_expanded():
@@ -3240,7 +3238,8 @@ class DashboardWindow(Gtk.Window):
         if self.app.state or self.app.starting or key == target:
             return False
         ready = {worklog.candidate_key(item) for item in
-                 worklog.next_up(self.app.db, limit=None, ready_only=True)}
+                 worklog.next_up(self.app.db, limit=None, ready_only=True,
+                                 **planning.options_from_config(self.app.cfg))}
         keys = [worklog.candidate_key(item) for item in self._suggestion_candidates]
         keys = [item_key for item_key in keys if item_key in ready]
         if key not in keys or target not in keys:
@@ -3384,7 +3383,8 @@ class DashboardWindow(Gtk.Window):
             if parts:
                 self.next_up_box.pack_start(self.class_banner, False, False, 0)
             self._suggestion_window = fw
-            queue = worklog.next_up(self.app.db, now=now_dt, limit=None, ready_only=True)
+            queue = worklog.next_up(self.app.db, now=now_dt, limit=None, ready_only=True,
+                                    **planning.options_from_config(self.app.cfg))
             candidates = queue[:3]
             urgent = next((item for item in queue[3:] if item['urgency'] == 'high'), None)
             if urgent:

@@ -742,7 +742,8 @@ class App:
                 overlay('Keep this gap free', f"{window['next_label']} at {window['next_time']}", [action])
             return
 
-        items = worklog.next_up(self.db, now=now, limit=None if candidate else 1, ready_only=True)
+        items = worklog.next_up(self.db, now=now, limit=None if candidate else 1, ready_only=True,
+                                **planning.options_from_config(self.cfg))
         for item in items:
             if candidate and worklog.candidate_key(candidate) != worklog.candidate_key(item):
                 continue
@@ -1216,7 +1217,8 @@ class App:
         if not minutes:
             return
         item = self._continuable(self.resume_id, now)
-        candidates = worklog.next_up(self.db, now=when, limit=1, ready_only=True)
+        candidates = worklog.next_up(self.db, now=when, limit=1, ready_only=True,
+                                     **planning.options_from_config(self.cfg))
         actions = []
         if item:
             actions.append((f'Continue · {minutes} min',

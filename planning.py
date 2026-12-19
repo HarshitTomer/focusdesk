@@ -274,6 +274,18 @@ def _take_slot(free_list, day_budget, chunk, deadline, rest):
     return None
 
 
+def options_from_config(cfg):
+    """Return shared planning keyword arguments from app configuration."""
+    return {
+        'minutes': cfg['minutes'],
+        'daily_minutes': cfg['daily_goal_minutes'],
+        'break_minutes': cfg['break_minutes'],
+        'schedule': cfg['schedule'],
+        'meals': cfg.get('meals'),
+        'routine': cfg.get('routine'),
+    }
+
+
 def build_context(db, now=None, minutes=25, daily_minutes=120, schedule=(), break_minutes=5,
                   meals=None, routine=None, *, work_items=None, assessments=None,
                   include_calendar=True, load_topics=True, load_spent=True):
