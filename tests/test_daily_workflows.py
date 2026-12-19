@@ -1191,3 +1191,194 @@ class DailyWorkflows(unittest.TestCase):
             self.assertEqual(row_titles(win.next_up_box), ['Zeta'])
             self.assertEqual(row_titles(win.plan_box)[0], 'Zeta')
             self.assertFalse(any(t == 'Alpha' for t in row_titles(win.plan_box)))
+
+    def test_morning_priority_preserves_draft_and_shows_upcoming(self):
+        from test_ui_smoke import _find_widgets
+        now_ts = int(self.now.timestamp())
+        ready_wid = self.task('Ranked ready', action='Open notes', due_at=now_ts + 3600)
+        due_wid = self.task('Due commitment', action='Submit PDF')
+        worklog.book(self.db, due_wid, now_ts - 120, False)
+        interrupted_wid = self.task('Interrupted work', action='Finish proof')
+        future_wid = self.task('Later reminder', action='Read ch 2')
+        worklog.book(self.db, future_wid, now_ts + 7200, False)
+
+        class FixedNow(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.combine(self.now.date(), self.now.time())
+
+        # Priority: interrupted > due commitment > ranked ready.
+        with patch.object(desk.dt, 'datetime', FixedNow):
+            self.app.recovered_id = interrupted_wid
+            win = self.window()
+            self.assertEqual(win.selected_work, interrupted_wid)
+            self.assertEqual(win._morning_candidate()['id'], interrupted_wid)
+
+            self.app.recovered_id = None
+            self.assertEqual(win._morning_candidate()['id'], due_wid)
+
+            worklog.clear_reminder(self.db, due_wid)
+            worklog.update(self.db, due_wid, outcome='Done')
+            self.assertEqual(win._morning_candidate()['id'], ready_wid)
+
+            # Future reminder shows as Upcoming, not as a ready Start suggestion.
+            win._refresh_today_card()
+        labels = [lbl.get_text() for lbl in _find_widgets(win.next_up_box, desk.Gtk.Label)]
+        self.assertTrue(any(t.startswith('Upcoming · ') and 'Later reminder' in t for t in labels))
+        self.assertFalse(any(i.get('work_id') == future_wid for i in win._suggestion_candidates))
+
+        # Typed text and cursor/selection survive tab switch + minute tick + hidden refresh.
+        win.goal_entry.set_text('My typed draft')
+        win.goal_entry.select_region(3, 8)
+        win._last_mode = 'hidden'
+        win._refresh_hero_static()
+        self.assertEqual(win.goal_entry.get_text(), 'My typed draft')
+        self.assertEqual(win.goal_entry.get_selection_bounds(), (3, 8))
+
+        # An explicit goal selection with no text also counts as a ready draft.
+        import goal_ui
+        gid = goals.save(self.db, 'Thesis', 'daily', 'minutes', 30)
+        win._select_work(None)
+        goal_ui.choices(win.goal_choice, self.db, gid)
+        win._last_mode = 'hidden'
+        win._refresh_hero_static()
+        self.assertEqual(goal_ui.goal_id(win.goal_choice), gid)
+
+    def test_temporary_short_starts_keep_usual_and_cli_default(self):
+        from test_ui_smoke import _find_widgets
+        self.app.cfg.update(minutes=25, profile='research', schedule=[], routine={})
+        wid = self.task('Write summary', action='Draft intro', due_at=int(self.now.timestamp()) + 3600)
+        win = self.window()
+        win._set_duration(40)
+        win._refresh_today_card()
+        # Next Up row shows task, step, protection profile, and actual duration.
+        meta_labels = [lbl.get_text() for lbl in _find_widgets(win.next_up_box, desk.Gtk.Label)]
+        self.assertTrue(any('Draft intro' in t and 'Research' in t for t in meta_labels))
+
+        # Temporary timetable fit updates displayed duration but preserves CLI default & next ordinary start.
+        win._apply_temporary_fit(15)
+        self.assertEqual(win.selected_minutes, 15)
+        self.assertEqual(win.start_btn.get_label(), 'Continue · 15 min')
+        self.assertIn('Temporary fit (15 min)', win.start_btn.get_tooltip_text())
+        # Choosing New task during a temporary fit restores the ordinary duration.
+        win._new_result()
+        self.assertEqual(win.selected_minutes, 40)
+        self.assertEqual(win.minutes_spin.get_value_as_int(), 40)
+        win._apply_temporary_fit(15)
+        self.assertEqual(win.start_btn.get_label(), 'Start focus · 15 min')
+        win.goal_entry.set_text('Quick fit task')
+        win.selected_work = None
+        win._on_start_clicked()
+        self.flush()
+        self.assertEqual(self.app.remaining_seconds(), 15 * 60)
+        self.assertEqual(self.app.cfg['minutes'], 40)
+        self.assertEqual(win.selected_minutes, 40)
+        self.assertEqual(win.minutes_spin.get_value_as_int(), 40)
+        self.app.stop()
+
+        # Just 10 min leaves usual duration and CLI default intact.
+        win._set_duration(35)
+        win.goal_entry.set_text('Short task')
+        win.selected_work = None
+        win.quick_btn.clicked()
+        self.flush()
+        self.assertEqual(self.app.remaining_seconds(), 10 * 60)
+        self.assertEqual(self.app.cfg['minutes'], 35)
+        self.assertEqual(win.selected_minutes, 35)
+        self.app.stop()
+
+        # Workspace launch is opt-in only and defaults to False.
+        self.assertEqual(worklog.get(self.db, wid)['open_on_start'], 0)
+
+    def test_unstuck_guards_work_id_session_and_preserves_cursor_selection(self):
+        from test_ui_smoke import _find_widgets
+        Gtk = desk.Gtk
+        wid = self.task('Debug parser', action='Check line 12')
+        other = self.task('Write tests', action='Add edge case')
+        start = self.launch(wid)
+        win = self.window()
+        win.make_smaller()
+        win.active_note_entry.set_text('Unsaved smaller step')
+        win.active_note_entry.select_region(2, 7)
+
+        # Tab switch + minute tick + cancelled Waiting on dialog preserve text & selection.
+        win.notebook.set_current_page(8)
+        win._display_minute -= 1
+        win.tick_update()
+        win.notebook.set_current_page(0)
+        with patch.object(Gtk.Dialog, 'run', return_value=Gtk.ResponseType.CANCEL):
+            win._prompt_waiting_on()
+        self.assertTrue(win.note_row.get_visible())
+        self.assertEqual(win.active_note_entry.get_text(), 'Unsaved smaller step')
+        self.assertEqual(win.active_note_entry.get_selection_bounds(), (2, 7))
+
+        # Guard _save_active_note by work_id even when start and carry_note match.
+        self.app.state['work_id'] = other
+        win._save_active_note()
+        self.assertEqual(worklog.get(self.db, other)['action'], 'Add edge case')
+        self.app.state['work_id'] = wid
+
+        # Guard _switch_task by work_id even when start matches.
+        def mutate_and_confirm(_dlg):
+            self.app.state['work_id'] = other
+            return Gtk.ResponseType.OK
+
+        with patch.object(Gtk.Dialog, 'run', mutate_and_confirm):
+            win._switch_task()
+        self.assertEqual(self.app.state['start'], start)
+        self.assertEqual(self.app.state['work_id'], other)
+        self.app.state['work_id'] = wid
+
+        # Guard _edit_session_dialog against concurrent session edits.
+        sess = {'start': start, 'task': 'Debug parser', 'outcome': '', 'result': '', 'note': 'Check line 12', 'fatigue': 0}
+
+        def edit_db_behind_dialog(_dlg):
+            self.db.execute("UPDATE sessions SET note='Newer note' WHERE start=?", (start,))
+            self.db.commit()
+            return Gtk.ResponseType.OK
+
+        with patch.object(Gtk.Dialog, 'run', edit_db_behind_dialog):
+            win._edit_session_dialog(sess)
+        self.assertEqual(self.db.execute('SELECT note FROM sessions WHERE start=?', (start,)).fetchone()[0], 'Newer note')
+
+    def test_tomorrow_shows_existing_reminder_and_defaults_auto_off(self):
+        from test_ui_smoke import _find_widgets
+        Gtk = desk.Gtk
+        wid = self.task('Submit lab', action='Upload PDF')
+        old_due = int(self.now.timestamp()) - 60
+        old_key = worklog.book(self.db, wid, old_due, True, minutes=30)
+        win = self.window()
+        win._apply_temporary_fit(12)
+        seen = {}
+
+        def inspect_and_save(dialog):
+            seen['labels'] = [lbl.get_text() for lbl in _find_widgets(dialog, Gtk.Label)]
+            checks = _find_widgets(dialog, Gtk.CheckButton)
+            seen['auto_active'] = checks[0].get_active()
+            seen['auto_label'] = checks[0].get_label()
+            return Gtk.ResponseType.OK
+
+        item = worklog.get(self.db, wid)
+        with patch.object(Gtk.Dialog, 'run', inspect_and_save):
+            win._work_dialog(item, plan=True, tomorrow=True)
+        self.assertTrue(any('Existing reminder' in text and 'Automatic' in text for text in seen['labels']))
+        self.assertFalse(seen['auto_active'])
+        # Uses ordinary duration rather than temporary fit.
+        self.assertEqual(seen['auto_label'], f'Start {self.app.cfg["minutes"]} min automatically')
+        new_appt = worklog.pending_for(self.db, wid)
+        self.assertNotEqual(new_appt['key'], old_key)
+        self.assertFalse(new_appt['automatic'])
+        self.assertEqual(new_appt['minutes'], self.app.cfg['minutes'])
+
+        # Concurrent reminder replacement is rejected rather than overwritten.
+        current = worklog.pending_for(self.db, wid)
+        def rebook_behind_dialog(_dialog):
+            worklog.book(self.db, wid, old_due + 10000, True, minutes=45)
+            return Gtk.ResponseType.OK
+
+        with patch.object(Gtk.Dialog, 'run', rebook_behind_dialog):
+            win._work_dialog(worklog.get(self.db, wid), plan=True, tomorrow=True)
+        after = worklog.pending_for(self.db, wid)
+        self.assertNotEqual(after['key'], current['key'])
+        self.assertEqual(after['minutes'], 45)
+        self.assertTrue(after['automatic'])

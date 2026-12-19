@@ -512,6 +512,32 @@ def list_waiting(db):
     )
 
 
+def due_commitment(db, now=None):
+    """Return the earliest due eligible work item with a pending reminder due by now."""
+    now_ts = int(time.time() if now is None else (now.timestamp() if isinstance(now, dt.datetime) else now))
+    has_courses = _has_table(db, 'courses')
+    course_join = 'LEFT JOIN courses c ON c.id=w.course_id' if has_courses else ''
+    course_filter = 'AND (w.course_id IS NULL OR c.archived=0)' if has_courses else ''
+    has_study = _has_table(db, 'study_days')
+    study_join = 'LEFT JOIN study_days d ON d.work_id=w.id' if has_study else ''
+    study_filter = ("AND (d.work_id IS NULL OR (d.routine!='Usual routine'"
+                    " AND (d.routine!='Focusdesk' OR d.day<=date(?,'unixepoch','localtime'))))") if has_study else ''
+    params = (*PENDING_DECISIONS, now_ts) + ((now_ts,) if has_study else ())
+    found = rows(db, f"""
+        SELECT w.* FROM work_items w
+        JOIN appointments a ON a.key=(
+            SELECT key FROM appointments WHERE work_id=w.id ORDER BY rowid DESC LIMIT 1)
+        {course_join}
+        {study_join}
+        WHERE w.archived=0 AND w.outcome != 'Done' AND trim(w.waiting_on) = ''
+          AND a.decision IN {PENDING_SQL} AND a.due <= ?
+          {course_filter}
+          {study_filter}
+        ORDER BY a.due ASC, w.id ASC LIMIT 1
+    """, params)
+    return found[0] if found else None
+
+
 def resume_candidate(db):
     """Only suggest explicitly prepared or unfinished work. Don't guess by title."""
     found = rows(db, """SELECT * FROM work_items

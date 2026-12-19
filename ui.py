@@ -581,11 +581,16 @@ class DashboardWindow(Gtk.Window):
         self.timeline_grouped = True
         self.selected_minutes = app.cfg['minutes']
         self.selected_profile = app.cfg['profile']
+        self._temporary_fit = None
+        self._applying_fit = False
         self._last_mode = None
         self._active_start = None
+        self._active_work_id = None
+        self._step_work_id = None
         self._break_start = None
         self._stop_cooldown_until = 0.0
         self._palette_dialog = None
+        self._saved_focus_entry = None
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.add(root)
@@ -595,6 +600,7 @@ class DashboardWindow(Gtk.Window):
         self.notebook.set_show_tabs(False)
         self.notebook.set_show_border(False)
         self.notebook.connect('switch-page', self._on_tab_switch)
+        self.notebook.connect_after('switch-page', self._after_tab_switch)
         root.pack_start(self.notebook, True, True, 0)
         for page in (self._build_focus_tab, self._build_rules_tab, self._build_insights_tab,
                      self._build_timeline_tab, self._build_setup_tab):
@@ -1508,6 +1514,12 @@ class DashboardWindow(Gtk.Window):
     # Refresh & live tick updates
     # ------------------------------------------------------------------
     def _on_tab_switch(self, _notebook, _page, page_num):
+        if self.notebook.get_current_page() == 0 and page_num != 0:
+            focus = self.get_focus()
+            if isinstance(focus, Gtk.Entry):
+                self._saved_focus_entry = (focus, focus.get_text(), focus.get_position(), focus.get_selection_bounds())
+            else:
+                self._saved_focus_entry = None
         self.inline.hide()
         self._select_nav(page_num)
         if page_num == 9:
@@ -1524,6 +1536,20 @@ class DashboardWindow(Gtk.Window):
             self._refresh_page(page_num)
         elif page_num == 0:
             self._refresh_hero_dynamic()
+
+    def _after_tab_switch(self, _notebook, _page, page_num):
+        saved = self._saved_focus_entry
+        if page_num != 0 or not saved:
+            return
+        self._saved_focus_entry = None
+        entry, text, pos, bounds = saved
+        if (self.get_focus() is entry and entry.get_visible() and entry.get_sensitive()
+                and entry.get_text() == text):
+            if bounds:
+                start, end = bounds
+                entry.select_region(end, start) if pos == start else entry.select_region(start, end)
+            else:
+                entry.set_position(pos)
 
     def _refresh_page(self, page):
         if page == 0:
@@ -1652,7 +1678,7 @@ class DashboardWindow(Gtk.Window):
         if phase == 'ready':
             clear_children(self.recovery_row)
             recovered = worklog.get(self.app.db, self.app.recovered_id)
-            if recovered and recovered['outcome'] != 'Done' and not recovered['waiting_on']:
+            if recovered and not recovered['archived'] and recovered['outcome'] != 'Done' and not recovered['waiting_on']:
                 steps = list_subtasks(self.app.db, recovered['task'], True, recovered['id'])
                 cue = recovered['action'] or (steps[0]['title'] if steps else '')
                 message = 'Interrupted · ' + recovered['task'] + ('\n' + cue if cue else '')
@@ -1663,8 +1689,9 @@ class DashboardWindow(Gtk.Window):
                 self.recovery_row.show_all()
             else:
                 self.recovery_row.hide()
-            if self._last_mode != 'ready' and not self._keep_draft:
-                self._select_work(worklog.get(self.app.db, self.app.resume_id))
+            if (self._last_mode != 'ready' and not self._keep_draft
+                    and not (self._last_mode == 'hidden' and self._has_ready_draft())):
+                self._select_work(self._morning_candidate())
             elif self.selected_work:
                 selected = worklog.get(self.app.db, self.selected_work)
                 if not selected or selected['archived'] or selected['outcome'] == 'Done' or selected['waiting_on']:
@@ -1712,7 +1739,9 @@ class DashboardWindow(Gtk.Window):
                 self.active_rules_label.set_text(
                     f'Research   ·   {sys_cnt + usr_cnt + app_cnt} rules'
                 )
-            if self._active_start != self.app.state['start'] or self._last_mode == 'break':
+            if (self._active_work_id != self.app.state.get('work_id')
+                    or self._active_start != self.app.state['start'] or self._last_mode == 'break'):
+                self._active_work_id = self.app.state.get('work_id')
                 self._active_start = self.app.state['start']
                 self._waiting_retry = None
                 self.active_note_entry.set_text('')
@@ -1867,14 +1896,14 @@ class DashboardWindow(Gtk.Window):
         self.goal_entry.grab_focus()
 
     def _queue_draft(self, *_):
-        if self._filling_form or self.app.state or not hasattr(self, '_original_action'):
+        if self._filling_form or self._applying_fit or self.app.state or not hasattr(self, '_original_action'):
             return
         title, action = self.goal_entry.get_text(), self.first_entry.get_text()
         self.new_result.set_visible(bool(self.selected_work or title or action))
         if not (title.strip() or action.strip()) or (title, action) == self._original_form:
             self._discard_draft()
             return
-        self._draft_pending = (int(time.time()), self.selected_work, title, action, self.selected_minutes,
+        self._draft_pending = (int(time.time()), self.selected_work, title, action, self._ordinary_minutes(),
                                self.selected_profile, goal_ui.goal_id(self.goal_choice),
                                self._selected_title, self._original_action)
         if self._draft_timeout is not None:
@@ -1913,11 +1942,70 @@ class DashboardWindow(Gtk.Window):
         self._refresh_steps()
         self._sync_ready_pills()
 
+    def _ordinary_minutes(self):
+        return self._temporary_fit if self._temporary_fit is not None else self.selected_minutes
+
+    def _apply_temporary_fit(self, mins):
+        if self._temporary_fit is None:
+            self._temporary_fit = self.selected_minutes
+        if mins != self.selected_minutes:
+            self.selected_minutes = mins
+            self._dirty_pages.update((7, 8))
+        self._applying_fit = True
+        try:
+            self.minutes_spin.set_value(mins)
+        finally:
+            self._applying_fit = False
+        self._sync_ready_pills()
+
+    def _morning_candidate(self):
+        recovered = worklog.get(self.app.db, self.app.recovered_id)
+        if recovered and not recovered['archived'] and recovered['outcome'] != 'Done' and not recovered['waiting_on']:
+            return recovered
+        now_dt = dt.datetime.now()
+        due = worklog.due_commitment(self.app.db, now_dt)
+        if due:
+            return due
+        ready = worklog.next_up(self.app.db, now=now_dt, limit=1, ready_only=True,
+                                **planning.options_from_config(self.app.cfg))
+        if ready and ready[0].get('work_id'):
+            item = worklog.get(self.app.db, ready[0]['work_id'])
+            if item and not item['archived'] and item['outcome'] != 'Done' and not item['waiting_on']:
+                return item
+        resume = worklog.get(self.app.db, self.app.resume_id)
+        if resume and not resume['archived'] and resume['outcome'] != 'Done' and not resume['waiting_on']:
+            return resume
+        return None
+
+    def _has_ready_draft(self):
+        if not hasattr(self, '_original_form'):
+            return False
+        if (self.goal_entry.get_text(), self.first_entry.get_text()) != self._original_form:
+            return True
+        if self.selected_work:
+            selected = worklog.get(self.app.db, self.selected_work)
+            if selected and not selected['archived'] and selected['outcome'] != 'Done' and not selected['waiting_on']:
+                return True
+        elif goal_ui.goal_id(self.goal_choice):
+            return True
+        return False
+
     def preserve_ready_form(self, submitted):
         if submitted:
             self._discard_draft()
         else:
             self._flush_draft()
+        if self._temporary_fit is not None:
+            ordinary = self._temporary_fit
+            self._temporary_fit = None
+            self.selected_minutes = ordinary
+            self._applying_fit = True
+            try:
+                self.minutes_spin.set_value(ordinary)
+            finally:
+                self._applying_fit = False
+            self._dirty_pages.update((7, 8))
+            self._sync_ready_pills()
         if self._last_mode == 'ready':
             self._keep_draft = not submitted and bool(
                 self.selected_work or self.goal_entry.get_text() or self.first_entry.get_text()
@@ -1956,11 +2044,12 @@ class DashboardWindow(Gtk.Window):
         self._draft_id = draft_id
         self._offer_draft()
         self._filling_form = True
+        self._temporary_fit = None
         prev_mode = (self.selected_minutes, self.selected_profile)
         self.selected_minutes = self.app.cfg['minutes']
         self.selected_profile = item['profile'] if item else self.app.cfg['profile']
         if (self.selected_minutes, self.selected_profile) != prev_mode:
-            self._dirty_pages.add(8)
+            self._dirty_pages.update((7, 8))
         self.minutes_spin.set_value(self.selected_minutes)
         self.break_spin.set_value(self.app.cfg['break_minutes'])
         default = self.app.cfg['task'] if self._last_mode is None else ''
@@ -1981,7 +2070,7 @@ class DashboardWindow(Gtk.Window):
         self._sync_ready_pills()
 
     def _select_work_keeping_duration(self, item):
-        minutes = self.selected_minutes
+        minutes = self._ordinary_minutes()
         self._select_work(item)
         self._set_duration(minutes)
 
@@ -1992,13 +2081,14 @@ class DashboardWindow(Gtk.Window):
         for button, item in zip(self._suggestion_buttons, self._suggestion_candidates):
             minutes, reason = worklog.suggestion_fit(item, self._suggestion_window, self.selected_minutes, now)
             profile = item.get('profile', 'research')
-            if profile != self.selected_profile:
-                mode = 'Closed work' if profile == 'closed' else 'Research'
-                reason = ' · '.join(filter(None, [mode, reason]))
-            button.set_tooltip_text(reason or 'Start this task')
+            mode = 'Closed work' if profile == 'closed' else 'Research'
+            step = (item.get('action') or '').strip()
+            step_part = f'Next · {step}' if step and f'Next · {step}' not in (item.get('subtitle') or '') else ''
+            meta = ' · '.join(filter(None, [step_part, mode, reason]))
+            button.set_tooltip_text(meta or 'Start this task')
             if hasattr(button, '_fit_reason'):
-                button._fit_reason.set_text(reason)
-                button._fit_reason.set_visible(bool(reason))
+                button._fit_reason.set_text(meta)
+                button._fit_reason.set_visible(bool(meta))
             action = 'Start anyway' if getattr(self, '_break_notice', '') else 'Start'
             button.set_label(f'{action} · {minutes} min' if minutes else 'Later')
             button.set_sensitive(bool(minutes))
@@ -2012,6 +2102,11 @@ class DashboardWindow(Gtk.Window):
                                     'Continue your task' if self.selected_work else 'What will you finish?')
         verb = 'Rename & start' if changed else 'Continue' if self.selected_work else 'Start focus'
         self.start_btn.set_label(f'{verb} · {self.selected_minutes} min')
+        if self._temporary_fit is not None:
+            self.start_btn.set_tooltip_text(
+                f'Temporary fit ({self.selected_minutes} min) · usual timer stays {self._temporary_fit} min')
+        else:
+            self.start_btn.set_tooltip_text('Start the selected timer · Ctrl+Enter')
         self.quick_btn.set_visible(self.selected_minutes != 10)
         mode = 'Research' if self.selected_profile == 'research' else 'Closed work'
         rest = self.break_spin.get_value_as_int()
@@ -2037,17 +2132,21 @@ class DashboardWindow(Gtk.Window):
         self.min_browsers_toggle.set_visible(self.selected_profile == 'closed')
 
     def _set_duration(self, mins):
+        self._temporary_fit = None
         if mins != self.selected_minutes:
             self.selected_minutes = mins
-            self._dirty_pages.add(8)  # Task start buttons display the chosen duration.
+            self._dirty_pages.update((7, 8))  # Task start buttons display the chosen duration.
         self.minutes_spin.set_value(mins)
         self._sync_ready_pills()
 
     def _on_minutes_spin(self, spin):
+        if self._applying_fit:
+            return
+        self._temporary_fit = None
         val = spin.get_value_as_int()
         if val != self.selected_minutes:
             self.selected_minutes = val
-            self._dirty_pages.add(8)  # Task start buttons display the chosen duration.
+            self._dirty_pages.update((7, 8))  # Task start buttons display the chosen duration.
         self._sync_ready_pills()
 
     def _on_break_spin(self, spin):
@@ -2234,7 +2333,8 @@ class DashboardWindow(Gtk.Window):
             goal = goals.get(self.app.db, gid)
             task, action = goal['name'], action or goal['action']
         if not self.selected_work:
-            self.app.update_config(lambda d: d.update(task=task, minutes=self.selected_minutes, profile=self.selected_profile))
+            self.app.update_config(lambda d: d.update(
+                task=task, minutes=self._ordinary_minutes(), profile=self.selected_profile))
         if self.selected_work:
             self.app.update_work(self.selected_work, task=task, action=action, goal_id=gid)
         self.app.start(overrides={'task': task, 'minutes': minutes or self.selected_minutes,
@@ -2481,6 +2581,7 @@ class DashboardWindow(Gtk.Window):
 
     def _switch_task(self, selected_id=None):
         start = self.app.state.get('start')
+        current_wid = self.app.state.get('work_id')
         if self.app.state.get('phase') not in ('focus', 'paused'):
             return
         courses = {c['id'] for c in academics.all_courses(self.app.db, include_archived=False)}
@@ -2562,8 +2663,8 @@ class DashboardWindow(Gtk.Window):
         (search if choices else entry).grab_focus()
         try:
             while dialog.run() == Gtk.ResponseType.OK:
-                if (self.app.state.get('start') != start or
-                        self.app.state.get('phase') not in ('focus', 'paused')):
+                if ((self.app.state.get('work_id'), self.app.state.get('start')) != (current_wid, start)
+                        or self.app.state.get('phase') not in ('focus', 'paused')):
                     self.feedback('Timer changed', 'Switch cancelled.')
                     return
                 if select.get_active_id() is None:
@@ -2597,6 +2698,7 @@ class DashboardWindow(Gtk.Window):
             self.active_note_entry.grab_focus()
             return
         self._step_start = self.app.state['start']
+        self._step_work_id = self.app.state.get('work_id')
         self._step_original = self.app.state.get('carry_note', '')
         cue = self.app.cue()
         suggestion = worklog.smaller_step(cue)
@@ -2770,6 +2872,7 @@ class DashboardWindow(Gtk.Window):
             return
         state = self.app.state
         if (state.get('phase') not in ('focus', 'paused') or state['start'] != self._step_start
+                or state.get('work_id') != self._step_work_id
                 or state.get('carry_note', '') != self._step_original):
             self.feedback('Step changed', 'Kept the latest step. Cancel to start again.')
             return
@@ -2824,6 +2927,7 @@ class DashboardWindow(Gtk.Window):
         """Return the saved local time, or None if cleared or cancelled."""
         saved = None
         now = dt.datetime.now()
+        open_state = (self.app.state.get('work_id'), self.app.state.get('start'), self.app.state.get('phase'))
         current = worklog.pending_for(self.app.db, item['id']) if item else None
         selected = suggested or (dt.datetime.fromtimestamp(current['due']) if current else
                     (now + dt.timedelta(minutes=30)).replace(second=0, microsecond=0))
@@ -2888,7 +2992,7 @@ class DashboardWindow(Gtk.Window):
         automatic = Gtk.CheckButton(label='Start focus automatically',
                                     active=bool(current and current['automatic']))
         duration = Gtk.SpinButton.new_with_range(1, core.MAX_FOCUS_MINUTES, 1)
-        duration.set_value((current and current['minutes']) or self.selected_minutes)
+        duration.set_value((current and current['minutes']) or self._ordinary_minutes())
         duration.get_accessible().set_name('Reminder focus minutes')
         line = Gtk.Box(spacing=8)
         line.add(Gtk.Label(label='Focus minutes'))
@@ -2934,6 +3038,10 @@ class DashboardWindow(Gtk.Window):
                     if wid and worklog.pending_for(self.app.db, wid) != current:
                         self.feedback('Reminder changed', 'Kept the newer reminder.')
                         return
+                    now_state = (self.app.state.get('work_id'), self.app.state.get('start'), self.app.state.get('phase'))
+                    if from_focus and now_state != open_state:
+                        self.feedback('Timer changed', 'Reminder was not saved.')
+                        return
                     if wid is None:
                         wid = worklog.create(self.app.db, name, self.selected_profile, source='plan',
                                              action=self.first_entry.get_text().strip() if from_focus else '',
@@ -2959,6 +3067,9 @@ class DashboardWindow(Gtk.Window):
         if plan and not tomorrow:
             return self._reminder_dialog(item)
         target_day = dt.date.today() + dt.timedelta(days=1)
+        open_state = (self.app.state.get('work_id'), self.app.state.get('start'), self.app.state.get('phase'))
+        plan_minutes = self._ordinary_minutes()
+        pending = worklog.pending_for(self.app.db, item['id']) if (plan and item) else None
         title = 'Plan tomorrow' if plan else ('Edit work' if item else 'Log work')
         dlg = Gtk.Dialog(title=title, transient_for=self, modal=True)
         dlg.set_default_size(480, -1)
@@ -3042,10 +3153,17 @@ class DashboardWindow(Gtk.Window):
         action = field('Next action', Gtk.Entry(text=initial), extras)
         pin = field('Pinned work · absolute path or web link', Gtk.Entry(text=item['resource'] if item else ''), extras)
         if plan:
+            if pending:
+                at = dt.datetime.fromtimestamp(pending['due']).strftime('%a %d %b, %H:%M')
+                kind_label = 'Automatic' if pending['automatic'] else 'Reminder'
+                dur_label = f" · {pending['minutes']} min" if pending.get('minutes') else ''
+                existing = styled(Gtk.Label(
+                    label=f'Existing reminder · {at} · {kind_label}{dur_label}\nSaving a new date and time replaces it.',
+                    xalign=0, wrap=True, max_width_chars=48), 'fd-note-box')
+                area.pack_start(existing, False, False, 0)
             day = field('Reminder date', DatePicker(target_day.isoformat(), optional=True))
             when = field('Reminder time', TimePicker('09:30', optional=True, activates_default=True))
-            pending = worklog.pending_for(self.app.db, item['id']) if item else None
-            auto = Gtk.CheckButton(label=f'Start {self.selected_minutes} min automatically', active=bool(pending and pending['automatic']))
+            auto = Gtk.CheckButton(label=f'Start {plan_minutes} min automatically', active=False)
             area.pack_start(auto, False, False, 0)
         error = Gtk.Label(xalign=0, wrap=True)
         area.pack_start(error, False, False, 0)
@@ -3083,6 +3201,19 @@ class DashboardWindow(Gtk.Window):
                 continue
             cid_val = academics_ui.selected_course_id(course_choice) if has_courses or (item and item.get('course_id')) else None
             kind_val = kind_choice.get_active_id() or ''
+            now_state = (self.app.state.get('work_id'), self.app.state.get('start'), self.app.state.get('phase'))
+            if item:
+                current_item = worklog.get(self.app.db, item['id'])
+                if (not current_item or current_item['archived']
+                        or (plan and (current_item['outcome'] == 'Done' or current_item['waiting_on']))):
+                    self.feedback('Task changed', 'Changes were not saved.')
+                    break
+                if plan and planned and worklog.pending_for(self.app.db, item['id']) != pending:
+                    self.feedback('Reminder changed', 'Kept the newer reminder.')
+                    break
+            if (from_focus or open_state[2] is not None) and now_state != open_state:
+                self.feedback('Timer changed', 'Changes were not saved.')
+                break
             wid = item['id'] if item else worklog.create(self.app.db, name, self.selected_profile,
                                                          'plan' if plan else 'manual log',
                                                          course_id=cid_val, kind=kind_val, due_at=due_at_val)
@@ -3109,7 +3240,7 @@ class DashboardWindow(Gtk.Window):
                 else:
                     self.app.update_work(wid, **updates)
                 if plan and planned:
-                    worklog.book(self.app.db, wid, planned, auto.get_active(), minutes=self.selected_minutes)
+                    worklog.book(self.app.db, wid, planned, auto.get_active(), minutes=plan_minutes)
                     self.app.refresh_dashboard()
             except (ValueError, OSError) as exc:
                 error.set_text(str(exc))
@@ -3118,7 +3249,7 @@ class DashboardWindow(Gtk.Window):
                 self.app.resume_id = wid
             if not self.app.state and (from_focus or wid == self.selected_work):
                 self._select_work(None if updates.get('outcome') == 'Done' else worklog.get(self.app.db, wid))
-            if self.app.state.get('phase') == 'break' and wid == self._work_id():
+            if open_state[2] == 'break' and now_state == open_state and wid == self._work_id():
                 self._saved_note = updates['action']
                 self.break_note.set_text(self._saved_note)
             break
@@ -3134,7 +3265,7 @@ class DashboardWindow(Gtk.Window):
             text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
             status = item['outcome'] or 'Open'
             if item['decision'] in ('planned', 'snoozed') and not item['outcome']:
-                status = 'Planned'
+                status = 'Upcoming' if (item.get('reminder_due') or 0) > time.time() else 'Planned'
             label = Gtk.Label(label=f"{status}   ·   {item['task']}", xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=48)
             text.pack_start(label, False, False, 0)
             lines = []
@@ -3185,7 +3316,7 @@ class DashboardWindow(Gtk.Window):
             )
             if not item['archived'] and status != 'Done' and not item.get('waiting_on') and not self.app.state and study_ready:
                 if not history and not item['routine'] and (
-                        item['decision'] not in worklog.PENDING_DECISIONS or item['reminder_due'] <= time.time()):
+                        item['decision'] not in worklog.PENDING_DECISIONS or (item.get('reminder_due') or 0) <= time.time()):
                     tomorrow = make_button('Tomorrow', lambda w=item: self._work_dialog(
                         w, plan=True, tomorrow=True), 'fd-mini')
                     tomorrow.set_tooltip_text('Set the first action and a reminder for tomorrow')
@@ -3364,6 +3495,7 @@ class DashboardWindow(Gtk.Window):
         self._suggestion_candidates = []
         self._next_up_controls = {}
         self.class_banner = styled(Gtk.Box(spacing=8), 'fd-dayline')
+        day_items = None
         if not self.app.state:
             now_dt = dt.datetime.now()
             fw, notice = planning.manual_window(self.app.db, now_dt, self.app.cfg)
@@ -3394,7 +3526,7 @@ class DashboardWindow(Gtk.Window):
                                                             'fd-mini'), False, False, 0)
                 if fit_mins is not None:
                     self.class_banner.pack_end(
-                        make_button(f'Fit · {fit_mins}m', lambda m=fit_mins: self._set_duration(m), 'fd-mini'),
+                        make_button(f'Fit · {fit_mins}m', lambda m=fit_mins: self._apply_temporary_fit(m), 'fd-mini'),
                         False, False, 0,
                     )
             if parts:
@@ -3468,6 +3600,23 @@ class DashboardWindow(Gtk.Window):
                 text = ('Today’s targets are complete.' if due and all(g['met'] for g in due)
                         else 'No tasks ready. Press Ctrl+N to capture a result.')
                 self.next_up_box.pack_start(goal_ui.label(text), False, False, 0)
+            now_ts = int(now_dt.timestamp())
+            day_items = [w for w in worklog.list_work(
+                self.app.db, int(dt.datetime.combine(now_dt.date(), dt.time.min).timestamp()),
+                today=now_dt.date().isoformat()) if not w['archived']]
+            future_reminders = sorted(
+                (w for w in day_items if w['decision'] in ('planned', 'snoozed')
+                 and (w.get('reminder_due') or 0) > now_ts
+                 and w['outcome'] != 'Done' and not (w.get('waiting_on') or '').strip()),
+                key=lambda w: w['reminder_due'],
+            )
+            for rem in future_reminders[:2]:
+                clock = dt.datetime.fromtimestamp(rem['reminder_due']).strftime('%H:%M')
+                mode = 'Auto' if rem.get('automatic') else 'Reminder'
+                self.next_up_box.pack_start(
+                    goal_ui.label(f"Upcoming · {clock} · {rem['task']} · {mode}", 'fd-muted'),
+                    False, False, 0,
+                )
         self.next_up_box.set_visible(bool(self.next_up_box.get_children()))
         if self.next_up_box.get_visible():
             self.next_up_box.show_all()
@@ -3503,9 +3652,12 @@ class DashboardWindow(Gtk.Window):
         else:
             self.waiting_expand.set_expanded(False)
             self.waiting_expand.set_visible(False)
-        start = int(dt.datetime.combine(dt.date.today(), dt.time.min).timestamp())
-        items = [w for w in worklog.list_work(self.app.db, start, today=dt.date.today().isoformat())
-                 if not w['archived']]
+        if day_items is not None:
+            items = list(day_items)
+        else:
+            start = int(dt.datetime.combine(dt.date.today(), dt.time.min).timestamp())
+            items = [w for w in worklog.list_work(self.app.db, start, today=dt.date.today().isoformat())
+                     if not w['archived']]
         done = sum(w['outcome'] == 'Done' for w in items)
         self.today_summary_label.set_text(f'Today   ·   {done} done' if items else 'Today')
         self.log_expand.set_label(f'Today’s log · {done} done' if done else 'Today’s log · Record offline work')
@@ -4371,6 +4523,9 @@ class DashboardWindow(Gtk.Window):
         self.radar_card.show_all()
 
     def _edit_session_dialog(self, sess):
+        orig = self.app.db.execute(
+            'SELECT work_id, outcome, note, result FROM sessions WHERE start=?', (sess['start'],)
+        ).fetchone()
         dlg = Gtk.Dialog(title='Edit session log', transient_for=self, modal=True)
         dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
         dlg.get_style_context().add_class('fd-root')
@@ -4400,6 +4555,13 @@ class DashboardWindow(Gtk.Window):
 
         dlg.show_all()
         if dlg.run() == Gtk.ResponseType.OK:
+            current = self.app.db.execute(
+                'SELECT work_id, outcome, note, result FROM sessions WHERE start=?', (sess['start'],)
+            ).fetchone()
+            if orig is None or current != orig:
+                self.feedback('Session changed', 'Kept the newer session record.')
+                dlg.destroy()
+                return
             selected = outcome_cb.get_active_text() if outcome_cb.get_active() else ''
             self.record_outcome(
                 sess['start'],

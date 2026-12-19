@@ -409,3 +409,30 @@ class WorkLogTests(unittest.TestCase):
         self.assertEqual([i['work_id'] for i in manual], [alpha, zebra])
         auto = worklog.next_up(self.db, now=now, limit=3, ready_only=True, respect_order=False, break_minutes=0)
         self.assertEqual([i['title'] for i in auto], ['Earlier', 'Zebra', 'Alpha'])
+
+    def test_due_commitment_priority_and_exclusions(self):
+        now = dt.datetime(2026, 12, 19, 10, 0)
+        now_ts = int(now.timestamp())
+        # Future reminder is excluded until due.
+        future = worklog.create(self.db, 'Future', 'research', now=now_ts)
+        worklog.book(self.db, future, now_ts + 1800, False)
+        self.assertIsNone(worklog.due_commitment(self.db, now))
+
+        # Earliest due pending reminder wins over later due reminders.
+        late = worklog.create(self.db, 'Late due', 'research', now=now_ts)
+        worklog.book(self.db, late, now_ts - 60, False)
+        early = worklog.create(self.db, 'Early due', 'research', now=now_ts)
+        worklog.book(self.db, early, now_ts - 600, False)
+        self.assertEqual(worklog.due_commitment(self.db, now)['id'], early)
+
+        # Waiting, archived, done, and archived-course tasks are excluded.
+        worklog.update(self.db, early, waiting_on='TA')
+        self.assertEqual(worklog.due_commitment(self.db, now)['id'], late)
+        cid = academics.save_course(self.db, 'Old Course', code='OC 101', today=now.date())
+        course_task = worklog.create(self.db, 'Course due', 'research', course_id=cid, now=now_ts)
+        worklog.book(self.db, course_task, now_ts - 900, False)
+        self.assertEqual(worklog.due_commitment(self.db, now)['id'], course_task)
+        academics.archive_course(self.db, cid, True)
+        self.assertEqual(worklog.due_commitment(self.db, now)['id'], late)
+        worklog.update(self.db, late, archived=True)
+        self.assertIsNone(worklog.due_commitment(self.db, now))

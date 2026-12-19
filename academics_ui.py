@@ -1011,10 +1011,15 @@ class CoursesPage(Gtk.ScrolledWindow):
             top.pack_end(button('+ Add class', lambda x=c: self._add_slot_for(x), 'fd-plain'), False, False, 0)
             if not self.app.state:
                 nxt = c['topic_summary']['next_topic']
-                cap = f"Study · {nxt['title'][:18]}…" if nxt and len(nxt['title']) > 18 else (
-                    f"Study · {nxt['title']}" if nxt else 'Start 10 min'
+                mins = self.win.selected_minutes if nxt else 10
+                mode = 'Closed work' if self.win.selected_profile == 'closed' else 'Research'
+                cap = f"Study · {nxt['title'][:18]}… · {mins}m" if nxt and len(nxt['title']) > 18 else (
+                    f"Study · {nxt['title']} · {mins}m" if nxt else 'Start 10 min'
                 )
-                top.pack_end(button(cap, lambda x=c, t=nxt: self._start_study(x, t), 'fd-pill-active'), False, False, 0)
+                study_btn = button(cap, lambda x=c, t=nxt: self._start_study(x, t), 'fd-pill-active')
+                step = f"Review {nxt['title']}" if nxt else f"Open latest lecture notes for {c['short']}"
+                study_btn.set_tooltip_text(f"{c['short']} · {step} · {mode} · {mins} min")
+                top.pack_end(study_btn, False, False, 0)
         if c['resource']:
             top.pack_end(button('Open work', lambda r=c['resource']: self._open_uri(r), 'fd-plain'), False, False, 0)
         card.pack_start(top, False, False, 0)
@@ -1142,7 +1147,10 @@ class CoursesPage(Gtk.ScrolledWindow):
             row.pack_start(st_btn, False, False, 0)
             row.pack_start(label(t['title'], 'fd-goal-line' if t['status'] == 'in_class' else 'fd-muted'), True, True, 0)
             if not self.app.state and not course['archived']:
-                row.pack_end(button('Start 10m', lambda c=course, top=t: self._start_study(c, top, minutes=10), 'fd-mini'), False, False, 0)
+                mode = 'Closed work' if self.win.selected_profile == 'closed' else 'Research'
+                topic_btn = button('Start 10m', lambda c=course, top=t: self._start_study(c, top, minutes=10), 'fd-mini')
+                topic_btn.set_tooltip_text(f"{course['short']} · {t['title']} · Review {t['title']} · {mode} · 10 min")
+                row.pack_end(topic_btn, False, False, 0)
             row.pack_end(button('×', lambda tid=t['id']: self._delete_topic(tid), 'fd-mini'), False, False, 0)
             box.add(row)
         expander.add(box)
