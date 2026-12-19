@@ -985,3 +985,282 @@ def today_tasks_view(db, day, cfg, now=None, state=None, *, query='', course_id=
         totals=view['totals'],
         has_conflict=view['totals']['has_conflict'],
     )
+
+
+def _format_minutes_label(minutes):
+    """Compact human duration for dashboard summaries, e.g. '35 min', '2 h', '1 h 30 min'."""
+    minutes = max(0, int(minutes))
+    hours, rem = divmod(minutes, 60)
+    if hours and rem:
+        return f'{hours} h {rem} min'
+    if hours:
+        return f'{hours} h'
+    return f'{rem} min'
+
+
+def _eligible_work_row(item):
+    return bool(
+        item
+        and not item.get('archived')
+        and not item.get('trashed_at')
+        and item.get('outcome') != 'Done'
+        and not (item.get('waiting_on') or '').strip()
+    )
+
+
+def _dashboard_summary_label(totals):
+    logged_min = int(totals.get('logged_seconds', 0) // 60)
+    target_min = int(totals.get('target_minutes', 0) or 0)
+    text = f'Logged {_format_minutes_label(logged_min)}'
+    if target_min > 0:
+        text += f' / Target {_format_minutes_label(target_min)}'
+    if totals.get('has_conflict'):
+        text += ' · Overlaps'
+    return text
+
+
+def _verified_open_until(day, now, view):
+    """Return verified gap end info only when `now` sits in an open Day gap."""
+    for row in view['rows']:
+        if row['kind'] in ('class', 'fixed', 'meal', 'sleep', 'break'):
+            if row['start'] <= now < row['end']:
+                return None
+        elif row['kind'] == 'focus' and not row.get('needs_review') and row['start'] <= now < row['end']:
+            return None
+    if not view['gaps']:
+        return None
+    gap_start, gap_end = view['gaps'][0]
+    # open_times rounds today's cursor up to the next 5-minute mark.
+    if (gap_start - now).total_seconds() > 300 or gap_end <= now:
+        return None
+    end_text = '24:00' if gap_end.date() > day and gap_end.time() == dt.time(0, 0) else f'{gap_end:%H:%M}'
+    return dict(
+        start=gap_start,
+        end=gap_end,
+        end_text=end_text,
+        minutes=max(0, int((gap_end - now).total_seconds() // 60)),
+    )
+
+
+def focus_dashboard_view(db, cfg, now=None, state=None, *, recovered_id=None, resume_id=None,
+                         ready_queue=None, view=None, future_limit=2):
+    """GTK-free projection for the idle Focus dashboard (Ticket E).
+
+    Reuses C's `day_view` with zero writes and never invokes the 7-day planner.
+    Excludes the featured event from `later_rows` by stable row ID, never title.
+    """
+    now = now or dt.datetime.now()
+    day = now.date()
+    if view is None:
+        view = day_view(db, day, cfg, now, state, include_deadlines=False)
+
+    focus_rows = [r for r in view['rows'] if r['kind'] == 'focus']
+    needs_review = sorted(
+        (r for r in focus_rows if r.get('needs_review')),
+        key=lambda r: (r['start'], r['id']),
+    )
+
+    due_rows = []
+    future_focus_rows = []
+    for r in focus_rows:
+        if r.get('needs_review') or r.get('continued'):
+            continue
+        work = r.get('work')
+        if work is not None and not _eligible_work_row(work):
+            continue
+        if r['start'] <= now < r['end']:
+            due_rows.append(r)
+        elif r['start'] > now:
+            future_focus_rows.append(r)
+    due_rows.sort(key=lambda r: (r['start'], not r['automatic'], r['id']))
+    future_focus_rows.sort(key=lambda r: (r['start'], r['id']))
+
+    protected_now = None
+    for r in view['rows']:
+        if r['kind'] in ('class', 'fixed', 'meal', 'sleep', 'break') and r['start'] <= now < r['end']:
+            protected_now = dict(
+                id=r['id'],
+                kind=r['kind'],
+                label=r['label'],
+                title=r['title'],
+                start=r['start'],
+                end=r['end'],
+                end_text=r['end_text'],
+                range_text=r['range_text'],
+                event=r['event'],
+            )
+            break
+
+    recovered_item = None
+    if recovered_id is not None:
+        item = worklog.get(db, recovered_id)
+        if _eligible_work_row(item):
+            recovered_item = item
+
+    if ready_queue is None:
+        ready_queue = []
+
+    resume_item = None
+    if resume_id is not None and not recovered_item:
+        item = worklog.get(db, resume_id)
+        if _eligible_work_row(item):
+            resume_item = item
+
+    open_until = _verified_open_until(day, now, view)
+
+    # Priority (E2): due commitment > recovery/resume > eligible Next Up > future booking > empty.
+    featured = None
+    if due_rows:
+        row = due_rows[0]
+        featured = dict(
+            kind='due_booking',
+            key=row['id'],
+            eyebrow='AUTO-START NOW' if row['automatic'] else 'REMINDER NOW',
+            title=row['title'],
+            action=((row.get('work') or {}).get('action') or '').strip(),
+            checkpoint=((row.get('work') or {}).get('result') or '').strip(),
+            course_label=((row.get('work') or {}).get('course_code') or (row.get('work') or {}).get('course_name') or '').strip(),
+            profile=((row.get('event') or {}).get('appointment') or {}).get('profile')
+                    or ((row.get('event') or {}).get('slot') or {}).get('profile')
+                    or ((row.get('work') or {}).get('profile') or cfg.get('profile', 'research')),
+            duration_minutes=row['duration_minutes'],
+            window_text=f"{row['range_text']} · {_format_minutes_label(row['duration_minutes'])}",
+            automatic=row['automatic'],
+            needs_review=False,
+            is_future=False,
+            work_id=row.get('work_id'),
+            work=row.get('work'),
+            event=row['event'],
+            row=row,
+            candidate=None,
+            day=day,
+        )
+    elif recovered_item:
+        featured = dict(
+            kind='recovery',
+            key=f"task:{recovered_item['id']}",
+            eyebrow='INTERRUPTED',
+            title=recovered_item['task'],
+            action=(recovered_item.get('action') or '').strip(),
+            checkpoint=(recovered_item.get('result') or '').strip(),
+            course_label='',
+            profile=recovered_item.get('profile') or cfg.get('profile', 'research'),
+            duration_minutes=None,
+            window_text=(f"Open until {open_until['end_text']}" if open_until else ''),
+            automatic=False,
+            needs_review=False,
+            is_future=False,
+            work_id=recovered_item['id'],
+            work=recovered_item,
+            event=None,
+            row=None,
+            candidate=None,
+            day=day,
+        )
+    elif ready_queue:
+        cand = ready_queue[0]
+        featured = dict(
+            kind='ready_next',
+            key=f"candidate:{worklog.candidate_key(cand)}",
+            eyebrow='SUGGESTED NEXT',
+            title=cand['title'],
+            action=(cand.get('action') or '').strip(),
+            checkpoint='',
+            course_label=(cand.get('course_code') or cand.get('course_name') or '').strip(),
+            profile=cand.get('profile') or cfg.get('profile', 'research'),
+            duration_minutes=None,
+            window_text=(f"Open until {open_until['end_text']}" if open_until else ''),
+            automatic=False,
+            needs_review=False,
+            is_future=False,
+            work_id=cand.get('work_id'),
+            work=None,
+            event=None,
+            row=None,
+            candidate=cand,
+            day=day,
+        )
+    elif resume_item:
+        featured = dict(
+            kind='recovery',
+            key=f"task:{resume_item['id']}",
+            eyebrow='RESUME',
+            title=resume_item['task'],
+            action=(resume_item.get('action') or '').strip(),
+            checkpoint=(resume_item.get('result') or '').strip(),
+            course_label='',
+            profile=resume_item.get('profile') or cfg.get('profile', 'research'),
+            duration_minutes=None,
+            window_text=(f"Open until {open_until['end_text']}" if open_until else ''),
+            automatic=False,
+            needs_review=False,
+            is_future=False,
+            work_id=resume_item['id'],
+            work=resume_item,
+            event=None,
+            row=None,
+            candidate=None,
+            day=day,
+        )
+    elif future_focus_rows:
+        row = future_focus_rows[0]
+        featured = dict(
+            kind='future_booking',
+            key=row['id'],
+            eyebrow=f"NEXT AT {row['start_text']}",
+            title=row['title'],
+            action=((row.get('work') or {}).get('action') or '').strip(),
+            checkpoint=((row.get('work') or {}).get('result') or '').strip(),
+            course_label=((row.get('work') or {}).get('course_code') or (row.get('work') or {}).get('course_name') or '').strip(),
+            profile=((row.get('event') or {}).get('appointment') or {}).get('profile')
+                    or ((row.get('event') or {}).get('slot') or {}).get('profile')
+                    or ((row.get('work') or {}).get('profile') or cfg.get('profile', 'research')),
+            duration_minutes=row['duration_minutes'],
+            window_text=f"{row['range_text']} · {_format_minutes_label(row['duration_minutes'])}",
+            automatic=row['automatic'],
+            needs_review=False,
+            is_future=True,
+            work_id=row.get('work_id'),
+            work=row.get('work'),
+            event=row['event'],
+            row=row,
+            candidate=None,
+            day=day,
+        )
+
+    featured_key = featured['key'] if featured and featured['kind'] in ('due_booking', 'future_booking') else None
+    protected_key = protected_now['id'] if protected_now else None
+
+    upcoming_all = [
+        r for r in view['rows']
+        if r['kind'] in ('focus', 'class', 'fixed', 'meal', 'sleep', 'break')
+        and not r.get('needs_review')
+        and r['end'] > now
+        and r['id'] != featured_key
+        and r['id'] != protected_key
+        and not (r['kind'] == 'focus' and r.get('work') is not None and not _eligible_work_row(r.get('work')))
+    ]
+    upcoming_all.sort(key=lambda r: (r['start'], r['id']))
+    later_rows = upcoming_all[:max(0, future_limit)]
+    more_count = max(0, len(upcoming_all) - len(later_rows))
+
+    has_commitments = any(r['kind'] in ('focus', 'class', 'fixed') for r in upcoming_all)
+    return dict(
+        day=day,
+        now=now,
+        date_label=f'Today · {now:%a} {now.day} {now:%b}',
+        clock_label=f'{now:%H:%M}',
+        totals=view['totals'],
+        summary_label=_dashboard_summary_label(view['totals']),
+        featured=featured,
+        due_rows=due_rows,
+        simultaneous_due=due_rows if len(due_rows) > 1 else [],
+        needs_review=needs_review,
+        protected_now=protected_now,
+        open_until=open_until,
+        later_rows=later_rows,
+        more_count=more_count,
+        future_reminders=future_focus_rows,
+        has_conflict=view['totals']['has_conflict'],
+        empty_day=bool(featured is None and not has_commitments and not needs_review),
+    )
