@@ -22,8 +22,11 @@ MAX_FOCUS_MINUTES = 360
 MAX_BREAK_MINUTES = 120
 BREAK_THRESHOLD_MINUTES = 10
 
+THEMES = ('system', 'light', 'dark')
+
 BASE = {
     'profile': 'research',
+    'theme': 'system',
     'minutes': 25,
     'break_minutes': 5,
     'idle_minutes': 3,
@@ -122,8 +125,17 @@ def read(path, default=None):
         return copy.deepcopy(default)
 
 
+def normalize_theme(value):
+    if isinstance(value, str):
+        norm = value.strip().lower()
+        if norm in THEMES:
+            return norm
+    return 'system'
+
+
 def validate_config(raw):
     c = BASE | raw
+    c['theme'] = normalize_theme(c.get('theme'))
     academics.meal_windows(c['meals'])
     routines.validate(c['routine'])
     if c['profile'] not in ('research', 'closed') or any(

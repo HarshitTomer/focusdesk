@@ -226,6 +226,45 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(recent['blocked_count'], 1)
         self.assertEqual(recent['top_stuck_tasks'], [('Task D', 1)])
 
+    def test_theme_defaults_normalization_and_no_rewrite(self):
+        self.assertEqual(core.BASE['theme'], 'system')
+        self.assertEqual(core.config(self.conf)['theme'], 'system')
+
+        settings_path = self.conf / 'settings.json'
+        for raw_val, expected in (
+            ('system', 'system'),
+            ('light', 'light'),
+            ('dark', 'dark'),
+            ('  DARK  ', 'dark'),
+            ('Light', 'light'),
+            ('sepia', 'system'),
+            ('', 'system'),
+            (None, 'system'),
+            (True, 'system'),
+            (123, 'system'),
+            (['dark'], 'system'),
+            ({'mode': 'dark'}, 'system'),
+        ):
+            payload = dict(core.BASE, theme=raw_val, minutes=42, blocked_sites=['example.com'])
+            core.write(settings_path, payload)
+            before_text = settings_path.read_text()
+            cfg = core.config(self.conf)
+            self.assertEqual(cfg['theme'], expected)
+            self.assertEqual(cfg['minutes'], 42)
+            self.assertEqual(cfg['blocked_sites'], ['example.com'])
+            self.assertTrue(cfg['schedule'][0]['enabled'])
+            self.assertEqual(settings_path.read_text(), before_text)
+
+        # Missing theme key falls back cleanly without rewriting the file
+        no_theme = dict(core.BASE, minutes=33)
+        no_theme.pop('theme', None)
+        core.write(settings_path, no_theme)
+        before_text = settings_path.read_text()
+        cfg = core.config(self.conf)
+        self.assertEqual(cfg['theme'], 'system')
+        self.assertEqual(cfg['minutes'], 33)
+        self.assertEqual(settings_path.read_text(), before_text)
+
 
 if __name__ == '__main__':
     unittest.main()
