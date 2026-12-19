@@ -184,7 +184,7 @@ Chrome pairing and the [optional REST service](docs/remote-planner.md) share one
 - [ ] Verify the intended web client supports top-level Chrome extension messaging, secure credential storage, persistent instructions and scheduled execution. Give the client the guide once and check that it can fetch live context. A chat-only client needs an adapter.
 - [ ] Pair a disposable client in Chrome, create a 30-minute CP reminder, retry after a disconnect, then verify it appears once in Day and still fires with Chrome closed. Record the outcome, reconnect and adapt the next exercise. Check skipped reminders, revocation and recovery from Trash.
 - [ ] Test conflicting edits from two clients and a person. Consider adding planner attribution, changes that can be undone, optional enforcement per goal and automatic replanning only if the pilot shows a benefit.
-- [ ] Keep calendar ownership in Muse. Focusdesk handles local bookings, timers and progress. Reuse the same operations for Dot. Verify Funnel from the actual cloud client, including vault entry, read-only access, one approved write, replay, revocation and a scheduled run with Chrome closed. Keep MCP and cloud storage deferred.
+- [ ] Keep calendar ownership in Muse. Focusdesk handles local bookings, timers and progress. Reuse the same operations for Dot. Verify private Serve from the actual cloud client, including vault entry, read-only access, one approved write, replay, revocation and a scheduled run with Chrome closed. Keep MCP and cloud storage deferred.
 
 ### Is the guidance useful?
 

@@ -4,7 +4,7 @@ if [[ $(id -u) == 0 ]]; then echo 'Run as the desktop user.'; exit 1; fi
 configdir="${XDG_CONFIG_HOME:-$HOME/.config}"
 datadir="${XDG_DATA_HOME:-$HOME/.local/share}"
 if systemctl --user is-enabled --quiet focusdesk-api.service 2>/dev/null && command -v tailscale >/dev/null; then
-    echo "Check for a public Funnel first. Run bash setup-planner.sh off before uninstalling." >&2
+    echo "Check for a Serve or Funnel route first. Run bash setup-planner.sh off before uninstalling." >&2
     exit 1
 fi
 systemctl --user disable --now focusdesk-api.service || true

@@ -32,7 +32,7 @@ PY
         fi
         sleep 1
     done
-    die "Check journalctl --user -u $unit and port 48271. No Funnel created."
+    die "Check journalctl --user -u $unit and port 48271. Check existing Tailscale routes separately."
 }
 
 install_tailscale() {
@@ -64,54 +64,80 @@ install_tailscale() {
     fi
 }
 
-# Never reset another service or change a pre-existing shared HTTPS listener.
+# Accept only an empty configuration or our dedicated HTTPS listener. Refuse
+# ambiguous configurations, including another public path to the same backend.
 route_state() {
     sudo tailscale serve status --json | /usr/bin/python3 -c '
-import json,sys
-cfg=json.load(sys.stdin) or {}
+import json, sys
+cfg = json.load(sys.stdin) or {}
+web = cfg.get("Web") or {}
+tcp = cfg.get("TCP") or {}
+public = cfg.get("AllowFunnel") or {}
+host = next(iter(web), "")
+routes = web.get(host, {}).get("Handlers", {})
 if not any(cfg.values()):
     print("empty")
+elif (len(web) == 1 and host.endswith(":443")
+      and list(tcp) == ["443"] and tcp["443"].get("HTTPS") is True
+      and not cfg.get("Foreground") and not cfg.get("Services")
+      and not set(public) - {host}
+      and list(routes) == ["/"] and routes["/"].get("Proxy", "").rstrip("/") == sys.argv[1]):
+    print("funnel" if public.get(host) else "serve")
+elif "48271" in json.dumps(cfg):
+    print("shared")
 else:
-    web=cfg.get("Web") or {}
-    host=next(iter(web), "")
-    routes=web.get(host, {}).get("Handlers", {})
-    own=(len(web)==1 and host.endswith(":443") and cfg.get("AllowFunnel",{}).get(host)
-         and list(routes)==["/"] and routes["/"].get("Proxy","").rstrip("/")==sys.argv[1])
-    print("ours" if own else "other")
+    print("other")
 ' "$target"
+}
+
+configure_route() {
+    local mode=$1 state
+    state=$(route_state)
+    case "$state" in
+        "$mode") echo "Focusdesk $mode already configured." ;;
+        empty|serve|funnel)
+            # Tailscale updates the handler and AllowFunnel together. Never
+            # reset the tailnet configuration or fall back to public access.
+            sudo tailscale "$mode" --bg --https=443 "$target"
+            ;;
+        *) die "Check sudo tailscale serve status. Existing routes left unchanged." ;;
+    esac
+    state=$(route_state)
+    [[ $state == "$mode" ]] || die "Could not verify $mode. The route may still be public. Check sudo tailscale serve status."
+    sudo tailscale serve status
+    if [[ $mode == serve ]]; then
+        echo "Verified private Serve on HTTPS 443. Funnel is off. REST key unchanged."
+    fi
 }
 
 case "${1:-}" in
     local) enable_local ;;
-    funnel)
-        echo "This publishes the authenticated planner API on the public internet until turned off."
+    serve|funnel)
+        if [[ $1 == funnel ]]; then
+            echo "This publishes the authenticated planner API on the public internet until turned off."
+            read -r -p 'Type publish to continue: ' answer
+            [[ $answer == publish ]] || exit 1
+        fi
         echo "Reserve port 48271 for Focusdesk even when logged out. Use only on a trusted single-user machine."
-        read -r -p 'Type publish to continue: ' answer
-        [[ $answer == publish ]] || exit 1
         enable_local
         install_tailscale
-        state=$(route_state)
-        case "$state" in
-            empty) sudo tailscale funnel --bg --https=443 "$target" ;;
-            ours) echo "Focusdesk Funnel already configured." ;;
-            *) die "Check tailscale serve status. No routes changed." ;;
-        esac
-        sudo tailscale funnel status
+        configure_route "$1"
         ;;
     off)
         if command -v tailscale >/dev/null; then
             state=$(route_state)
             case "$state" in
-                ours) sudo tailscale funnel --bg --https=443 "$target" off ;;
-                empty) ;;
-                *) if sudo tailscale serve status --json | grep -q '48271'; then
-                       die "Inspect tailscale serve status and remove only the Focusdesk route first."
-                   fi ;;
-
+                serve|funnel)
+                    sudo tailscale "$state" --bg --https=443 "$target" off
+                    state=$(route_state)
+                    [[ $state == empty ]] || die "Verify removal with sudo tailscale serve status."
+                    ;;
+                empty|other) ;;
+                *) die "Inspect sudo tailscale serve status and remove only the Focusdesk route first." ;;
             esac
         fi
         systemctl --user disable --now "$unit"
         echo "Revoke the REST key in Focusdesk Settings too."
         ;;
-    *) die "Usage: bash setup-planner.sh local|funnel|off" ;;
+    *) die "Usage: bash setup-planner.sh local|serve|funnel|off" ;;
 esac
