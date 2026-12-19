@@ -26,7 +26,7 @@ def _coerce_now(now):
     return dt.datetime.fromtimestamp(now)
 
 
-def _elapsed_sessions(db, lower_ts, upper_ts):
+def elapsed_sessions(db, lower_ts, upper_ts):
     """Yield (work_id, course_id, profile, seconds) clipped to [lower_ts, upper_ts)."""
     if lower_ts is not None and lower_ts >= upper_ts:
         return
@@ -506,7 +506,7 @@ def weekly_review(db, now=None):
 
     course_seconds = defaultdict(int)
     research_seconds = 0
-    for _, cid, profile, sec in _elapsed_sessions(db, week_start_ts, now_ts):
+    for _, cid, profile, sec in elapsed_sessions(db, week_start_ts, now_ts):
         if cid is not None:
             course_seconds[cid] += sec
         if profile == 'research':

@@ -1,4 +1,5 @@
 """A day's commitments, quiet routines, free time and actual focus history."""
+from contextlib import nullcontext
 import datetime as dt
 
 import academics
@@ -20,7 +21,8 @@ def blocks_on(db, day):
         ORDER BY clock,id""", (day.isoformat(),) * 3 + (str(day.weekday()), day.isoformat()))
 
 
-def save_block(db, day, title, clock, minutes, kind, weekdays=(), profile='research', goal_id=None):
+def save_block(db, day, title, clock, minutes, kind, weekdays=(), profile='research', goal_id=None,
+               *, planner_owned=False, commit=True):
     """A series edit applies from the selected date forward, preserving earlier days."""
     title = title.strip()
     if not title or kind not in ('fixed', 'break', 'focus') or profile not in ('research', 'closed'):
@@ -33,10 +35,10 @@ def save_block(db, day, title, clock, minutes, kind, weekdays=(), profile='resea
     if goal_id and (kind != 'focus' or not goals.current(goals.get(db, goal_id) or {'archived': True}, day)):
         raise ValueError('Choose a current goal.')
     days = ''.join(map(str, sorted(set(weekdays))))
-    with db:
-        block_id = db.execute("""INSERT INTO day_blocks(first_day,weekdays,clock,minutes,title,kind,profile,goal_id)
-                       VALUES(?,?,?,?,?,?,?,?)""",
-                          (day.isoformat(), days, start.strftime('%H:%M'), minutes, title, kind, profile, goal_id)).lastrowid
+    with db if commit else nullcontext():
+        block_id = db.execute("""INSERT INTO day_blocks(first_day,weekdays,clock,minutes,title,kind,profile,goal_id,planner_owned)
+                       VALUES(?,?,?,?,?,?,?,?,?)""",
+                          (day.isoformat(), days, start.strftime('%H:%M'), minutes, title, kind, profile, goal_id, int(planner_owned))).lastrowid
         if goal_id:
             # A two-minute preview may already have created the goal appointment.
             pending = db.execute(f'''SELECT key FROM appointments WHERE key LIKE ?

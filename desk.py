@@ -1982,7 +1982,11 @@ class App:
             self.cmd.sendto(data, address)
         except OSError:
             pass  # Client disconnected. Writes have a durable retry receipt.
-        if wid is not None:
+        if wid is not None and result.get('operation') in planner.BLOCK_WRITES:
+            self.refresh_dashboard()
+            if self.window:
+                self.window.feedback(f'Planner · {origin}', f"{result['operation'].capitalize()} · Day block #{wid}")
+        elif wid is not None:
             item = worklog.get(self.db, wid)
             if not item or item['archived'] or item['waiting_on'] or item['outcome'] == 'Done':
                 if self.resume_id == wid:

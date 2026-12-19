@@ -12,11 +12,14 @@ from urllib.parse import urlsplit
 
 import agenda
 import goals
+import planning
 import worklog
 
 VERSION = 1
 REST_READ = 'rest:read'
 REST_WRITE = 'rest:manage'
+DAY_READS = ('outlook', 'review')
+BLOCK_WRITES = ('reserve', 'reschedule', 'release')
 READS = ('guide', 'context', 'day', 'progress')
 WRITES = ('create', 'edit', 'step', 'schedule', 'move', 'cancel', 'archive', 'trash', 'restore', 'delete')
 FIELDS = ('task', 'action', 'result', 'waiting_on', 'outcome', 'estimate_minutes',
@@ -43,7 +46,7 @@ def pair(db, origin, allow_purge=False):
         origin += f':{url.port}'
     key = secrets.token_urlsafe(32)
     with db:
-        db.execute('INSERT OR REPLACE INTO planner_clients VALUES(?,?,?)',
+        db.execute('INSERT OR REPLACE INTO planner_clients(origin,key_hash,allow_purge) VALUES(?,?,?)',
                    (origin, _digest(key), int(allow_purge)))
     return origin, key
 
@@ -54,8 +57,13 @@ def pair_rest(db, manage=False):
     key = ('w_' if manage else 'r_') + secrets.token_urlsafe(32)
     with db:
         db.execute('DELETE FROM planner_clients WHERE origin IN (?,?)', (REST_READ, REST_WRITE))
-        db.execute('INSERT INTO planner_clients VALUES(?,?,0)', (origin, _digest(key)))
+        db.execute('INSERT INTO planner_clients(origin,key_hash,allow_purge) VALUES(?,?,0)', (origin, _digest(key)))
     return origin, key
+
+
+def allow_day_planning(db, enabled):
+    with db:
+        db.execute('UPDATE planner_clients SET day_access=? WHERE origin=?', (int(enabled), REST_WRITE))
 
 
 def revoke(db, origin):
@@ -99,7 +107,7 @@ def _windows(app, day, now, ignore=None):
     return agenda.open_times(day, events, now, app.cfg.get('routine'))
 
 
-def _day(app, day, now):
+def _day(app, day, now, detailed=False):
     events = agenda.day_events(app.db, day, app.cfg, now, app.state)
     gaps = agenda.open_times(day, events, now, app.cfg.get('routine'))
     timer = sum(int((e['end'] - e['start']).total_seconds()) for e in events if e['kind'] == 'logged')
@@ -113,11 +121,110 @@ def _day(app, day, now):
                      end=int(e['end'].timestamp()))
         if e.get('appointment'):
             block['id'] = e['appointment']['work_id']
+        if detailed:
+            block.update(title=e['title'], conflict=e['conflict'])
+            source = e.get('block')
+            if source and source['planner_owned'] and e['start'] > now:
+                block.update(block_id=source['id'], revision=_digest(source))
+            if e.get('slot', {}).get('goal_id'):
+                block['goal_id'] = e['slot']['goal_id']
         busy.append(block)
     return dict(date=day.isoformat(), logged_seconds=timer + manual * 60,
                 target_minutes=app.cfg['daily_goal_minutes'], busy=busy, openings=[
                     dict(start=int(a.timestamp()), end=int(b.timestamp()), local=a.isoformat(timespec='minutes'))
                     for a, b in gaps])
+
+
+def _outlook(app, args, now):
+    """One week per call. Use the same gaps and conflicts as the Day view."""
+    _only(args, ('date', 'days'))
+    first = dt.date.fromisoformat(args['date']) if 'date' in args else now.date()
+    count = _integer(args.get('days', 7), 1, 7)
+    if not 0 <= (first - now.date()).days <= 366 - count:
+        raise ValueError('Choose today or a future week within one year.')
+    return dict(days=[_day(app, first + dt.timedelta(days=i), now, detailed=True)
+                      for i in range(count)])
+
+
+def _review(app, now):
+    """Comparable daily effort, goal trends and deadlines without session notes."""
+    db = app.db
+    today = now.date()
+    days = []
+    for offset in range(6, -1, -1):
+        day = today - dt.timedelta(days=offset)
+        lower = int(agenda.at(day, '00:00').timestamp())
+        midnight = int(agenda.at(day + dt.timedelta(days=1), '00:00').timestamp())
+        upper = min(int(now.timestamp()), midnight)
+        seconds = {}
+        for wid, _, _, elapsed in planning.elapsed_sessions(db, lower, upper):
+            seconds[wid] = seconds.get(wid, 0) + elapsed
+        for wid, minutes in db.execute("""SELECT id,manual_minutes FROM work_items
+                WHERE manual_day=? AND manual_minutes>0 AND outcome!=?""", (day.isoformat(), "Didn't start")):
+            seconds[wid] = seconds.get(wid, 0) + minutes * 60
+        reminders = worklog.rows(db, """SELECT a.work_id AS id,a.planned,a.due,a.minutes,a.decision
+            FROM appointments a JOIN work_items w ON w.id=a.work_id
+            WHERE a.planned>=? AND a.planned<? AND w.source!='study'
+            ORDER BY a.planned""", (lower, midnight))
+        completed = [row[0] for row in db.execute("""SELECT id FROM work_items
+            WHERE done_on=? AND outcome='Done' AND source!='study' ORDER BY id""", (day.isoformat(),))]
+        days.append(dict(date=day.isoformat(), logged_seconds=sum(seconds.values()),
+                         reminders=reminders, completed_ids=completed,
+                         tasks=[dict(id=wid, logged_seconds=value) for wid, value in seconds.items() if wid]))
+    trends = []
+    for goal in goals.reports(db, now.timestamp()):
+        if not goal['current']:
+            continue
+        trend = _public(goal, ('id', 'name', 'unit', 'target', 'period', 'weekdays', 'until_day',
+                               'action', 'reminder', 'due', 'met'))
+        trend['weeks'] = [dict(w, start=w['start'].isoformat()) for w in goal['weeks']]
+        trend['days'] = [dict(d, day=d['day'].isoformat()) for d in goal['week_days']]
+        trends.append(trend)
+    until = (today + dt.timedelta(days=90)).isoformat()
+    assessments = worklog.rows(db, """SELECT a.id,a.title,a.kind,a.course_id,a.work_id,a.due_day,a.due_time
+        FROM assessments a JOIN courses c ON c.id=a.course_id
+        WHERE c.archived=0 AND a.due_day BETWEEN ? AND ? ORDER BY a.due_day,a.due_time,a.id LIMIT 101""",
+        (today.isoformat(), until))
+    return dict(days=days, goals=trends, assessments=assessments[:100],
+                assessments_through=until, more_assessments=len(assessments) > 100)
+
+
+def _change_block(app, op, args, now):
+    """One-off quiet blocks only. The outer receipt transaction owns the commit."""
+    db = app.db
+    if op == 'reserve':
+        _only(args, ('title', 'kind', 'booking'))
+        title, kind = args.get('title'), args.get('kind')
+        if not isinstance(title, str) or not title.strip() or len(title) > 120 or '\x00' in title:
+            raise ValueError('Enter a title up to 120 characters.')
+        if kind not in ('fixed', 'break'):
+            raise ValueError('Choose fixed or break.')
+    else:
+        _only(args, ('id', 'revision', 'booking') if op == 'reschedule' else ('id', 'revision'))
+        bid = _integer(args.get('id'))
+        rows = worklog.rows(db, """SELECT * FROM day_blocks WHERE id=? AND planner_owned=1
+            AND weekdays='' AND until_day IS NULL AND kind IN ('fixed','break')
+            AND NOT EXISTS (SELECT 1 FROM day_skips WHERE block_id=day_blocks.id)""", (bid,))
+        if not rows or args.get('revision') != _digest(rows[0]):
+            raise ValueError('Block changed. Read outlook again.')
+        old = rows[0]
+        day = dt.date.fromisoformat(old['first_day'])
+        if agenda.at(day, old['clock']) <= now:
+            raise ValueError('Only future blocks can change.')
+        # Removing it inside this transaction lets overlapping moves reuse the old gap.
+        agenda.remove_block(db, bid, day)
+        if op == 'release':
+            return dict(id=bid, released=True)
+        title, kind = old['title'], old['kind']
+    start, end, minutes = _booking_times(args.get('booking'), now)
+    if start.fold:
+        raise ValueError('Choose an unambiguous local start time.')
+    if not any(a <= start and end <= b for a, b in _windows(app, start.date(), now)):
+        raise ValueError('Conflict. Read outlook again.')
+    bid = agenda.save_block(db, start.date(), title, start.strftime('%H:%M'), minutes, kind,
+                            planner_owned=True, commit=False)
+    saved = worklog.rows(db, 'SELECT * FROM day_blocks WHERE id=?', (bid,))[0]
+    return dict(id=bid, revision=_digest(saved))
 
 
 def _steps(db, wid):
@@ -185,7 +292,7 @@ def _check_fields(db, fields):
     return {k: v.strip() if isinstance(v, str) else v for k, v in fields.items()}
 
 
-def _book(app, item, booking, now, ignore=None):
+def _booking_times(booking, now):
     _only(booking, ('start', 'minutes'))
     stamp = _integer(booking.get('start'), int(now.timestamp()) + 1, int(now.timestamp()) + 366 * 86400)
     minutes = _integer(booking.get('minutes'), 1, 360)
@@ -193,6 +300,12 @@ def _book(app, item, booking, now, ignore=None):
     end = start + dt.timedelta(minutes=minutes)
     if start.second or end.timestamp() - stamp != minutes * 60:
         raise ValueError('Choose a whole minute without a clock change.')
+    return start, end, minutes
+
+
+def _book(app, item, booking, now, ignore=None):
+    start, end, minutes = _booking_times(booking, now)
+    stamp = booking['start']
     if item['outcome'] == 'Done' or item['waiting_on'] or item['archived']:
         raise ValueError('Task is unavailable.')
     if item['course_id'] and not app.db.execute(
@@ -297,20 +410,23 @@ def _change(app, op, args, now, purge):
 
 
 def handle(app, origin, request):
-    """Return a public reply and the affected task ID only after a successful commit."""
+    """Return a public reply and the affected task or block ID only after a successful commit."""
     db = app.db
     try:
         if not isinstance(origin, str) or not isinstance(request, dict):
             raise ValueError('Invalid request.')
-        client = db.execute('SELECT key_hash,allow_purge FROM planner_clients WHERE origin=?', (origin,)).fetchone()
+        client = db.execute('SELECT key_hash,allow_purge,day_access FROM planner_clients WHERE origin=?', (origin,)).fetchone()
         key = request.get('key')
         if not client or not isinstance(key, str) or not hmac.compare_digest(client[0], _digest(key)):
             return {'ok': False, 'error': 'Access denied.'}, None
         _only(request, ('version', 'key', 'op', 'args', 'request_id'))
         op = request.get('op')
-        if request.get('version') != VERSION or op not in (*READS, *WRITES):
+        if request.get('version') != VERSION or op not in (*READS, *WRITES, *DAY_READS, *BLOCK_WRITES):
             raise ValueError('Unknown operation or version.')
         remote = origin in (REST_READ, REST_WRITE)
+        day_access = origin == REST_WRITE and client[2]
+        if op in (*DAY_READS, *BLOCK_WRITES) and not day_access:
+            return dict(ok=False, error='Permission denied.'), None
         if remote and (op == 'delete' or (origin == REST_READ and op not in READS)):
             return dict(ok=False, error='Permission denied.'), None
         args = request.get('args', {})
@@ -325,9 +441,17 @@ def handle(app, origin, request):
             _only(args, ())
             result = _context(app, now, client[1])
             if remote:
+                result['guide_version'] = 2
                 result['instructions'] = result['instructions'].replace('request_id', 'Idempotency-Key header')
             if origin == REST_READ:
                 result['commands'] = list(READS)
+            if day_access:
+                result['commands'].extend((*DAY_READS, *BLOCK_WRITES))
+        elif op == 'outlook':
+            result = _outlook(app, args, now)
+        elif op == 'review':
+            _only(args, ())
+            result = _review(app, now)
         elif op == 'day':
             _only(args, ('date',))
             day = dt.date.fromisoformat(args['date']) if 'date' in args else now.date()
@@ -351,7 +475,10 @@ def handle(app, origin, request):
                     if prior[0] != digest:
                         raise ValueError('Request ID already used.')
                     return dict(ok=True, replay=True, **json.loads(prior[1])), None
-                result = _change(app, op, args, now, client[1])
+                if op in BLOCK_WRITES:
+                    result = _change_block(app, op, args, now)
+                else:
+                    result = _change(app, op, args, now, client[1])
                 if remote:
                     result['operation'] = op  # Retain action and task ID in the atomic receipt.
                 db.execute('INSERT INTO planner_receipts VALUES(?,?,?,?,?)',

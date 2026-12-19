@@ -57,9 +57,17 @@ After rotating to management access and updating the vault, send the following.
 
 > Refresh context and day. Create exactly one task named Focusdesk pilot with a 10-minute reminder in the next suitable opening today. If none fits, stop. Use one POST /v1/tasks with a booking and an Idempotency-Key UUID. Reuse that UUID and identical body for uncertain retries. Report the saved task ID and time after verifying the reminder via progress. Wait for my confirmation before trashing this test task.
 
-Example ongoing instructions, only after approving the pilot and selecting the CP goal by ID:
+## Let Muse manage the day
 
-> Every day at 8 AM Asia/Kolkata check my calendar, Focusdesk day and CP progress. Plan up to 30 minutes before 2 PM, continuing the previous checkpoint. Reuse existing tasks and avoid duplicate reminders. Only create or change CP practice reminders within this budget. Respect skips, blockers and manual edits. Ask before changing anything else, including Trash. At 9 PM compare reported outcomes with the plan. Task totals span attempts. Never infer success from a timer. If offline, report the missed run and refresh before planning again.
+Upgrade with `git pull --ff-only origin main` and `bash install.sh` after finishing active timers. Existing private Serve and REST credentials are preserved. With Focusdesk 1.11.0 or later, open **Settings → Setup & version → Connected planners**. Under **rest:manage**, check **Allow day planning with this REST key**. If you have **rest:read**, first issue a management key and replace the old credential in the vault. Generating a replacement key resets day access.
+
+The added permission shares schedule titles, recent effort, goal trends and assessment deadlines. It lets one REST planner reserve one-off commitments and breaks, and change future blocks created through the REST planner, including those made before a key rotation. Your manual Day blocks, classes, routines and goal settings stay under your control. Existing task access is broader and includes all ordinary tasks. Weekly plans and recurring check-ins live in Muse. Confirm its schedule and permissions there. Turn off the checkbox to stop new day planning calls. To stop ordinary task writes too, revoke the key.
+
+### One-time Muse prompt
+
+> Update the existing Focusdesk connector using our private Tailscale connection and vault entry. Fetch GET /v1/guide again and retain edition 2. Check /v1/context for outlook, review, reserve, reschedule and release. Test the two reads and report any missing permission. Follow the Day manager instructions. Keep a rolling 12-week plan for my research, competitive programming and coursework. Use my existing goals and calendar. Show me the first weekly priorities before creating new milestones.
+>
+> Schedule morning planning at 8 AM, a quiet conflict check at 1 PM and an evening review at 9 PM Asia/Kolkata. Fold weekly planning into Sunday evening. Update existing jobs instead of duplicating them. You may create and adjust flexible Focusdesk tasks, reminders and breaks for agreed priorities. Protect my strongest research window and aim for 30 minutes of CP before 2 PM on practice days. Ask before changing anything I scheduled, using Trash, changing outcomes or adding new commitments. Leave my external calendar unchanged. Verify saved changes and tell me which jobs are actually active.
 
 ## Stop or troubleshoot
 

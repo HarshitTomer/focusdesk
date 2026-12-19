@@ -77,3 +77,72 @@ class API(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post(item+'/delete', headers=headers, json=ref)).status, 404)
         planner.revoke(self.db, origin)
         self.assertEqual((await self.client.get(url, headers=headers)).status, 401)
+
+    async def test_optional_day_planning(self):
+        import agenda
+        import academics
+        import goals
+        import worklog
+
+        _, key = planner.pair_rest(self.db, True)
+        headers = {'Authorization': 'Bearer ' + key}
+
+        async def get(path, status=200):
+            response = await self.client.get('/v1/' + path, headers=headers)
+            self.assertEqual(response.status, status)
+            return await response.json()
+
+        async def post(path, body, token, status=200):
+            response = await self.client.post('/v1/blocks' + path, json=body,
+                                              headers={**headers, 'Idempotency-Key': token})
+            self.assertEqual(response.status, status, await response.text())
+            return await response.json()
+
+        await get('outlook', 403)
+        await get('review', 403)
+        await post('', {}, 'no-grant', 403)
+        planner.allow_day_planning(self.db, True)
+        self.assertIn('reserve', (await get('context'))['commands'])
+        today = dt.date.today()
+        yesterday = today - dt.timedelta(days=1)
+        tomorrow = today + dt.timedelta(days=1)
+        cid = academics.save_course(self.db, 'Algorithms')
+        academics.save_assessment(self.db, cid, 'Midterm', due_day=tomorrow.isoformat())
+        gid = goals.save(self.db, 'CP', 'weekly', 'minutes', 120)
+        wid = worklog.create(self.db, 'Trace duplicates', 'research', goal_id=gid)
+        stamp = int(agenda.at(yesterday, '10:00').timestamp())
+        with self.db:
+            self.db.execute('INSERT INTO sessions(start,finish,work_id,note) VALUES(?,?,?,?)',
+                            (stamp, stamp+900, wid, 'personal journal'))
+            self.db.execute('INSERT INTO focus_pauses VALUES(?,?,?)', (stamp, stamp+60, stamp+120))
+            worklog.update(self.db, wid, manual_day=yesterday.isoformat(), manual_minutes=5)
+        review = await get('review')
+        self.assertNotIn('personal journal', json.dumps(review))
+        self.assertEqual(review['days'][-2]['tasks'], [dict(id=wid, logged_seconds=1140)])
+        self.assertEqual(len(review['goals'][0]['weeks']), 4)
+        self.assertEqual(review['assessments'][0]['title'], 'Midterm')
+        manual = agenda.save_block(self.db, tomorrow, 'Library', '11:00', 30, 'fixed')
+        body = dict(title='Walk', kind='break', booking=dict(
+            start=int(agenda.at(tomorrow, '10:00').timestamp()), minutes=20))
+        first = await post('', body, 'block-01')
+        self.assertTrue((await post('', body, 'block-01'))['replay'])
+        await post('', body, 'block-02', 409)
+        await get('outlook?days=8', 400)
+        days = (await get('outlook'))['days']
+        self.assertEqual(len(days), 7)
+        walk = next(e for e in days[1]['busy'] if e['title'] == 'Walk')
+        self.assertEqual(walk['block_id'], first['id'])
+        self.assertNotIn('block_id', next(e for e in days[1]['busy'] if e['title'] == 'Library'))
+        ref = dict(revision=walk['revision'])
+        await post(f'/{manual}/release', ref, 'block-03', 409)
+        move = f"/{first['id']}/reschedule"
+        await post(move, dict(ref, booking=dict(start=body['booking']['start']+3600, minutes=20)),
+                   'block-04', 409)
+        moved = await post(move, dict(ref, booking=dict(start=body['booking']['start']+600, minutes=20)),
+                           'block-05')
+        await post(move, dict(ref, booking=body['booking']), 'block-06', 409)
+        await post(f"/{moved['id']}/release", dict(revision=moved['revision']), 'block-07')
+        self.assertEqual([b['id'] for b in agenda.blocks_on(self.db, tomorrow)], [manual])
+        planner.allow_day_planning(self.db, False)
+        await get('review', 403)
+        await get('progress')

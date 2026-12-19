@@ -4928,7 +4928,8 @@ class DashboardWindow(Gtk.Window):
         clients.add(goal_ui.label('Connected planners', 'fd-section'))
         clients.add(goal_ui.label('Pair Chrome through Companion or generate a key for the optional REST service. '
                                   'Revoking access keeps existing reminders.'))
-        for site, purge in self.app.db.execute('SELECT origin,allow_purge FROM planner_clients ORDER BY origin'):
+        for site, purge, day_access in self.app.db.execute(
+                'SELECT origin,allow_purge,day_access FROM planner_clients ORDER BY origin'):
             row = Gtk.Box(spacing=6)
             permissions = 'Manage tasks and delete forever' if purge else 'Manage tasks and Trash'
             if site == planner.REST_READ:
@@ -4936,6 +4937,14 @@ class DashboardWindow(Gtk.Window):
             row.pack_start(goal_ui.label(f'{site} · {permissions}'), True, True, 0)
             row.add(make_button('Revoke', lambda origin=site: self._revoke_planner(origin), 'fd-mini'))
             clients.add(row)
+            if site == planner.REST_WRITE:
+                access = Gtk.CheckButton(label='Allow day planning with this REST key')
+                access.set_active(bool(day_access))
+                access.connect('toggled', lambda button: planner.allow_day_planning(self.app.db, button.get_active()))
+                clients.add(access)
+                clients.add(goal_ui.label('Share schedule titles, assessments and recent effort. Allow the planner '
+                                          'to add one-time breaks and commitments, and move or remove its own '
+                                          'future Day blocks. Turning this off keeps existing plans.'))
         actions = Gtk.Box(spacing=8)
         actions.add(make_button('Connect a planner', self._pair_planner, 'fd-pill'))
         actions.add(make_button('Generate REST key', lambda: self._pair_planner(True), 'fd-mini'))

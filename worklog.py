@@ -115,6 +115,8 @@ def migrate(db):
         db.execute('RELEASE SAVEPOINT focus_draft_upgrade')
     study.migrate(db)
     for table, column, spec in (
+        ('planner_clients', 'day_access', 'INTEGER NOT NULL DEFAULT 0'),
+        ('day_blocks', 'planner_owned', 'INTEGER NOT NULL DEFAULT 0'),
         ('day_blocks', 'goal_id', 'INTEGER'),
         ('appointments', 'minutes', 'INTEGER'),
         ('sessions', 'work_id', 'INTEGER'),
