@@ -1359,6 +1359,132 @@ class UiSmokeTests(unittest.TestCase):
         self.assertIn('Class unavailable', win.inline_text.get_text())
         self.assertFalse(any(isinstance(d, Gtk.Dialog) and d.get_visible() for d in Gtk.Window.list_toplevels()))
 
+    def test_undo_mark_records_cancelled_fallback_note_and_protects_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = core.setup(root, root, root)
+            self.addCleanup(db.close)
+            day = dt.date(2026, 12, 14)
+            cid = academics.save_course(db, 'Networks', code='CS 224', start_day=day.isoformat(), today=day)
+            sid = academics.save_slot(db, cid, day.weekday(), '10:00', '11:00', kind='Lecture')
+            occ = academics.day_classes(db, day, include_cancelled=True)[0]
+            occ['attendance_note'] = ''
+            occ['cancel_note'] = 'Holiday'
+
+            page = academics_ui.TimetablePage.__new__(academics_ui.TimetablePage)
+            page.db = db
+            page.week_offset = 1
+            page.unmarked_expanded = False
+            page._undo_mark = None
+            page.refresh = MagicMock()
+            feedback = MagicMock()
+            page.win = MagicMock(feedback=feedback)
+            page.app = MagicMock()
+            page.app.mark_class_attendance.side_effect = lambda o, s, note='': academics.mark_attendance(
+                db, o['course_id'], o['day'], o['start_time'], o['end_time'],
+                kind=o['kind'], status=s, note=note, slot_id=o.get('slot_id'), override_id=o.get('override_id'),
+            )
+
+            page._toggle_status(occ, 'Cancelled')
+            self.assertEqual(page._undo_mark[2], 'Holiday')
+            self.assertTrue(page.undo_attendance())
+            feedback.assert_not_called()
+            after_undo = academics.day_classes(db, day, include_cancelled=True)[0]
+            self.assertEqual(after_undo['attendance_status'], '')
+
+            # If a newer edit changes the note after Cancelled fallback, undo must protect it.
+            page._toggle_status(occ, 'Cancelled')
+            academics.mark_attendance(
+                db, cid, day.isoformat(), '10:00', '11:00',
+                kind='Lecture', status='Cancelled', note='Rescheduled', slot_id=sid,
+            )
+            self.assertTrue(page.undo_attendance())
+            feedback.assert_called_once_with('Attendance changed', 'Kept the newer entry.')
+            kept = academics.day_classes(db, day, include_cancelled=True)[0]
+            self.assertEqual((kept['attendance_status'], kept['attendance_note']), ('Cancelled', 'Rescheduled'))
+
+    def test_palette_exact_course_outranks_prefix_and_partial(self):
+        import launcher
+
+        work_partial = {'kind': 'work', 'title': 'Read CS 218 notes', 'label': 'CS 218'}
+        work_prefix = {'kind': 'work', 'title': 'CS 218 Problem Set', 'label': 'CS 218'}
+        work_label_only = {'kind': 'work', 'title': 'Read chapter 1', 'label': 'CS 218'}
+        course_prefix = {'kind': 'course', 'title': 'CS 2180 · Seminar', 'label': 'CS 2180'}
+        course_exact = {'kind': 'course', 'title': 'CS 218 · Algorithms', 'label': 'CS 218'}
+
+        ordered = launcher._filter_palette(
+            [work_label_only, work_partial, work_prefix, course_prefix, course_exact],
+            'cs 218',
+        )
+        self.assertIs(ordered[0], course_exact)
+        self.assertLess(
+            launcher._palette_match_score(course_exact, 'cs 218', ['cs', '218']),
+            launcher._palette_match_score(work_prefix, 'cs 218', ['cs', '218']),
+        )
+        self.assertLess(
+            launcher._palette_match_score(work_prefix, 'cs 218', ['cs', '218']),
+            launcher._palette_match_score(work_partial, 'cs 218', ['cs', '218']),
+        )
+
+    def test_palette_preserves_highlight_and_restores_focus_on_esc(self):
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        import launcher
+        from types import SimpleNamespace
+
+        parent = Gtk.Window()
+        box = Gtk.Box()
+        btn = Gtk.Button(label='Target')
+        box.add(btn)
+        parent.add(box)
+        parent.show_all()
+        btn.grab_focus()
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+
+        items = [
+            {'kind': 'work', 'kind_label': 'Task', 'title': 'Alpha task', 'label': '', 'subtitle': '', 'work_id': 1},
+            {'kind': 'work', 'kind_label': 'Task', 'title': 'Beta task', 'label': '', 'subtitle': '', 'work_id': 2},
+            {'kind': 'work', 'kind_label': 'Task', 'title': 'Gamma task', 'label': '', 'subtitle': '', 'work_id': 3},
+        ]
+        app = SimpleNamespace(state={}, db=SimpleNamespace(total_changes=1))
+        dlg = launcher.open_palette_dialog(
+            parent,
+            app,
+            collect_items=lambda *_a, **_k: list(items),
+            open_uri=lambda _u: None,
+            execute_item=lambda _i: None,
+            styled=lambda w, _c: w,
+            clear_children=lambda c: [c.remove(ch) for ch in c.get_children()],
+        )
+        try:
+            entry = _find_widgets(dlg, Gtk.Entry)[0]
+            listbox = _find_widgets(dlg, Gtk.ListBox)[0]
+            listbox.select_row(listbox.get_row_at_index(1))
+            # Refresh with Beta still matching -> Beta stays highlighted.
+            app.db.total_changes = 2
+            items.insert(0, {'kind': 'work', 'kind_label': 'Task', 'title': 'Zero task', 'label': '', 'subtitle': '', 'work_id': 0})
+            entry.set_text('task')
+            sel = listbox.get_selected_row()
+            self.assertIn('Beta task', [l.get_text() for l in _find_widgets(sel, Gtk.Label)])
+            # Narrow query removing Beta -> selection falls back to row 0.
+            entry.set_text('Gamma')
+            sel = listbox.get_selected_row()
+            self.assertEqual(sel.get_index(), 0)
+            self.assertIn('Gamma task', [l.get_text() for l in _find_widgets(sel, Gtk.Label)])
+
+            esc = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            esc.keyval = Gdk.KEY_Escape
+            esc.state = 0
+            btn.grab_focus = MagicMock()
+            with patch.object(btn, 'get_mapped', return_value=True):
+                entry.emit('key-press-event', esc)
+            btn.grab_focus.assert_called_once()
+        finally:
+            if dlg.get_visible():
+                dlg.destroy()
+            parent.destroy()
+
 
 if __name__ == '__main__':
     unittest.main()

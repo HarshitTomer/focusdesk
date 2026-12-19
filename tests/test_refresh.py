@@ -356,6 +356,57 @@ class RefreshTests(unittest.TestCase):
             self.app.save()
             self.assertEqual(win._dirty_pages, {0, 2, 3, 4, 5, 6, 7, 8, 9})
 
+    def test_tab_switch_to_day_updates_display_minute_on_rollover(self):
+        win = self._open_dashboard()
+        win._dirty_pages.clear()
+        self.clock['wall'] += 60
+        expected_minute = int(self.clock['wall'] // 60)
+        win._on_tab_switch(win.notebook, None, 9)
+        self.assertEqual(win._display_minute, expected_minute)
+        self.assertEqual(win._dirty_pages, {0, 2, 3, 5, 6, 7, 8})
+        # Switching back to Day within the same minute must not re-dirty pages before tick.
+        win._dirty_pages.clear()
+        win._on_tab_switch(win.notebook, None, 9)
+        self.assertEqual(win._dirty_pages, set())
+
+    def test_unmarked_count_skips_expired_regular_slots_for_next_end_ts(self):
+        win = self._open_dashboard()
+        yesterday = (BASE.date() - dt.timedelta(days=1)).isoformat()
+        cid = academics.save_course(
+            self.app.db, 'Finished Course', code='CS 999',
+            start_day=(BASE.date() - dt.timedelta(days=10)).isoformat(),
+            end_day=yesterday, today=BASE.date(),
+        )
+        expired_regular = {
+            'course_id': cid,
+            'slot_id': 1,
+            'override_id': None,
+            'attendance_status': '',
+            'end_ts': int(BASE.timestamp()) + 3600,
+        }
+        extra_future_end = int(BASE.timestamp()) + 7200
+        extra_override = {
+            'course_id': cid,
+            'slot_id': None,
+            'override_id': 5,
+            'attendance_status': '',
+            'end_ts': extra_future_end,
+        }
+        win._unmarked_cache = None
+        with (
+            patch.object(academics, 'unmarked_classes', return_value=[]),
+            patch.object(academics, 'day_classes', return_value=[expired_regular]),
+        ):
+            self.assertEqual(win._unmarked_count(BASE), 0)
+            self.assertIsNone(win._unmarked_cache[2])
+        win._unmarked_cache = None
+        with (
+            patch.object(academics, 'unmarked_classes', return_value=[]),
+            patch.object(academics, 'day_classes', return_value=[expired_regular, extra_override]),
+        ):
+            self.assertEqual(win._unmarked_count(BASE), 0)
+            self.assertEqual(win._unmarked_cache[2], extra_future_end)
+
 
 if __name__ == '__main__':
     unittest.main()

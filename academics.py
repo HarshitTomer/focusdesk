@@ -1533,8 +1533,7 @@ def _latest_marked_occurrence(db, course_id, now_dt):
     )
     day_cache = {}
     for row in rows:
-        if row['slot_id'] is None and row['override_id'] is None:
-            continue
+        legacy = row['slot_id'] is None and row['override_id'] is None
         dstr = row['day']
         if dstr not in day_cache:
             try:
@@ -1545,8 +1544,7 @@ def _latest_marked_occurrence(db, course_id, now_dt):
                 day_cache[dstr] = day_classes(db, day_obj, now=now_dt, include_cancelled=False)
         matches = [
             o for o in day_cache[dstr]
-            if o['slot_id'] == row['slot_id']
-            and o['override_id'] == row['override_id']
+            if (legacy or (o['slot_id'] == row['slot_id'] and o['override_id'] == row['override_id']))
             and o['course_id'] == row['course_id']
             and o['start_time'] == row['start_time']
             and o['kind'] == row['kind']

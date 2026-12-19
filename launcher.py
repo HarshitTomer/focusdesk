@@ -37,7 +37,7 @@ def _palette_match_score(item, q, tokens):
     kind_text = f"{item.get('kind') or ''} {item.get('kind_label') or ''}".casefold()
     haystack = ' '.join(part for part in (title, label, kind_text) if part)
     if all(tok in haystack for tok in tokens):
-        if title == q:
+        if title == q or (item.get('kind') == 'course' and label == q):
             return -1
         if title.startswith(q):
             return 0
@@ -268,6 +268,7 @@ def open_palette_dialog(
     clear_children,
 ):
     """Build, populate, and display the Quick Launcher dialog; return it."""
+    prior_focus = parent.get_focus() if parent is not None else None
     dlg = Gtk.Dialog(title='Quick Launcher', transient_for=parent, modal=True)
     dlg.set_default_size(580, 420)
     dlg.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
@@ -308,15 +309,19 @@ def open_palette_dialog(
 
     def populate():
         nonlocal catalog, revision
+        prev_row = listbox.get_selected_row()
+        prev_item = (rendered_items[prev_row.get_index()]
+                     if prev_row is not None and 0 <= prev_row.get_index() < len(rendered_items)
+                     else None)
         matches.clear()
         rendered_items.clear()
         clear_children(listbox)
-        scroll.get_vadjustment().set_value(0)
         if current_revision() != revision:
             revision = current_revision()
             catalog = collect_items(app.db, phase=revision[0], extended=revision[1])
         matches.extend(filter_items(catalog, search_entry.get_text()))
         if not matches:
+            scroll.get_vadjustment().set_value(0)
             row = Gtk.ListBoxRow()
             row.set_selectable(False)
             row.set_activatable(False)
@@ -329,8 +334,30 @@ def open_palette_dialog(
             listbox.add(row)
             listbox.show_all()
             return
+        target_idx = 0
+        if prev_item is not None:
+            if prev_item in matches:
+                target_idx = matches.index(prev_item)
+            else:
+                prev_key = (
+                    prev_item.get('kind'), prev_item.get('work_id'), prev_item.get('assessment_id'),
+                    prev_item.get('goal_id'), prev_item.get('course_id'), prev_item.get('command'),
+                    prev_item.get('page'),
+                )
+                if any(prev_key[1:]):
+                    target_idx = next(
+                        (i for i, it in enumerate(matches)
+                         if (it.get('kind'), it.get('work_id'), it.get('assessment_id'),
+                             it.get('goal_id'), it.get('course_id'), it.get('command'),
+                             it.get('page')) == prev_key),
+                        0,
+                    )
+        if target_idx == 0:
+            scroll.get_vadjustment().set_value(0)
         render_more()
-        listbox.select_row(listbox.get_row_at_index(0))
+        while len(rendered_items) <= target_idx:
+            render_more()
+        listbox.select_row(listbox.get_row_at_index(target_idx))
 
     def render_more():
         # Search the complete catalog, but build GTK rows only as needed.
@@ -424,6 +451,8 @@ def open_palette_dialog(
         mods = event.state & Gtk.accelerator_get_default_mod_mask()
         if keyval == Gdk.KEY_Escape:
             dlg.destroy()
+            if prior_focus is not None and prior_focus.get_mapped():
+                prior_focus.grab_focus()
             return True
         if keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
             move_selection(1)

@@ -229,7 +229,7 @@ class TimetablePage(Gtk.ScrolledWindow):
 
         undo = None
         if self._undo_mark:
-            occ, status = self._undo_mark
+            occ, status = self._undo_mark[:2]
             caption = f"Undo {status or 'clear'} · {occ['day']} {occ['start_time']}   Ctrl+Z"
             undo = button(caption, self.undo_attendance, 'fd-plain')
             undo.set_tooltip_text(occ['label'])
@@ -622,7 +622,7 @@ class TimetablePage(Gtk.ScrolledWindow):
                 and event.get_state()[1] & Gdk.ModifierType.SHIFT_MASK and not occ.get('cancelled')):
             if occ.get('attendance_status') != 'Present':
                 self.win._forget_undo()
-                self._undo_mark = (occ, 'Present')
+                self._undo_mark = (occ, 'Present', (occ.get('attendance_note', '') or '').strip())
             self.app.mark_class_attendance(occ, 'Present', note=occ.get('attendance_note', ''))
         else:
             self._occurrence_dialog(occ)
@@ -637,7 +637,7 @@ class TimetablePage(Gtk.ScrolledWindow):
         if self.week_offset == 0 and self.unmarked_expanded:
             self._review_index = self._outstanding.get(self._occ_key(occ))
         self.win._forget_undo()
-        self._undo_mark = (occ, status)
+        self._undo_mark = (occ, status, '')
         self._apply_mark(occ, status)
 
     def _apply_mark(self, occ, status):
@@ -645,8 +645,12 @@ class TimetablePage(Gtk.ScrolledWindow):
             note = occ.get('attendance_note', '')
             if status == 'Cancelled' and not note:
                 note = occ.get('cancel_note', '')
+            if self._undo_mark and self._undo_mark[:2] == (occ, status):
+                self._undo_mark = (occ, status, (note or '').strip())
             self.app.mark_class_attendance(occ, status, note=note)
         else:
+            if self._undo_mark and self._undo_mark[:2] == (occ, status):
+                self._undo_mark = (occ, status, '')
             academics.clear_attendance(
                 self.db, occ['course_id'], occ['day'], occ['start_time'], kind=occ['kind'],
                 slot_id=occ.get('slot_id'), override_id=occ.get('override_id'))
@@ -655,13 +659,14 @@ class TimetablePage(Gtk.ScrolledWindow):
     def undo_attendance(self):
         if not self._undo_mark:
             return False
-        occ, status = self._undo_mark
+        occ, status = self._undo_mark[:2]
+        written_note = self._undo_mark[2] if len(self._undo_mark) > 2 else occ.get('attendance_note', '')
         self._undo_mark = None
         day = dt.date.fromisoformat(occ['day'])
         latest = next((o for o in academics.day_classes(self.db, day, include_cancelled=True)
                        if self._occ_key(o) == self._occ_key(occ)), None)
         if (not latest or latest['attendance_status'] != status
-                or (status and latest['attendance_note'] != occ['attendance_note'])):
+                or (status and latest['attendance_note'] != written_note)):
             self.refresh()
             self.win.feedback('Attendance changed', 'Kept the newer entry.')
         else:

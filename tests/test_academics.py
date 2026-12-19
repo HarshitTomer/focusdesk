@@ -900,6 +900,29 @@ class AcademicsTests(unittest.TestCase):
         self.assertTrue(after[(s2, None)]['cancelled'])
         self.assertEqual((after[(None, ovr)]['attendance_status'], after[(None, ovr)]['attendance_note']), ('', 'Extra handout'))
 
+    def test_latest_marked_occurrence_matches_manual_legacy_rows(self):
+        now = dt.datetime.combine(self.monday, dt.time(12, 0))
+        cid = academics.save_course(
+            self.db, 'Legacy Systems', code='CS 601', target_attendance=75,
+            start_day=self.monday.isoformat(), today=self.monday,
+        )
+        sid = academics.save_slot(self.db, cid, self.monday.weekday(), '09:00', '10:00', kind='Lecture')
+        academics.save_slot(self.db, cid, self.monday.weekday(), '13:00', '14:00', kind='Lecture')
+        # Insert manual/legacy rows with both slot_id and override_id NULL.
+        academics.mark_attendance(
+            self.db, cid, self.monday.isoformat(), '09:00', '10:00', kind='Lecture',
+            status='Absent', note='Legacy mark', slot_id=None, override_id=None,
+        )
+        academics.mark_attendance(
+            self.db, cid, self.monday.isoformat(), '13:00', '14:00', kind='Lecture',
+            status='Present', note='Future row', slot_id=None, override_id=None,
+        )
+        watch = academics.workload_radar(self.db, now=now)['attendance_watch'][0]
+        self.assertEqual(watch['target_kind'], 'marked')
+        self.assertEqual(watch['target_occurrence']['slot_id'], sid)
+        self.assertEqual(watch['target_occurrence']['start_time'], '09:00')
+        self.assertEqual(watch['target_occurrence']['attendance_status'], 'Absent')
+
 
 if __name__ == '__main__':
     unittest.main()

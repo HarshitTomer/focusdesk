@@ -1512,9 +1512,11 @@ class DashboardWindow(Gtk.Window):
         self._select_nav(page_num)
         if page_num == 9:
             now_dt = dt.datetime.now()
+            display_minute = int(now_dt.timestamp() // 60)
             if now_dt.date() != self._day:
                 self._dirty_pages.update((*NAV_TAB_ORDER, 9))
-            elif int(now_dt.timestamp() // 60) != self._display_minute:
+            elif display_minute != self._display_minute:
+                self._display_minute = display_minute
                 self._dirty_pages.update((0, 2, 3, 5, 6, 7, 8, 9))
             elif self.day_page.is_stale(now_dt):
                 self._dirty_pages.add(9)
@@ -3326,6 +3328,8 @@ class DashboardWindow(Gtk.Window):
                 if not course or occ['attendance_status']:
                     continue
                 if today_str < (course['start_day'] or course['created']):
+                    continue
+                if not occ.get('override_id') and course.get('end_day') and today_str > course['end_day']:
                     continue
                 if occ['end_ts'] > stamp and (next_end_ts is None or occ['end_ts'] < next_end_ts):
                     next_end_ts = occ['end_ts']
