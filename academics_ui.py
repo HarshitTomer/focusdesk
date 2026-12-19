@@ -157,6 +157,7 @@ class TimetablePage(Gtk.ScrolledWindow):
         self.unmarked_expanded = False
         self._review_buttons = []
         self._review_index = None
+        self._focus_target = None
         self._undo_mark = None
         self.view_mode = 'grid'
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -260,31 +261,87 @@ class TimetablePage(Gtk.ScrolledWindow):
         self.box.pack_start(grid_card, False, False, 0)
         self.box.show_all()
         index, self._review_index = self._review_index, None
-        target = self._tiles.get(focused_tile)
-        if index is not None:
+        focus_target, self._focus_target = self._focus_target, None
+        restore_scroll = focus_target is None
+        if focus_target is not None:
+            target = self._tiles.get(focus_target)
+        elif index is not None:
             buttons = self._review_buttons
             target = buttons[min(index, len(buttons) - 1)] if buttons else undo
+        else:
+            target = self._tiles.get(focused_tile)
 
         def restore():
             if self.get_mapped():
                 if target and target.get_mapped():
                     target.grab_focus()
-                    self.get_vadjustment().set_value(scroll)
-                if grid_x and self._grid_scroll:
+                    if restore_scroll:
+                        self.get_vadjustment().set_value(scroll)
+                if restore_scroll and grid_x and self._grid_scroll:
                     self._grid_scroll.get_hadjustment().set_value(grid_x)
             return False
 
-        if target or grid_x:
+        if target or (restore_scroll and grid_x):
             GLib.idle_add(restore)
 
     @staticmethod
     def _occ_key(occ):
-        return occ['day'], occ['course_id'], occ['slot_id'], occ['override_id'], occ['start_time'], occ['kind']
+        return academics.occurrence_key(occ)
+
+    def _resolve_occurrence(self, target):
+        if isinstance(target, dict):
+            try:
+                key = self._occ_key(target)
+            except (KeyError, TypeError):
+                return None, None
+            expect_active = not target.get('cancelled', False)
+        elif isinstance(target, (tuple, list)) and len(target) == 6:
+            key = tuple(target)
+            expect_active = True
+        else:
+            return None, None
+        day_str = key[0]
+        if not isinstance(day_str, str):
+            return None, None
+        try:
+            day_obj = dt.date.fromisoformat(day_str)
+        except ValueError:
+            return None, None
+        live = next(
+            (o for o in academics.day_classes(self.db, day_obj, include_cancelled=True)
+             if self._occ_key(o) == key),
+            None,
+        )
+        if not live or (expect_active and live['cancelled']):
+            return None, None
+        return live, key
+
+    def focus_occurrence(self, target, *, open_dialog=False):
+        live, key = self._resolve_occurrence(target)
+        if not live:
+            self.win.feedback('Class unavailable', 'That class was changed or removed.')
+            return False
+        today = dt.date.today()
+        today_monday = today - dt.timedelta(days=today.weekday())
+        target_day = dt.date.fromisoformat(live['day'])
+        target_monday = target_day - dt.timedelta(days=target_day.weekday())
+        self.week_offset = (target_monday - today_monday).days // 7
+        self._review_index = None
+        self._focus_target = key
+        if self.win.notebook.get_current_page() == 6:
+            self.refresh()
+        else:
+            self.win._dirty_pages.add(6)
+            self.win.notebook.set_current_page(6)
+        if open_dialog:
+            self._occurrence_dialog(live)
+        return True
 
     def review_unmarked(self):
         self.week_offset = 0
         self.unmarked_expanded = True
         self._review_index = 0
+        self._focus_target = None
         self.get_vadjustment().set_value(0)
         self.win._dirty_pages.add(6)
         self.win.notebook.set_current_page(6)
@@ -435,6 +492,7 @@ class TimetablePage(Gtk.ScrolledWindow):
             txt.pack_start(label(occ['attendance_note'] or occ['cancel_note']), False, False, 0)
         row.pack_start(txt, True, True, 0)
         present = button('Present', lambda: self._toggle_status(occ, 'Present'), 'fd-mini')
+        present._occurrence = self._occ_key(occ)
         self._review_buttons.append(present)
         row.add(present)
         row.add(action_menu('More…', [
@@ -584,7 +642,10 @@ class TimetablePage(Gtk.ScrolledWindow):
 
     def _apply_mark(self, occ, status):
         if status:
-            self.app.mark_class_attendance(occ, status, note=occ.get('attendance_note', ''))
+            note = occ.get('attendance_note', '')
+            if status == 'Cancelled' and not note:
+                note = occ.get('cancel_note', '')
+            self.app.mark_class_attendance(occ, status, note=note)
         else:
             academics.clear_attendance(
                 self.db, occ['course_id'], occ['day'], occ['start_time'], kind=occ['kind'],

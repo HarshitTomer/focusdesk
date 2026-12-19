@@ -757,6 +757,149 @@ class AcademicsTests(unittest.TestCase):
         at_1200 = academics.free_focus_window(self.db, dt.datetime.combine(self.monday, dt.time(12, 0)), meals=no_lunch)
         self.assertEqual((at_1200['next_label'], at_1200['next_time'], at_1200['is_lunch'], at_1200['available_minutes']), ('CS 747', '18:00', False, 350))
 
+    def test_attendance_watch_lookback_boundary_unknown_cancelled_and_margin(self):
+        self.assertEqual(academics.UNMARKED_LOOKBACK_DAYS, 14)
+        now = dt.datetime(2026, 12, 19, 12, 0)
+        today = now.date()
+        c1 = academics.save_course(
+            self.db, 'Networks', code='CS 210', target_attendance=75,
+            start_day=(today - dt.timedelta(days=40)).isoformat(),
+            end_day=(today + dt.timedelta(days=7)).isoformat(),
+            today=today,
+        )
+        # Semester marks older than the 14-day unmarked lookback still count in totals.
+        for age, status in ((25, 'Present'), (24, 'Absent'), (23, 'Excused'), (22, 'Present')):
+            day = (today - dt.timedelta(days=age)).isoformat()
+            oid = academics.add_extra_class(self.db, c1, day, '09:00', '10:00')
+            academics.mark_attendance(self.db, c1, day, '09:00', '10:00', status=status, override_id=oid, now=now.timestamp())
+
+        # Boundary: 15 days ago excluded; 14 days ago included; cancelled and ongoing excluded.
+        day_15 = (today - dt.timedelta(days=15)).isoformat()
+        day_14 = (today - dt.timedelta(days=14)).isoformat()
+        day_cancelled = (today - dt.timedelta(days=3)).isoformat()
+        day_recent = (today - dt.timedelta(days=1)).isoformat()
+        academics.add_extra_class(self.db, c1, day_15, '09:00', '10:00')
+        ovr_14 = academics.add_extra_class(self.db, c1, day_14, '09:00', '10:00')
+        ovr_cancelled = academics.add_extra_class(self.db, c1, day_cancelled, '09:00', '10:00')
+        academics.cancel_occurrence(self.db, c1, day_cancelled, '09:00', '10:00', override_id=ovr_cancelled, note='Cancelled')
+        ovr_early = academics.add_extra_class(self.db, c1, day_recent, '09:00', '10:00')
+        ovr_late = academics.add_extra_class(self.db, c1, day_recent, '14:00', '15:00')
+        academics.add_extra_class(self.db, c1, today.isoformat(), '11:30', '12:30')
+
+        # Course with only unmarked classes distinguishes unknown from absence and stays out of Watch (held=0).
+        c_unknown = academics.save_course(
+            self.db, 'Seminar', code='CS 799', target_attendance=75,
+            start_day=(today - dt.timedelta(days=10)).isoformat(), today=today,
+        )
+        academics.add_extra_class(self.db, c_unknown, day_recent, '10:00', '11:00')
+        unknown_stats = academics.attendance_stats(self.db, c_unknown, now=now)
+        self.assertEqual((unknown_stats['held'], unknown_stats['absent'], unknown_stats['unmarked']), (0, 0, 1))
+        self.assertIsNone(unknown_stats['percentage'])
+
+        with patch('academics.unmarked_classes', wraps=academics.unmarked_classes) as spy:
+            radar = academics.workload_radar(self.db, now=now)
+            self.assertEqual(spy.call_count, 1)
+
+        watch = radar['attendance_watch']
+        self.assertEqual([w['course_id'] for w in watch], [c1])
+        w = watch[0]
+        stats = academics.attendance_stats(self.db, c1, now=now)
+        report_att = next(c['attendance'] for c in academics.course_reports(self.db, now=now) if c['id'] == c1)
+        self.assertEqual(stats['unmarked'], 3)
+        self.assertEqual(report_att['unmarked'], 3)
+        self.assertEqual((w['attended'], w['absent'], w['excused'], w['cancelled'], w['held']), (2, 1, 1, 1, 4))
+        self.assertAlmostEqual(w['percentage'], 50.0)
+        self.assertEqual((w['target'], w['min_attendance'], w['status']), (75, 75, 'below'))
+        self.assertEqual((w['met'], w['can_miss'], w['need_attend'], w['remaining'], w['feasible']), (False, 0, 4, 0, False))
+        self.assertEqual((w['unmarked'], w['lookback_days']), (3, 14))
+        self.assertEqual(w['target_kind'], 'unmarked')
+        self.assertEqual(w['target_occurrence']['override_id'], ovr_late)
+        self.assertEqual(w['target_key'], academics.occurrence_key(w['target_occurrence']))
+
+        # Once all unmarked classes are marked, Watch falls back to the latest resolvable non-cancelled mark.
+        academics.mark_attendance(self.db, c1, day_14, '09:00', '10:00', status='Present', override_id=ovr_14)
+        academics.mark_attendance(self.db, c1, day_recent, '09:00', '10:00', status='Present', override_id=ovr_early)
+        academics.mark_attendance(self.db, c1, day_recent, '14:00', '15:00', status='Present', override_id=ovr_late)
+        w2 = academics.workload_radar(self.db, now=now)['attendance_watch'][0]
+        self.assertEqual((w2['unmarked'], w2['status'], w2['target_kind']), (0, 'below', 'marked'))
+        self.assertEqual(w2['target_occurrence']['override_id'], ovr_late)
+        self.assertEqual(w2['target_key'], academics.occurrence_key(w2['target_occurrence']))
+
+        # Removing the latest extra class safely skips the orphaned log and falls back to the prior valid mark.
+        academics.remove_override(self.db, ovr_late)
+        w3 = academics.workload_radar(self.db, now=now)['attendance_watch'][0]
+        self.assertEqual(w3['target_kind'], 'marked')
+        self.assertEqual(w3['target_occurrence']['override_id'], ovr_early)
+
+        # If a course in Watch has no resolvable timetable occurrences, fallback stays None.
+        c_orphan = academics.save_course(self.db, 'Legacy', code='CS 050', target_attendance=75, today=today)
+        academics.mark_attendance(self.db, c_orphan, day_recent, '08:00', '09:00', status='Absent')
+        w_orphan = next(item for item in academics.workload_radar(self.db, now=now)['attendance_watch'] if item['course_id'] == c_orphan)
+        self.assertIsNone(w_orphan['target_occurrence'])
+        self.assertIsNone(w_orphan['target_key'])
+        self.assertIsNone(w_orphan['target_kind'])
+
+        # A low-attendance course with only a mark 15 days ago stays on Watch without targeting the old class.
+        c_old_mark = academics.save_course(
+            self.db, 'History', code='HS 101', target_attendance=75,
+            start_day=(today - dt.timedelta(days=20)).isoformat(), today=today,
+        )
+        ovr_old_mark = academics.add_extra_class(self.db, c_old_mark, day_15, '10:00', '11:00')
+        academics.mark_attendance(
+            self.db, c_old_mark, day_15, '10:00', '11:00', status='Absent', override_id=ovr_old_mark, now=now.timestamp(),
+        )
+        w_old = next(item for item in academics.workload_radar(self.db, now=now)['attendance_watch'] if item['course_id'] == c_old_mark)
+        self.assertEqual((w_old['held'], w_old['absent'], w_old['unmarked'], w_old['status']), (1, 1, 0, 'below'))
+        self.assertIsNone(w_old['target_occurrence'])
+        self.assertIsNone(w_old['target_key'])
+        self.assertIsNone(w_old['target_kind'])
+
+    def test_duplicate_similar_classes_have_isolated_identity_and_marks(self):
+        now = dt.datetime.combine(self.monday, dt.time(15, 0))
+        cid = academics.save_course(
+            self.db, 'Algorithms', code='CS 218', target_attendance=75,
+            start_day=self.monday.isoformat(), today=self.monday,
+        )
+        s1 = academics.save_slot(self.db, cid, self.monday.weekday(), '09:30', '10:30', kind='Lecture')
+        s2 = academics.save_slot(self.db, cid, self.monday.weekday(), '09:30', '10:30', kind='Lecture')
+        ovr = academics.add_extra_class(
+            self.db, cid, self.monday.isoformat(), '09:30', '10:30', kind='Lecture', note='Extra handout',
+        )
+        classes = academics.day_classes(self.db, self.monday, now=now)
+        self.assertEqual(len(classes), 3)
+        self.assertEqual(len({academics.occurrence_key(o) for o in classes}), 3)
+
+        academics.mark_attendance(
+            self.db, cid, self.monday.isoformat(), '09:30', '10:30', kind='Lecture',
+            status='Absent', note='S1 note', slot_id=s1,
+        )
+        academics.cancel_occurrence(
+            self.db, cid, self.monday.isoformat(), '09:30', '10:30', kind='Lecture',
+            slot_id=s2, note='S2 cancelled',
+        )
+        by_id = {(o['slot_id'], o['override_id']): o for o in academics.day_classes(self.db, self.monday, now=now)}
+        self.assertEqual((by_id[(s1, None)]['attendance_status'], by_id[(s1, None)]['attendance_note']), ('Absent', 'S1 note'))
+        self.assertEqual((by_id[(s2, None)]['cancelled'], by_id[(s2, None)]['cancel_note']), (True, 'S2 cancelled'))
+        self.assertEqual((by_id[(None, ovr)]['attendance_status'], by_id[(None, ovr)]['attendance_note']), ('', 'Extra handout'))
+
+        w = academics.workload_radar(self.db, now=now)['attendance_watch'][0]
+        self.assertEqual(w['unmarked'], 1)
+        self.assertEqual(w['target_kind'], 'unmarked')
+        self.assertEqual(w['target_occurrence']['override_id'], ovr)
+        self.assertIsNone(w['target_occurrence']['slot_id'])
+
+        academics.mark_attendance(
+            self.db, cid, self.monday.isoformat(), '09:30', '10:30', kind='Lecture',
+            status='Present', note='Extra handout', override_id=ovr,
+        )
+        academics.clear_attendance(
+            self.db, cid, self.monday.isoformat(), '09:30', kind='Lecture', override_id=ovr,
+        )
+        after = {(o['slot_id'], o['override_id']): o for o in academics.day_classes(self.db, self.monday, now=now)}
+        self.assertEqual((after[(s1, None)]['attendance_status'], after[(s1, None)]['attendance_note']), ('Absent', 'S1 note'))
+        self.assertTrue(after[(s2, None)]['cancelled'])
+        self.assertEqual((after[(None, ovr)]['attendance_status'], after[(None, ovr)]['attendance_note']), ('', 'Extra handout'))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1004,3 +1004,99 @@ class DailyWorkflows(unittest.TestCase):
         with patch.object(desk.Gtk.Dialog, 'run', drive):
             routine_ui.edit(win, self.now.date())
         self.assertEqual(steps, [0, 1])
+
+    def test_timetable_focus_occurrence_duplicate_stale_notes_and_undo(self):
+        import academics_ui
+        win = self.window()
+        page = win.timetable_page
+        today = self.now.date()
+        target_day = today - dt.timedelta(days=8)
+        prior_day = today - dt.timedelta(days=10)
+        cid = academics.save_course(
+            self.db, 'Algorithms', code='CS 218', target_attendance=75,
+            start_day=(today - dt.timedelta(days=30)).isoformat(), today=today,
+        )
+        prior_ovr = academics.add_extra_class(self.db, cid, prior_day.isoformat(), '09:00', '10:00')
+        academics.mark_attendance(self.db, cid, prior_day.isoformat(), '09:00', '10:00', status='Absent', override_id=prior_ovr)
+        ovr1 = academics.add_extra_class(self.db, cid, target_day.isoformat(), '09:00', '10:00', note='First copy')
+        academics.mark_attendance(self.db, cid, target_day.isoformat(), '09:00', '10:00', status='Present', note='First copy', override_id=ovr1)
+        ovr2 = academics.add_extra_class(self.db, cid, target_day.isoformat(), '09:00', '10:00', note='Second copy')
+        reg_sid = academics.save_slot(
+            self.db, cid, target_day.weekday(), '14:00', '15:00',
+            effective_from=target_day.isoformat(), effective_until=target_day.isoformat(),
+        )
+        with self.db:
+            self.db.execute(
+                """INSERT INTO class_overrides
+                   (course_id, slot_id, day, start_time, end_time, kind, room, status, note)
+                   VALUES (?,?,?,?,?,?,'','cancelled','Holiday')""",
+                (cid, reg_sid, target_day.isoformat(), '14:00', '15:00', 'Lecture'),
+            )
+
+        att = academics.workload_radar(self.db, now=self.now)['attendance_watch'][0]
+        self.assertEqual((att['target_kind'], att['unmarked']), ('unmarked', 1))
+        self.assertEqual(att['target_occurrence']['override_id'], ovr2)
+        self.assertIn('Attend next 2 classes', academics_ui.attendance_margin(att))
+
+        def settle():
+            while desk.Gtk.events_pending():
+                desk.Gtk.main_iteration_do(False)
+
+        page.review_unmarked()
+        settle()
+        self.assertEqual((page.week_offset, page.unmarked_expanded), (0, True))
+
+        self.assertTrue(page.focus_occurrence(att['target_key']))
+        settle()
+        self.assertEqual(win.notebook.get_current_page(), 6)
+        self.assertLess(page.week_offset, 0)
+        self.assertIn(att['target_key'], page._tiles)
+        self.assertIs(win.get_focus(), page._tiles[att['target_key']])
+
+        def by_identity():
+            return {(o['slot_id'], o['override_id']): o for o in academics.day_classes(self.db, target_day, include_cancelled=True)}
+
+        # Mark and undo on the duplicate extra class preserves its note and leaves its sibling untouched.
+        occ2 = by_identity()[(None, ovr2)]
+        page._toggle_status(occ2, 'Present')
+        settle()
+        marked = by_identity()
+        self.assertEqual((marked[(None, ovr2)]['attendance_status'], marked[(None, ovr2)]['attendance_note']), ('Present', 'Second copy'))
+        self.assertTrue(page.undo_attendance())
+        settle()
+        after_undo = by_identity()
+        self.assertEqual((after_undo[(None, ovr2)]['attendance_status'], after_undo[(None, ovr2)]['attendance_note']), ('', 'Second copy'))
+        self.assertEqual((after_undo[(None, ovr1)]['attendance_status'], after_undo[(None, ovr1)]['attendance_note']), ('Present', 'First copy'))
+
+        # Unmark and undo on the already-marked sibling restores status and note.
+        page._toggle_status(after_undo[(None, ovr1)], 'Present')
+        settle()
+        self.assertEqual(by_identity()[(None, ovr1)]['attendance_status'], '')
+        self.assertTrue(page.undo_attendance())
+        settle()
+        self.assertEqual((by_identity()[(None, ovr1)]['attendance_status'], by_identity()[(None, ovr1)]['attendance_note']), ('Present', 'First copy'))
+
+        # Clearing and undoing a class_overrides-only cancellation preserves cancel_note.
+        occ_reg = by_identity()[(reg_sid, None)]
+        self.assertEqual((occ_reg['cancelled'], occ_reg['attendance_note'], occ_reg['cancel_note']), (True, '', 'Holiday'))
+        page._toggle_status(occ_reg, 'Cancelled')
+        settle()
+        self.assertFalse(by_identity()[(reg_sid, None)]['cancelled'])
+        self.assertTrue(page.undo_attendance())
+        settle()
+        restored_reg = by_identity()[(reg_sid, None)]
+        self.assertEqual((restored_reg['cancelled'], restored_reg['cancel_note']), (True, 'Holiday'))
+
+        # Stale, cancelled, and malformed targets fail safely without changing page or week.
+        cancelled_key = academics.occurrence_key(restored_reg)
+        academics.remove_override(self.db, ovr2)
+        prev_offset = page.week_offset
+        win.notebook.set_current_page(0)
+        settle()
+        with patch.object(win, 'feedback') as fb:
+            self.assertFalse(page.focus_occurrence(att['target_key']))
+            self.assertFalse(page.focus_occurrence(cancelled_key))
+            self.assertFalse(page.focus_occurrence(None))
+            self.assertFalse(page.focus_occurrence({}))
+            self.assertEqual(fb.call_count, 4)
+        self.assertEqual((win.notebook.get_current_page(), page.week_offset), (0, prev_offset))

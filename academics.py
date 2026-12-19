@@ -24,6 +24,7 @@ TOPIC_ICONS = {
 }
 ASSESSMENT_KINDS = ('Quiz', 'Assignment', 'Midsem', 'Endsem', 'Project', 'Exam', 'Other')
 DAY_NAMES = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
+UNMARKED_LOOKBACK_DAYS = 14
 IITB_SLOTS = OrderedDict([
     ('1', {'label': 'Slot 1', 'kind': 'Lecture', 'meetings': [(0, '08:30', '09:25'), (1, '09:30', '10:25'), (3, '10:35', '11:30')]}),
     ('2', {'label': 'Slot 2', 'kind': 'Lecture', 'meetings': [(0, '09:30', '10:25'), (1, '10:35', '11:30'), (3, '11:35', '12:30')]}),
@@ -509,14 +510,30 @@ def _find_attendance_row(db, course_id, day_str, start_time, kind, slot_id=None,
         row = db.execute('SELECT id FROM attendance_log WHERE slot_id=? AND day=?', (slot_id, day_str)).fetchone()
         if row:
             return row[0]
+        row = db.execute(
+            """SELECT id FROM attendance_log
+               WHERE course_id=? AND day=? AND start_time=? AND kind=?
+                 AND slot_id IS NULL AND override_id IS NULL""",
+            (course_id, day_str, start_time, kind),
+        ).fetchone()
+        return row[0] if row else None
     if override_id is not None:
         row = db.execute(
             'SELECT id FROM attendance_log WHERE override_id=? AND day=?', (override_id, day_str)
         ).fetchone()
         if row:
             return row[0]
+        row = db.execute(
+            """SELECT id FROM attendance_log
+               WHERE course_id=? AND day=? AND start_time=? AND kind=?
+                 AND slot_id IS NULL AND override_id IS NULL""",
+            (course_id, day_str, start_time, kind),
+        ).fetchone()
+        return row[0] if row else None
     row = db.execute(
-        'SELECT id FROM attendance_log WHERE course_id=? AND day=? AND start_time=? AND kind=?',
+        """SELECT id FROM attendance_log
+           WHERE course_id=? AND day=? AND start_time=? AND kind=?
+           ORDER BY (slot_id IS NULL AND override_id IS NULL) DESC, id ASC""",
         (course_id, day_str, start_time, kind),
     ).fetchone()
     return row[0] if row else None
@@ -635,6 +652,28 @@ def cancel_day(db, day, note='Holiday'):
     return count
 
 
+def occurrence_key(occ):
+    return (
+        occ['day'],
+        occ['course_id'],
+        occ.get('slot_id'),
+        occ.get('override_id'),
+        occ['start_time'],
+        occ['kind'],
+    )
+
+
+def _occurrence_recency(occ):
+    return (
+        occ['day'],
+        occ.get('end_min', _to_minutes(occ['end_time'])),
+        occ.get('start_min', _to_minutes(occ['start_time'])),
+        occ.get('slot_id') or 0,
+        occ.get('override_id') or 0,
+        occ.get('kind', ''),
+    )
+
+
 def day_classes(db, day, now=None, include_cancelled=True):
     day_obj = dt.date.fromisoformat(day) if isinstance(day, str) else day
     day_str = day_obj.isoformat()
@@ -666,7 +705,11 @@ def day_classes(db, day, now=None, include_cancelled=True):
     logs = worklog.rows(db, 'SELECT * FROM attendance_log WHERE day=?', (day_str,))
     by_slot = {r['slot_id']: r for r in logs if r['slot_id'] is not None}
     by_ovr = {r['override_id']: r for r in logs if r['override_id'] is not None}
-    by_tuple = {(r['course_id'], r['start_time'], r['kind']): r for r in logs}
+    by_tuple = {
+        (r['course_id'], r['start_time'], r['kind']): r
+        for r in logs
+        if r['slot_id'] is None and r['override_id'] is None
+    }
 
     items = []
     for s in slots:
@@ -1028,8 +1071,8 @@ def due_class_reminder(db, now=None, lead_minutes=30, gap_minutes=15):
     return None
 
 
-def unmarked_classes(db, now=None, days_back=14):
-    now = now or dt.datetime.now()
+def unmarked_classes(db, now=None, days_back=UNMARKED_LOOKBACK_DAYS):
+    now = _coerce_datetime(now)
     today = now.date()
     stamp = now.timestamp()
     courses = {c['id']: c for c in all_courses(db, include_archived=False)}
@@ -1101,7 +1144,7 @@ def attendance_stats(db, course_id, now=None, unmarked_count=None):
     course = get_course(db, course_id)
     if not course:
         return None
-    now = now or dt.datetime.now()
+    now = _coerce_datetime(now)
     rows = worklog.rows(db, 'SELECT status FROM attendance_log WHERE course_id=?', (course_id,))
     attended = sum(r['status'] == 'Present' for r in rows)
     absent = sum(r['status'] == 'Absent' for r in rows)
@@ -1125,7 +1168,9 @@ def attendance_stats(db, course_id, now=None, unmarked_count=None):
                 den = 100 - target
                 need_attend = (num + den - 1) // den
     if unmarked_count is None:
-        unmarked_count = sum(1 for u in unmarked_classes(db, now=now) if u['course_id'] == course_id)
+        unmarked_count = sum(
+            1 for u in unmarked_classes(db, now=now, days_back=UNMARKED_LOOKBACK_DAYS) if u['course_id'] == course_id
+        )
     remaining = _remaining_scheduled_classes(db, course, now.date(), now.timestamp())
     feasible = True
     if remaining is not None and need_attend is not None and need_attend > remaining:
@@ -1415,7 +1460,7 @@ def list_tasks(db, course_id=None, include_done=True, *, archived=False):
 
 
 def course_reports(db, now=None):
-    now = now or dt.datetime.now()
+    now = _coerce_datetime(now)
     goal_by_id = {g['id']: g for g in goals.reports(db, now.timestamp())}
     slots_by_course = defaultdict(list)
     for slot in list_slots(db, include_inactive=False):
@@ -1431,8 +1476,13 @@ def course_reports(db, now=None):
         if w.get('course_id') and not w['archived']:
             tasks_by_course[w['course_id']].append(w)
     unmarked_counts = defaultdict(int)
-    for u in unmarked_classes(db, now=now):
-        unmarked_counts[u['course_id']] += 1
+    latest_unmarked = {}
+    for u in unmarked_classes(db, now=now, days_back=UNMARKED_LOOKBACK_DAYS):
+        cid = u['course_id']
+        unmarked_counts[cid] += 1
+        prev = latest_unmarked.get(cid)
+        if prev is None or _occurrence_recency(u) > _occurrence_recency(prev):
+            latest_unmarked[cid] = u
 
     out = []
     for course in all_courses(db, include_archived=True):
@@ -1446,6 +1496,7 @@ def course_reports(db, now=None):
                 short=short_course(course),
                 slots=slots_by_course[cid],
                 attendance=attendance_stats(db, cid, now=now, unmarked_count=unmarked_counts[cid]),
+                latest_unmarked=latest_unmarked.get(cid),
                 topics=topics,
                 topic_summary=topic_summary(topics),
                 assessments=assess_by_course[cid],
@@ -1465,6 +1516,46 @@ def _coerce_datetime(now):
     if isinstance(now, dt.date):
         return dt.datetime.combine(now, dt.time.min)
     return dt.datetime.fromtimestamp(now)
+
+
+def _latest_marked_occurrence(db, course_id, now_dt):
+    today = now_dt.date()
+    start_str = (today - dt.timedelta(days=UNMARKED_LOOKBACK_DAYS)).isoformat()
+    today_str = today.isoformat()
+    now_ts = now_dt.timestamp()
+    rows = worklog.rows(
+        db,
+        """SELECT id, course_id, slot_id, override_id, day, start_time, end_time, kind, status
+           FROM attendance_log
+           WHERE course_id=? AND status != 'Cancelled' AND day >= ? AND day <= ?
+           ORDER BY day DESC, end_time DESC, start_time DESC, id DESC""",
+        (course_id, start_str, today_str),
+    )
+    day_cache = {}
+    for row in rows:
+        if row['slot_id'] is None and row['override_id'] is None:
+            continue
+        dstr = row['day']
+        if dstr not in day_cache:
+            try:
+                day_obj = dt.date.fromisoformat(dstr)
+            except ValueError:
+                day_cache[dstr] = []
+            else:
+                day_cache[dstr] = day_classes(db, day_obj, now=now_dt, include_cancelled=False)
+        matches = [
+            o for o in day_cache[dstr]
+            if o['slot_id'] == row['slot_id']
+            and o['override_id'] == row['override_id']
+            and o['course_id'] == row['course_id']
+            and o['start_time'] == row['start_time']
+            and o['kind'] == row['kind']
+            and o['attendance_status'] == row['status']
+            and o['end_ts'] <= now_ts
+        ]
+        if len(matches) == 1:
+            return matches[0]
+    return None
 
 
 def workload_radar(db, now=None, days_ahead=14, study_window_days=7):
@@ -1508,14 +1599,34 @@ def workload_radar(db, now=None, days_ahead=14, study_window_days=7):
             else:
                 att_status = None
             if att_status is not None:
+                target_occ = course.get('latest_unmarked')
+                if target_occ is not None:
+                    target_kind = 'unmarked'
+                else:
+                    target_occ = _latest_marked_occurrence(db, cid, now_dt)
+                    target_kind = 'marked' if target_occ is not None else None
                 attendance_watch.append({
                     'course_id': cid,
                     'course_short': short,
                     'percentage': pct,
                     'min_attendance': min_att,
+                    'target': att['target'],
                     'attended': att['attended'],
+                    'absent': att['absent'],
+                    'excused': att['excused'],
+                    'cancelled': att['cancelled'],
                     'held': held,
+                    'met': att['met'],
+                    'can_miss': att['can_miss'],
+                    'need_attend': att['need_attend'],
+                    'remaining': att['remaining'],
+                    'feasible': att['feasible'],
+                    'unmarked': att['unmarked'],
+                    'lookback_days': UNMARKED_LOOKBACK_DAYS,
                     'status': att_status,
+                    'target_occurrence': target_occ,
+                    'target_key': occurrence_key(target_occ) if target_occ is not None else None,
+                    'target_kind': target_kind,
                 })
 
         ts = course['topic_summary']
