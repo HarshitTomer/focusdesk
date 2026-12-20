@@ -1039,7 +1039,7 @@ class CoursesPage(Gtk.ScrolledWindow):
                 parts.append(f'{unmarked} unmarked class{"es" if unmarked != 1 else ""}')
             if behind:
                 parts.append(f'{behind} topic{"s" if behind != 1 else ""} behind lecture')
-            self.box.pack_start(label(' · '.join(parts), 'fd-note-box'), False, False, 0)
+            self.box.pack_start(label(' · '.join(parts), 'fd-summary'), False, False, 0)
 
         items = past if self.show_archived else active
         prep_tasks = {} if self.show_archived else academics.course_prep_tasks(self.db)
@@ -1047,7 +1047,7 @@ class CoursesPage(Gtk.ScrolledWindow):
             empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             empty.get_style_context().add_class('fd-card')
             empty.add(label('No courses yet' if not self.show_archived else 'No archived courses', 'fd-section'))
-            empty.add(label('Create a course to track class attendance, syllabus progress, exams, and weekly study time.'))
+            empty.add(label('Add your first course to plan classes, assessments and study time.'))
             self.box.pack_start(empty, False, False, 0)
         self.course_cards = {}
         for c in items:
@@ -1363,6 +1363,11 @@ class CoursesPage(Gtk.ScrolledWindow):
 
         while True:
             resp = dlg.run()
+            if aid and resp in (1, Gtk.ResponseType.OK):
+                rows = worklog.rows(self.db, 'SELECT * FROM assessments WHERE id=?', (aid,))
+                if not rows or any(item.get(k) != v for k, v in rows[0].items()):
+                    self.win.feedback('Assessment changed', 'Reopen it to edit the latest version.')
+                    break
             if resp == 1 and aid:
                 self.win.reversible('Assessment removed', ('assessments',),
                                     lambda: academics.delete_assessment(self.db, aid))
@@ -1486,6 +1491,11 @@ class CoursesPage(Gtk.ScrolledWindow):
 
         while True:
             resp = dlg.run()
+            if cid and resp in (1, 2, Gtk.ResponseType.OK):
+                latest = academics.get_course(self.db, cid)
+                if not latest or any(item.get(k) != v for k, v in latest.items()):
+                    self.win.feedback('Course changed', 'Reopen it to edit the latest version.')
+                    break
             if resp == 1 and cid:
                 academics.archive_course(self.db, cid, not item['archived'])
                 self.show_archived = False
@@ -1504,6 +1514,9 @@ class CoursesPage(Gtk.ScrolledWindow):
                 confirm.destroy()
                 if not confirmed:
                     continue
+                if academics.get_course(self.db, cid) != latest:
+                    self.win.feedback('Course changed', 'Review the course before deleting it.')
+                    break
                 self.win.reversible('Course removed', ('courses', 'class_slots', 'class_overrides', 'attendance_log',
                                                        'course_topics', 'assessments', 'work_items'),
                                     lambda: academics.delete_course(self.db, cid))
@@ -2024,8 +2037,9 @@ class TasksPage(Gtk.ScrolledWindow):
             self.overdue_btn.show()
         else:
             self.overdue_btn.hide()
-        self.browse_open_btn.show()
-        self.today_footer.show()
+        show_browse = bool(counts['main_total'] or query or self.filter_course is not None)
+        self.browse_open_btn.set_visible(show_browse)
+        self.today_footer.set_visible(show_browse or self.overdue_btn.get_visible())
 
         if (self._rendered_tasks is None or self._rendered_tasks[0] != 'today'
                 or counts['main_total'] == 0 or not self._today_cards):
@@ -2102,7 +2116,7 @@ class TasksPage(Gtk.ScrolledWindow):
                     empty.add(label('Nothing scheduled or due today', 'fd-section'))
                     btn_row = Gtk.Box(spacing=8)
                     btn_row.add(button('Browse open tasks', lambda: self._set_status('open'), 'fd-pill-active'))
-                    btn_row.add(button('New task', lambda: self._task_dialog(), 'suggested-action'))
+                    btn_row.add(button('New task', lambda: self._task_dialog(), 'fd-plain'))
                     empty.add(btn_row)
             else:
                 empty.add(label('No remaining tasks scheduled or due today', 'fd-section'))
@@ -2826,7 +2840,9 @@ class TasksPage(Gtk.ScrolledWindow):
                 if wid:
                     latest = worklog.get(self.db, wid)
                     if not latest or latest['archived'] or any(
-                            latest[k] != item[k] for k in ('task', 'course_id', 'kind', 'due_at', 'estimate_minutes', 'action')):
+                            latest[k] != item[k] for k in (
+                                'task', 'course_id', 'kind', 'due_at', 'estimate_minutes', 'action',
+                                'resource', 'workspace_extra', 'open_on_start', 'outcome', 'waiting_on')):
                         self.win.feedback('Task changed', 'Reopen the task to edit the latest version.')
                         break
                     updates = dict(

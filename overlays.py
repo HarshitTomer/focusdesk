@@ -94,6 +94,10 @@ class MiniTimer(Gtk.Window):
         self.timer.set_tooltip_text(task or 'Open Focusdesk')
         self.timer.get_accessible().set_name(f'Open Focusdesk · {text} · {task}')
         ctx = self.get_style_context()
+        if phase == 'break':
+            ctx.add_class('resting')
+        else:
+            ctx.remove_class('resting')
         if phase == 'paused':
             ctx.add_class('held')
         else:

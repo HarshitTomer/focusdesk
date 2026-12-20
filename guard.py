@@ -156,9 +156,9 @@ class Guard:
     def act(self, msg):
         self.tick()
         op = msg.get('op')
-        if op == 'resume' and self.end:
+        if op in ('start', 'resume') and self.end:
             raise ValueError('Another focus lease is active')
-        if op in ('start', 'resume') and not self.end:
+        if op in ('start', 'resume'):
             if op == 'resume':
                 seconds = msg.get('seconds')
                 if type(seconds) is not int or not 1 <= seconds <= MAX_LEASE_MINUTES * 60:
@@ -206,7 +206,7 @@ class Guard:
             self.end = new_end
         elif op == 'stop':
             self.stop()
-        elif op not in ('status', 'start'):
+        elif op != 'status':
             raise ValueError('Unknown request')
         return {'end': self.end, 'domains': self.domains}
 

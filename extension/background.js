@@ -17,7 +17,8 @@ async function saveState() {
   try {
     await api.storage.session.set({
       policy,
-      temporary: [...temporary.entries()],
+      // Chrome serializes Infinity as null, Firefox uses structured clone.
+      temporary: [...temporary].map(([host, exp]) => [host, exp === Infinity ? null : exp]),
       detours,
       lastWorkTab: [...lastWorkTab.entries()],
       redirects: [...redirects.entries()],
@@ -241,7 +242,13 @@ async function receive(next) {
 
 function connect() {
   if (port) return;
-  port = api.runtime.connectNative('org.focusdesk.local');
+  try {
+    port = api.runtime.connectNative('org.focusdesk.local');
+  } catch {
+    clearTimeout(retry);
+    retry = setTimeout(connect, 5000);
+    return;
+  }
   broadcast();
   port.onMessage.addListener(receive);
   port.onDisconnect.addListener(() => {
@@ -324,8 +331,16 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return handleMessage(msg, sender, sendResponse);
 });
 
-api.tabs.onRemoved.addListener(id => {
-  if (redirects.delete(id)) saveState();
+api.tabs.onRemoved.addListener(async id => {
+  if (!readyDone && ready) await ready;
+  let changed = redirects.delete(id);
+  for (const [windowId, workId] of lastWorkTab) {
+    if (workId === id) {
+      lastWorkTab.delete(windowId);
+      changed = true;
+    }
+  }
+  if (changed) saveState();
 });
 api.tabs.onUpdated.addListener((_id, change, tab) => {
   // Firefox reports 'loading' with the previous URL when we redirect a tab.

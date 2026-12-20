@@ -164,7 +164,8 @@ def validate_config(raw):
     for slot in c['schedule']:
         if not isinstance(slot, dict) or not isinstance(slot.get('task', ''), str) or not isinstance(slot.get('days'), list):
             raise ValueError('Invalid schedule entry')
-        dt.time.fromisoformat(slot['time'])
+        # Scheduling and agenda ordering both use local minute precision.
+        clock = dt.time.fromisoformat(slot['time'])
         if slot.get('profile', c['profile']) not in ('research', 'closed') or not all(
             type(x) is int and 0 <= x < 7 for x in slot['days']
         ):
@@ -175,7 +176,7 @@ def validate_config(raw):
             isinstance(slot.get(field, ''), str) for field in ('action', 'resource')
         ):
             raise ValueError('Invalid schedule behavior or first action')
-        entry = dict(slot)
+        entry = dict(slot, time=clock.strftime('%H:%M'))
         entry.setdefault('enabled', True)
         normalized_schedule.append(entry)
     c['schedule'] = normalized_schedule
@@ -254,6 +255,8 @@ def guard(op='status', minutes=None, socket_path='/run/focusdesk/control'):
         unit = 'seconds' if op == 'resume' else 'minutes'
         conn.sendall(json.dumps({'op': op, unit: minutes}).encode() + b'\n')
         answer = json.load(conn.makefile('r'))
+    if not isinstance(answer, dict):
+        raise ValueError('Invalid blocking service response.')
     if 'error' in answer:
         raise ValueError(answer['error'])
     return answer

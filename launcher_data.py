@@ -481,7 +481,7 @@ def palette_items(db, query='', phase=None, extended=False, *, cfg=None, now=Non
         ('New course by slot', 'Choose an IITB timetable slot', 'new_course', None),
     ]
     if phase in (None, 'ready'):
-        commands.append(('Start focus', 'Start a focus session with the current task', 'start_focus', None))
+        commands.append(('Start focus', 'Start the featured task or open the custom timer', 'start_focus', None))
     if phase in (None, 'ready', 'break'):
         commands.append(('Start Next Up', 'Fit before class  ·  Ctrl+Shift+Enter', 'start_next', None))
     if phase == 'focus' or (phase == 'break' and not extended):

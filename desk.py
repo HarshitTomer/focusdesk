@@ -298,6 +298,25 @@ class App:
             'heartbeat': heartbeat,
         }
 
+    def _guard_reply(self, op='status', amount=None):
+        # A missing lease is an outage. Only an explicit zero means released.
+        if op == 'status':
+            reply = self._guard()
+        elif op == 'stop':
+            reply = self._guard('stop')
+        else:
+            reply = self._guard(op, amount)
+        if not isinstance(reply, dict) or type(reply.get('end')) is not int or reply['end'] < 0:
+            raise ValueError('Invalid blocking service lease.')
+        domains = reply.get('domains')
+        if not isinstance(domains, list) or not all(isinstance(d, str) for d in domains):
+            raise ValueError('Invalid blocking service rules.')
+        if op == 'stop' and reply['end'] > time.time():
+            raise ValueError('The blocking service did not release its lease.')
+        if op in ('start', 'resume', 'extend') and reply['end'] <= time.time():
+            raise ValueError('The guard did not start a new lease.')
+        return reply
+
     def _recover(self):
         """Reconcile durable work IDs with the guard without ever acquiring a lease."""
         now = int(time.time())
@@ -308,7 +327,7 @@ class App:
         snapshot = read(self.run_dir / 'status.json', {})
         active = worklog.rows(self.db, "SELECT * FROM sessions WHERE status='active' ORDER BY start DESC")
         try:
-            guard_state = self._guard()
+            guard_state = self._guard_reply()
         except (OSError, ValueError):
             guard_state = None
 
@@ -340,8 +359,7 @@ class App:
             return
 
         if active:
-            raw_end = guard_state.get('end')
-            end = raw_end if type(raw_end) is int else 0
+            end = guard_state['end']
             match = next((r for r in active if r['finish'] == end and end and
                           end > now and r['start'] <= now + 5), None)
             for row in active:
@@ -895,7 +913,7 @@ class App:
                     if self.state['phase'] == 'focus' and not self.pause_focus():
                         return False
                 seconds = self.remaining_seconds() if carry else None
-                reply = self._guard('resume', seconds) if carry else self._guard('start', minutes)
+                reply = self._guard_reply('resume', seconds) if carry else self._guard_reply('start', minutes)
                 now = int(time.time())
                 if switching is not None:
                     with self.db:
@@ -1028,7 +1046,7 @@ class App:
         if now >= self.state['end']:
             return False
         try:
-            self._guard('stop')
+            self._guard_reply('stop')
         except (OSError, ValueError) as e:
             self._set_protection_alert()
             overlay('Could not pause focus', str(e))
@@ -1064,9 +1082,7 @@ class App:
             return False
         seconds = self.remaining_seconds()
         try:
-            reply = self._guard('resume', seconds)
-            if reply.get('end', 0) <= time.time():
-                raise ValueError('The guard did not start a new lease.')
+            reply = self._guard_reply('resume', seconds)
         except (OSError, ValueError) as e:
             self._set_protection_alert()
             overlay('Still paused', str(e))
@@ -1094,7 +1110,7 @@ class App:
             overlay('Checking focus timer', 'Wait for the blocking service to reconnect.')
             return
         try:
-            reply = self._guard('extend', minutes)
+            reply = self._guard_reply('extend', minutes)
         except (OSError, ValueError) as e:
             self._set_protection_alert()
             overlay('Could not extend focus', str(e))
@@ -1110,7 +1126,7 @@ class App:
     def _end_attempt(self, status):
         if self.state.get('phase') != 'paused' or not self.guard_ok:
             try:
-                self._guard('stop')
+                self._guard_reply('stop')
             except (OSError, ValueError) as e:
                 self._set_protection_alert()
                 overlay('Check the blocking service', str(e))
@@ -1242,7 +1258,7 @@ class App:
                     [('Open Setup', self._open_setup)])
             return
         try:
-            reply = self._guard('start', 5)
+            reply = self._guard_reply('start', 5)
         except (OSError, ValueError) as e:
             self._set_protection_alert()
             overlay('Extension unavailable', str(e))
@@ -1251,6 +1267,8 @@ class App:
             self.window.save_pending_break_notes()
         dismiss_popup()
         now = int(time.time())
+        self.guard_ok = True
+        self._protection_alert_until = 0
         self.state.update(phase='focus', end=reply['end'], extended=True, domains=reply['domains'],
                           heartbeat=now, clock_start=now)
         self.db.execute("""INSERT OR REPLACE INTO timer_breaks(session,paused,resumed)
@@ -1665,12 +1683,16 @@ class App:
                 request['minutes'] = appt['minutes'] or 10
             self.start(request)
 
-    def act_on_event(self, event, day, action, *, require_same_day=False, allow_review=False):
+    def act_on_event(self, event, day, action, *, require_same_day=False, allow_review=False,
+                     replace_break=False):
         """Validate a scheduled event on its intended day before acting, guarding double clicks."""
         key = agenda.event_key(event) if event else None
         if action == 'requested' and key and key in self._acting_keys:
             return False, 'busy'
         now = dt.datetime.fromtimestamp(time.time())
+        # An explicit launcher start can replace a break. Leave it running
+        # until the booking is revalidated and the new guard lease succeeds.
+        replacing = replace_break and action == 'requested' and self.state.get('phase') == 'break'
         live, reason = agenda.validate_schedule_action(
             self.db,
             event,
@@ -1678,7 +1700,7 @@ class App:
             action,
             self.cfg,
             now,
-            self.state,
+            {} if replacing else self.state,
             starting=bool(self.starting or (key and key in self._acting_keys)),
             eligible=self._eligible_work,
             require_same_day=require_same_day,
@@ -2129,13 +2151,8 @@ class App:
         if phase == 'focus' and (now - self.last_guard >= 4 or now >= end):
             self.last_guard = now
             try:
-                s = self._guard()
-                if not isinstance(s, dict):
-                    raise ValueError('Invalid blocking service response.')
-                raw_end = s.get('end', 0)
-                if not isinstance(raw_end, (int, float)) or isinstance(raw_end, bool):
-                    raise ValueError('Invalid blocking service lease.')
-                guard_end = raw_end
+                s = self._guard_reply()
+                guard_end = s['end']
                 unrelated = bool(guard_end and guard_end != end)
                 if not guard_end or unrelated:
                     reconciling = self._needs_guard_reconcile
@@ -2170,9 +2187,10 @@ class App:
                         self._needs_guard_reconcile = False
                         self._recovery_status_hb = None
                         self._finalize_other_active_rows(self.state.get('start'), now, self.state, None)
-                        if not self.state.get('domains') and s.get('domains'):
-                            self.state['domains'] = list(s['domains'])
-                            write(self.data_dir / 'session.json', self.state)
+                    if self.state.get('domains') != s['domains']:
+                        self.state['domains'] = list(s['domains'])
+                        write(self.data_dir / 'session.json', self.state)
+                        self.publish()
             except (OSError, ValueError):
                 reconciling = self._needs_guard_reconcile
                 was_guard_ok = self.guard_ok

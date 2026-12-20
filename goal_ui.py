@@ -142,8 +142,8 @@ class GoalsPage(Gtk.ScrolledWindow):
         if (not active or self.show_templates) and not self.show_archived:
             intro = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
             intro.get_style_context().add_class('fd-card')
-            intro.add(label('What do you want to keep showing up for?', 'fd-section'))
-            intro.add(label('Pick a starting point. Change the name, target and days before saving.'))
+            intro.add(label('Goal templates', 'fd-section'))
+            intro.add(label('Adjust the target and days before saving.'))
             for title, name, period, unit, target, action in (
                 ('CP practice   ·   30 min daily', 'CP practice', 'daily', 'minutes', 30, 'Open one problem and write a brute-force solution'),
                 ('Semester course   ·   3 hours weekly', '', 'weekly', 'minutes', 180, 'Open the last lecture and solve one example'),
@@ -156,7 +156,7 @@ class GoalsPage(Gtk.ScrolledWindow):
             first = next_goal(active)
             caption = (f"Up next   ·   {first['name']}   ·   {remaining(first)}" if first else
                        'No targets left for today. Extra work still counts.')
-            self.box.pack_start(label(caption, 'fd-note-box'), False, False, 0)
+            self.box.pack_start(label(caption, 'fd-summary'), False, False, 0)
         for g in (past if self.show_archived else active):
             self.box.pack_start(self.card(g, next_task=next_tasks.get(g['id'])), False, False, 0)
         self.box.show_all()
@@ -186,7 +186,7 @@ class GoalsPage(Gtk.ScrolledWindow):
                 start_btn.get_accessible().set_name(f"Start 10 min for {g['name']}")
                 top.pack_end(start_btn, False, False, 0)
                 if g['unit'] == 'results' and not g['met']:
-                    done_btn = button('Mark done', lambda: self.check_in(g), 'suggested-action')
+                    done_btn = button('Mark done', lambda: self.check_in(g), 'fd-pill-active')
                     done_btn.get_accessible().set_name(f"Mark goal {g['name']} done")
                     top.pack_end(done_btn, False, False, 0)
         box.pack_start(top, False, False, 0)
@@ -352,6 +352,11 @@ class GoalsPage(Gtk.ScrolledWindow):
         dlg.show_all()
         while True:
             response = dlg.run()
+            if gid and response in (1, Gtk.ResponseType.OK):
+                latest = goals.get(self.db, gid)
+                if not latest or any(item.get(k) != v for k, v in latest.items()):
+                    self.win.feedback('Goal changed', 'Reopen it to edit the latest version.')
+                    break
             if response == 1 and gid:
                 goals.archive(self.db, gid, not item['archived'])
                 self.show_archived = False

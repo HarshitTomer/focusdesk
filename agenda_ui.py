@@ -74,14 +74,17 @@ class DayPage(Gtk.Box):
         nav.pack_start(jump, True, True, 0)
         for caption, offset in [('‹', -1), ('Today', 0), ('›', 1)]:
             btn = button(caption, lambda n=offset: self.navigate(n), 'fd-pill')
-            btn.set_tooltip_text({-1: 'Previous day', 0: 'Today', 1: 'Next day'}[offset])
+            action = {-1: 'Previous day', 0: 'Today', 1: 'Next day'}[offset]
+            btn.set_tooltip_text(action)
+            btn.get_accessible().set_name(action)
             nav.add(btn)
         nav.add(button('Daily routine', lambda: routine_ui.edit(win, self.day), 'fd-pill'))
         nav.add(button('+ Plan time', self.edit, 'suggested-action'))
         self.add(nav)
         self.suggestion = stack()
+        self.suggestion.set_no_show_all(True)
         self.add(self.suggestion)
-        self.summary = label('')
+        self.summary = label('', 'fd-summary')
         self.add(self.summary)
         self.now_line = label('', 'fd-goal-line')
         self.add(self.now_line)
@@ -125,6 +128,7 @@ class DayPage(Gtk.Box):
         self.scroll.get_vadjustment().set_value(0)
 
     def _review_routine(self):
+        self.suggestion.hide()
         for child in self.suggestion.get_children():
             child.destroy()
         item = planner.routine_proposal(self.db, self.app.cfg)
@@ -154,7 +158,8 @@ class DayPage(Gtk.Box):
         actions.add(button('Reject', lambda: decide(False), 'fd-pill'))
         card.add(actions)
         self.suggestion.add(card)
-        self.suggestion.show_all()
+        card.show_all()
+        self.suggestion.show()
 
     def refresh(self):
         self._review_routine()
@@ -201,9 +206,7 @@ class DayPage(Gtk.Box):
             parts.append(f"Now {now:%H:%M} · " + (', '.join(active) or 'Open time'))
         if upcoming:
             parts.append(f"Next {upcoming['start']:%H:%M} · {upcoming['title']}")
-        if totals['has_conflict']:
-            parts.append('Overlaps')
-        self.now_line.set_text('     '.join(parts))
+        self.now_line.set_text('   ·   '.join(parts))
         self.now_line.set_visible(bool(parts))
         focused = getattr(self.win.get_focus(), '_day_control', None)
         timeline = list(projected)
@@ -328,7 +331,7 @@ class DayPage(Gtk.Box):
                 meta.append(f"Leave by {row_data['leave_by']:%H:%M}")
             row.add(button('Classes', lambda: self.show_classes(start.date()), 'fd-mini'))
         elif kind in ('meal', 'sleep'):
-            if kind == 'sleep':
+            if kind == 'sleep' and row_data['label'] != row_data['title']:
                 meta.append(row_data['label'])
             meta.append('Quiet time')
             if kind == 'sleep' and event['owner'] < self.day:

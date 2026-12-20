@@ -68,7 +68,7 @@ def _restore_focus_state(snapshot):
     if editable_state is not None and isinstance(prior_focus, Gtk.Editable):
         bounds, cursor = editable_state
         if bounds and len(bounds) == 2:
-            prior_focus.select_region(bounds[0], bounds[1])
+            prior_focus.select_region(*(bounds[::-1] if cursor == bounds[0] else bounds))
         elif cursor is not None:
             prior_focus.set_position(cursor)
     if scroll is not None and scroll_pos is not None:
@@ -85,6 +85,7 @@ def open_palette_dialog(
     execute_item,
     styled,
     clear_children,
+    external_revision=lambda: None,
 ):
     """Build, populate, and display the Quick Launcher dialog; return it."""
     focus_snapshot = _capture_focus_state(parent)
@@ -96,7 +97,7 @@ def open_palette_dialog(
     area.set_spacing(10)
     area.set_border_width(14)
 
-    search_entry = Gtk.Entry(placeholder_text='Search tasks, assessments, goals, courses, or commands…')
+    search_entry = Gtk.Entry(placeholder_text='Search tasks, courses, goals or commands…')
     search_entry.get_style_context().add_class('fd-goal')
     area.pack_start(search_entry, False, False, 0)
 
@@ -129,7 +130,8 @@ def open_palette_dialog(
     def current_revision():
         state = app.state
         return (state.get('phase', 'ready'), bool(state.get('extended')), state.get('start'),
-                app.db.total_changes, int(time.time() // 60))
+                state.get('work_id'), app.db.total_changes, external_revision(),
+                int(time.time() // 60))
 
     def update_hint(item=None):
         if item is None:
@@ -140,6 +142,9 @@ def open_palette_dialog(
             phase=app.state.get('phase'),
             active_work_id=app.state.get('work_id'),
         )
+        if item is None:
+            hint.set_text('Try another search  ·  Esc to close')
+            return
         parts = [f'Enter: {action_text}']
         if item and item.get('resource'):
             parts.append('Shift+Enter: open link')
@@ -162,8 +167,9 @@ def open_palette_dialog(
         matches.clear()
         rendered_items.clear()
         clear_children(listbox)
-        if current_revision() != revision:
-            revision = current_revision()
+        latest = current_revision()
+        if latest != revision:
+            revision = latest
             catalog = collect_items(app.db, phase=revision[0], extended=revision[1])
         matches.extend(filter_items(catalog, search_entry.get_text()))
         if not matches:
@@ -217,6 +223,7 @@ def open_palette_dialog(
             hbox = Gtk.Box(spacing=10)
             vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             title_lbl = Gtk.Label(label=item['title'], xalign=0, ellipsize=Pango.EllipsizeMode.END)
+            styled(title_lbl, 'fd-palette-title')
             vbox.pack_start(title_lbl, False, False, 0)
             if item.get('subtitle'):
                 sub_lbl = styled(
@@ -328,12 +335,12 @@ def open_palette_dialog(
         if idx < 0 or idx >= len(rendered_items):
             return
         item = rendered_items[idx]
-        if current_revision() != revision:
-            latest = current_revision()
+        latest = current_revision()
+        if latest != revision:
             candidates = collect_items(app.db, phase=latest[0], extended=latest[1])
             # A timer may have changed under the open dialog. Never apply an
             # old command to a new attempt or launch a different search hit.
-            if revision[:3] != latest[:3] or item not in candidates:
+            if revision[:4] != latest[:4] or item not in candidates:
                 populate(preserve_selection=True)
                 hint.set_text('Results changed. Check the selection and press Enter again.')
                 return
@@ -357,6 +364,8 @@ def open_palette_dialog(
         if keyval == Gdk.KEY_Escape:
             cancel_dialog()
             return True
+        if mods and not (mods == Gdk.ModifierType.SHIFT_MASK and keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)):
+            return False
         if keyval in (Gdk.KEY_Page_Up, Gdk.KEY_Page_Down):
             row = listbox.get_selected_row()
             if row:
