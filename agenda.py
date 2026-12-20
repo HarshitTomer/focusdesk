@@ -92,6 +92,63 @@ def quiet_at(db, when, routine=None):
         (b['title'] for start, end, b in quiet_blocks(db, when.date()) if start <= when < end), None)
 
 
+def _study_minutes_map(db, work_ids):
+    """Batch-load original study-pair durations (deadline - planned) for legacy appointments."""
+    ids = sorted({wid for wid in work_ids if wid is not None})
+    if not ids:
+        return {}
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='study_days'").fetchone():
+        return {}
+    marks = ','.join('?' for _ in ids)
+    result = {}
+    for wid, planned, deadline in db.execute(
+        f'SELECT work_id, planned, deadline FROM study_days WHERE work_id IN ({marks})',
+        tuple(ids),
+    ).fetchall():
+        if planned is not None and deadline is not None and deadline > planned:
+            mins = int((deadline - planned) // 60)
+            if mins > 0:
+                result[wid] = mins
+    return result
+
+
+def resolve_occurrence_minutes(cfg_minutes, *, appt=None, slot=None, study_minutes_by_work=None):
+    """Single duration resolver for appointments, legacy study rows, and slot previews.
+
+    Explicit positive minutes win. Legacy study appointments without minutes use
+    their original (deadline - planned) span independent of snooze. Goal defaults
+    to 10 minutes. Otherwise falls back to cfg_minutes (never 1).
+    """
+    fallback = cfg_minutes if type(cfg_minutes) is int and cfg_minutes > 0 else 25
+    if appt:
+        raw = appt.get('minutes')
+        if type(raw) is int and raw > 0:
+            return raw
+        if study_minutes_by_work:
+            sm = study_minutes_by_work.get(appt.get('work_id'))
+            if type(sm) is int and sm > 0:
+                return sm
+        if '/goal-' in (appt.get('key') or ''):
+            return 10
+        return fallback
+    if slot:
+        raw = slot.get('minutes')
+        if type(raw) is int and raw > 0:
+            return raw
+        if slot.get('goal_id'):
+            return 10
+    return fallback
+
+
+def appointment_minutes(db, appt, cfg_minutes, *, study_minutes_by_work=None):
+    """Resolve duration for one appointment row without modifying stored records."""
+    if not appt:
+        return cfg_minutes if type(cfg_minutes) is int and cfg_minutes > 0 else 25
+    if study_minutes_by_work is None and not (type(appt.get('minutes')) is int and appt['minutes'] > 0):
+        study_minutes_by_work = _study_minutes_map(db, [appt.get('work_id')])
+    return resolve_occurrence_minutes(cfg_minutes, appt=appt, study_minutes_by_work=study_minutes_by_work)
+
+
 def day_events(db, day, cfg, now=None, state=None, *, reserve_goals=False):
     """Local wall-clock times. Never materialize a reminder just by viewing a day."""
     now = now or dt.datetime.now()
@@ -118,15 +175,18 @@ def day_events(db, day, cfg, now=None, state=None, *, reserve_goals=False):
         JOIN work_items w ON a.work_id=w.id LEFT JOIN courses c ON c.id=w.course_id
         WHERE a.decision IN {worklog.PENDING_SQL} AND a.due>=? AND a.due<?
         AND w.archived=0 AND w.outcome!='Done' AND w.waiting_on='' AND coalesce(c.archived,0)=0""",
-        (*worklog.PENDING_DECISIONS, midnight.timestamp() - 360*60, tomorrow.timestamp()))
+        (*worklog.PENDING_DECISIONS, midnight.timestamp() - 1440*60, tomorrow.timestamp()))
+    missing_minutes_wids = [a['work_id'] for a in records if not (type(a.get('minutes')) is int and a['minutes'] > 0)]
+    study_minutes = _study_minutes_map(db, missing_minutes_wids)
     blocks = {b['id']: b for b in blocks_on(db, day)}
     for appt in records:
         start = dt.datetime.fromtimestamp(appt['due'])
-        minutes = appt['minutes'] or (10 if '/goal-' in appt['key'] else cfg['minutes'])
+        minutes = resolve_occurrence_minutes(cfg['minutes'], appt=appt, study_minutes_by_work=study_minutes)
         if start + dt.timedelta(minutes=minutes) <= midnight:
             continue
         suffix = appt['key'].partition('/day-')[2]
         add('focus', appt['task'], start, start + dt.timedelta(minutes=minutes), appointment=appt,
+            minutes_resolved=minutes, raw_start=start,
             block=blocks.get(int(suffix)) if suffix.isdigit() and appt['key'].startswith(f'{day}/') else None)
     for owner in (day-routines.DAY, day):
         seen = {r[0] for r in db.execute('SELECT key FROM appointments WHERE key LIKE ? UNION SELECT key FROM slots WHERE key LIKE ?',
@@ -139,10 +199,11 @@ def day_events(db, day, cfg, now=None, state=None, *, reserve_goals=False):
             if key in seen or owner.weekday() not in slot['days'] or not slot.get('enabled', True):
                 continue
             start = at(owner, slot['time'])
-            minutes = slot.get('minutes') or (10 if slot.get('goal_id') else cfg['minutes'])
+            minutes = resolve_occurrence_minutes(cfg['minutes'], slot=slot)
             end = start + dt.timedelta(minutes=minutes)
             if end > midnight:
                 add('focus', slot.get('task') or cfg['task'], start, end, slot=slot, key=key,
+                    minutes_resolved=minutes, raw_start=start,
                     block=blocks.get(slot.get('block_id')))
             seen.add(key)
     phase = state.get('phase') if state else None
@@ -373,8 +434,11 @@ def project_event(event, day, cfg, now, *, state=None, goals_by_id=None, work_by
         source = appt or slot or {}
         automatic = bool(source.get('automatic', True))
         mode_label = 'Auto-start' if automatic else 'Reminder'
-        is_goal = bool((appt and '/goal-' in appt['key']) or (slot and slot.get('goal_id')))
-        duration_minutes = source.get('minutes') or (10 if is_goal else cfg['minutes'])
+        resolved = event.get('minutes_resolved')
+        duration_minutes = (
+            resolved if type(resolved) is int and resolved > 0
+            else resolve_occurrence_minutes(cfg['minutes'], appt=appt, slot=slot)
+        )
         if appt:
             if appt['decision'] in ('held', 'missed'):
                 label = 'Needs review'
@@ -409,15 +473,44 @@ def project_event(event, day, cfg, now, *, state=None, goals_by_id=None, work_by
         duration_minutes = int((until - start).total_seconds() // 60)
 
     continued = bool(event.get('continued'))
+    raw_start = event.get('raw_start', start)
     start_text = f'{start:%H:%M}'
     end_text = '24:00' if end.date() > start.date() and end.time() == dt.time(0, 0) else f'{end:%H:%M}'
+    if kind == 'focus':
+        if now < raw_start:
+            timing = 'future'
+            seconds_left = max(0, int((until - raw_start).total_seconds()))
+        elif now < until:
+            timing = 'current'
+            seconds_left = max(0, int((until - now).total_seconds()))
+        else:
+            timing = 'elapsed'
+            seconds_left = 0
+        reserves_time = timing in ('future', 'current')
+    else:
+        timing = 'current' if start <= now < until else ('future' if now < start else 'elapsed')
+        seconds_left = max(0, int((until - max(now, start)).total_seconds())) if now < until else 0
+        reserves_time = kind in ('class', 'fixed', 'meal', 'sleep', 'break') and timing in ('future', 'current')
     can_start = bool(
         kind == 'focus'
         and not continued
-        and start.date() == now.date()
+        and raw_start.date() == now.date()
         and not needs_review
         and not state
+        and timing in ('future', 'current')
     )
+    restriction_reason = ''
+    if kind == 'focus' and not can_start:
+        if continued:
+            restriction_reason = 'continued'
+        elif raw_start.date() != now.date():
+            restriction_reason = 'wrong_day'
+        elif needs_review:
+            restriction_reason = 'needs_review'
+        elif state:
+            restriction_reason = 'active_timer'
+        elif timing == 'elapsed':
+            restriction_reason = 'elapsed'
     movable = bool(
         kind == 'focus'
         and not continued
@@ -434,6 +527,7 @@ def project_event(event, day, cfg, now, *, state=None, goals_by_id=None, work_by
         kind=kind,
         title=event['title'],
         start=start,
+        raw_start=raw_start,
         end=end,
         until=until,
         duration_minutes=duration_minutes,
@@ -451,10 +545,14 @@ def project_event(event, day, cfg, now, *, state=None, goals_by_id=None, work_by
         label=label,
         mode_label=mode_label or label,
         needs_review=needs_review,
+        timing=timing,
+        reserves_time=reserves_time,
+        seconds_left=seconds_left,
+        restriction_reason=restriction_reason,
         goal_id=goal_id,
         goal_name=goal_name,
         work=work,
-        is_current=bool(start <= now < end),
+        is_current=bool(timing == 'current') if kind == 'focus' else bool(start <= now < end),
         can_start=can_start,
         start_text=start_text,
         end_text=end_text,
@@ -547,9 +645,8 @@ def day_totals(db, day, cfg, now=None, state=None, *, events=None, gaps=None):
         elif event['kind'] == 'logged' and event.get('status') == 'active':
             live_elapsed_seconds += int((event['end'] - event['start']).total_seconds())
         elif event['kind'] == 'focus':
-            appt = event.get('appointment')
-            if appt and appt['decision'] in ('held', 'missed'):
-                continue
+            # Every pending focus occurrence (including held/missed) reserves its
+            # remaining interval until end, matching open_times.
             start = max(event['start'], cutoff)
             end = event['end']
             if end > start:
@@ -1113,27 +1210,160 @@ def _dashboard_summary_label(totals):
     return text
 
 
-def _verified_open_until(day, now, view):
-    """Return verified gap end info only when `now` sits in an open Day gap."""
-    for row in view['rows']:
-        if row['kind'] in ('class', 'fixed', 'meal', 'sleep', 'break'):
-            if row['start'] <= now < row['end']:
-                return None
-        elif row['kind'] == 'focus' and not row.get('needs_review') and row['start'] <= now < row['end']:
-            return None
-    if not view['gaps']:
-        return None
-    gap_start, gap_end = view['gaps'][0]
-    # open_times rounds today's cursor up to the next 5-minute mark.
-    if (gap_start - now).total_seconds() > 300 or gap_end <= now:
-        return None
-    end_text = '24:00' if gap_end.date() > day and gap_end.time() == dt.time(0, 0) else f'{gap_end:%H:%M}'
+def _merged_intervals(spans):
+    if not spans:
+        return []
+    merged = []
+    for s, e in sorted(spans):
+        if e <= s:
+            continue
+        if merged and s <= merged[-1][1]:
+            if e > merged[-1][1]:
+                merged[-1] = (merged[-1][0], e)
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def snapshot_from_view(view, now=None, *, cfg=None, next_day_rows=None):
+    """Pure read-only projection over a day_view and a single local `now`.
+
+    Keeps interval reservation independent from reminder review state: held and
+    missed occurrences still reserve [start, until) until end or explicit decision.
+    Includes class travel buffers (leave_by) in protected_now and boundaries.
+    """
+    now = now or view['now']
+    day = view['day']
+    routine = (cfg or {}).get('routine')
+    midnight = at(day, '00:00')
+    tomorrow = midnight + dt.timedelta(days=1)
+
+    current_bookings = []
+    protected_now = []
+    live_info = None
+    reserved_spans = []
+    boundaries = []
+    change_points = []
+
+    all_rows = list(view['rows'])
+    if next_day_rows:
+        all_rows.extend(r for r in next_day_rows if not r.get('continued'))
+
+    for row in all_rows:
+        kind = row['kind']
+        if kind == 'live':
+            live_info = dict(
+                phase=row['event'].get('phase'),
+                title=row['title'],
+                start=row['start'],
+                end=row['end'],
+                until=row.get('until', row['end']),
+                remaining_seconds=max(0, int((row.get('until', row['end']) - now).total_seconds())),
+                work_id=row.get('work_id'),
+                session_start=row['event'].get('session_start'),
+                row=row,
+            )
+            if row['end'] > now:
+                change_points.append(row['end'])
+            continue
+        if kind == 'logged' or kind == 'deadline':
+            continue
+        raw_start = row.get('raw_start', row['start'])
+        until = row.get('until', row['end'])
+        eff_start = row.get('leave_by') or row['start']
+        if raw_start > now:
+            change_points.append(raw_start)
+        if eff_start > now and eff_start != raw_start:
+            change_points.append(eff_start)
+        if until > now:
+            change_points.append(until)
+        if row['end'] > now and row['end'] != until:
+            change_points.append(row['end'])
+
+        if kind == 'focus':
+            work = row.get('work')
+            if work is not None and not _eligible_work_row(work):
+                continue
+            if raw_start <= now < until:
+                current_bookings.append(row)
+                reserved_spans.append((now, until))
+            elif raw_start > now:
+                reserved_spans.append((raw_start, until))
+                boundaries.append((raw_start, kind, row['title'], row['label'], row))
+        elif kind in ('class', 'fixed', 'meal', 'sleep', 'break'):
+            if eff_start <= now < until:
+                protected_now.append(row)
+                reserved_spans.append((now, until))
+            elif eff_start > now:
+                reserved_spans.append((eff_start, until))
+                label = 'Leave for class' if kind == 'class' and row.get('leave_by') and eff_start < raw_start else row['label']
+                boundaries.append((eff_start, kind, row['title'], label, row))
+
+    current_bookings.sort(key=lambda r: (r.get('raw_start', r['start']), r['id']))
+    protected_now.sort(key=lambda r: (r.get('leave_by') or r['start'], r['id']))
+    boundaries.sort(key=lambda item: (item[0], item[1], item[2]))
+    reserved_intervals = _merged_intervals(reserved_spans)
+
+    outside_planning_hours = False
+    if routine is None and day == now.date():
+        if now < at(day, '08:00') or now >= at(day, '22:00'):
+            outside_planning_hours = True
+
+    next_boundary = None
+    if boundaries:
+        bat, bkind, btitle, blabel, brow = boundaries[0]
+        next_boundary = dict(
+            at=bat,
+            at_text='24:00' if bat.date() > day and bat.time() == dt.time(0, 0) else f'{bat:%H:%M}',
+            kind=bkind,
+            title=btitle,
+            label=blabel,
+            row=brow,
+        )
+
+    open_until = None
+    if not current_bookings and not protected_now and not outside_planning_hours:
+        # Raw open window up to the nearest future boundary (or end of day/planning window).
+        limit_dt = tomorrow if routine else at(day, '22:00')
+        if next_boundary and next_boundary['at'] < limit_dt:
+            end_dt = next_boundary['at']
+            b_ref = next_boundary
+        else:
+            end_dt = limit_dt
+            b_ref = None
+        if end_dt > now:
+            end_text = '24:00' if end_dt.date() > day and end_dt.time() == dt.time(0, 0) else f'{end_dt:%H:%M}'
+            secs = int((end_dt - now).total_seconds())
+            open_until = dict(
+                start=now,
+                end=end_dt,
+                end_text=end_text,
+                seconds=secs,
+                minutes=max(0, secs // 60),
+                boundary=b_ref,
+            )
+
+    booking_seconds_left = int(union_seconds([(now, r.get('until', r['end'])) for r in current_bookings]))
+    next_change_at = min(change_points) if change_points else None
     return dict(
-        start=gap_start,
-        end=gap_end,
-        end_text=end_text,
-        minutes=max(0, int((gap_end - now).total_seconds() // 60)),
+        day=day,
+        now=now,
+        current_bookings=current_bookings,
+        protected_now=protected_now,
+        reserved_intervals=reserved_intervals,
+        booking_seconds_left=booking_seconds_left,
+        next_boundary=next_boundary,
+        open_until=open_until,
+        outside_planning_hours=outside_planning_hours,
+        live=live_info,
+        next_change_at=next_change_at,
     )
+
+
+def _verified_open_until(day, now, view):
+    """Return verified raw open window info only when `now` is genuinely unoccupied."""
+    snap = snapshot_from_view(view, now)
+    return snap['open_until']
 
 
 def focus_dashboard_view(db, cfg, now=None, state=None, *, recovered_id=None, resume_id=None,
@@ -1200,7 +1430,8 @@ def focus_dashboard_view(db, cfg, now=None, state=None, *, recovered_id=None, re
         if _eligible_work_row(item):
             resume_item = item
 
-    open_until = _verified_open_until(day, now, view)
+    snap = snapshot_from_view(view, now, cfg=cfg)
+    open_until = snap['open_until']
 
     # Priority (E2): due commitment > recovery/resume > eligible Next Up > future booking > empty.
     featured = None
@@ -1352,6 +1583,8 @@ def focus_dashboard_view(db, cfg, now=None, state=None, *, recovered_id=None, re
         needs_review=needs_review,
         protected_now=protected_now,
         open_until=open_until,
+        snapshot=snap,
+        view=view,
         later_rows=later_rows,
         more_count=more_count,
         future_reminders=future_focus_rows,
