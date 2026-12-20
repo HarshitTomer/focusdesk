@@ -114,9 +114,10 @@ class FocusDashboardDataTests(unittest.TestCase):
         self.assertEqual(len(dash['simultaneous_due']), 2)
         self.assertTrue(dash['has_conflict'])
         self.assertIn('Overlaps', dash['summary_label'])
-        # The second reminder shares the title but has a distinct key so it stays in later_rows.
+        # Both reminders stay pinned under distinct keys, with no Later duplicate.
         self.assertEqual(dash['featured']['key'], k1)
-        self.assertEqual(dash['later_rows'][0]['id'], k2)
+        self.assertEqual([r['id'] for r in dash['current_bookings']], [k1, k2])
+        self.assertFalse({k1, k2}.intersection(r['id'] for r in dash['later_rows']))
 
     def test_routine_preview_never_creates_task_or_crashes_profile_lookup(self):
         now = self._at(10, 0)
@@ -144,14 +145,14 @@ class FocusDashboardDataTests(unittest.TestCase):
         self.assertTrue(empty['empty_day'])
         self.assertEqual(empty['open_until']['end_text'], '23:59')
 
-        # Future booking only -> labeled NEXT AT HH:MM and excluded from later_rows by key.
+        # Future booking only -> labeled NEXT AT HH:MM and listed once in Later today.
         fut_id = worklog.create(self.db, 'Paper draft', 'research', now=ts - 600)
         fut_key = worklog.book(self.db, fut_id, int(self._at(11, 30).timestamp()), False, minutes=60)
         fut_dash = agenda.focus_dashboard_view(self.db, cfg, now=now)
         self.assertEqual(fut_dash['featured']['kind'], 'future_booking')
         self.assertEqual(fut_dash['featured']['eyebrow'], 'NEXT AT 11:30')
         self.assertEqual(fut_dash['featured']['key'], fut_key)
-        self.assertFalse(any(r['id'] == fut_key for r in fut_dash['later_rows']))
+        self.assertEqual([r['id'] for r in fut_dash['later_rows']].count(fut_key), 1)
         self.assertEqual(fut_dash['open_until']['end_text'], '11:30')
 
         # Next Up candidate beats future booking when idle and no booking is due yet.

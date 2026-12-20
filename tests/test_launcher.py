@@ -47,6 +47,36 @@ class LauncherFindingWorkTests(unittest.TestCase):
         self.addCleanup(db.close)
         return db
 
+    def test_boundary_revalidates_without_sql_during_filter(self):
+        db = self._make_db()
+        now = dt.datetime.combine(dt.date.today(), dt.time(9, 0, 10))
+        wid = worklog.create(db, 'Boundary', 'research')
+        worklog.book(db, wid, int(now.timestamp()) + 10, False, minutes=25)
+        clock = self.enterContext(patch('launcher.time.time', return_value=now.timestamp()))
+        app = SimpleNamespace(state={}, db=db)
+        executed = []
+        dlg = launcher.open_palette_dialog(
+            None, app, collect_items=lambda db, **kw: launcher.palette_items(
+                db, now=dt.datetime.fromtimestamp(clock.return_value), **kw),
+            open_uri=executed.append, execute_item=executed.append,
+            styled=lambda w, _: w, clear_children=lambda box: [c.destroy() for c in box.get_children()],
+            external_revision=lambda: db.execute('PRAGMA data_version').fetchone()[0])
+        self.addCleanup(dlg.destroy)
+        entry = _find_widgets(dlg, Gtk.Entry)[0]
+        sql = []
+        db.set_trace_callback(sql.append)
+        for query in ('B', 'Bound', 'Boundary'):
+            entry.set_text(query)
+        db.set_trace_callback(None)
+        self.assertEqual(sql, [])
+        clock.return_value += 10
+        event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+        event.keyval, event.state = Gdk.KEY_Return, 0
+        entry.emit('key-press-event', event)
+        self.assertEqual(executed, [])
+        entry.emit('key-press-event', event)
+        self.assertEqual(executed[0]['reminder_timing'], 'current')
+
     def test_exact_title_and_course_code_including_work_outrank_partial(self):
         db = self._make_db()
         cs218 = academics.save_course(db, 'Algorithms', code='CS 218')

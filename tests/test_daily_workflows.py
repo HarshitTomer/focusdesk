@@ -156,6 +156,76 @@ class DailyWorkflows(unittest.TestCase):
         self.assertEqual(a.remaining_seconds(), 600)
         self.assertEqual(a.cue(), 'Compare plots')
 
+    def test_new_switch_guard_failure_then_success(self):
+        wid = self.task()
+        start = self.launch(wid)
+        self.clock.return_value += 20
+        self.app.pause_focus()
+        with patch.object(self.app, '_guard', side_effect=OSError('offline')):
+            self.app.switch_task(None, start, new_task='Replacement', checkpoint='Saved')
+            self.flush()
+        self.assertEqual(self.db.execute('SELECT count(*) FROM work_items').fetchone()[0], 1)
+        self.assertFalse(worklog.get(self.db, wid)['result'])
+        self.assertEqual(self.app.state['phase'], 'paused')
+        self.app.switch_task(None, start, new_task='Replacement', checkpoint='Saved')
+        self.flush()
+        self.assertEqual(self.app.state['task'], 'Replacement')
+        self.assertEqual(worklog.get(self.db, wid)['result'], 'Saved')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM work_items').fetchone()[0], 2)
+
+    def test_archive_while_start_queued(self):
+        cid = academics.save_course(self.db, 'Archived during start')
+        wid = self.task(course_id=cid)
+        self.app.start(overrides={'work_id': wid})
+        with self.db:
+            self.db.execute('UPDATE courses SET archived=1 WHERE id=?', (cid,))
+        self.flush()
+        self.assertFalse(self.app.state)
+        self.assertIsNone(self.app._eligible_work(wid))
+
+    def test_manual_start_preserves_elapsed_and_review(self):
+        for status, offset in [('held', -90), ('missed', -90000), ('planned', -3600)]:
+            wid = self.task(status)
+            key = worklog.book(self.db, wid, self.stamp + offset, False, minutes=25)
+            if status != 'planned':
+                worklog.decide(self.db, key, status)
+            self.launch(wid)
+            self.assertEqual(worklog.pending_for(self.db, wid)['decision'], status)
+            self.app.stop()
+            self.clock.return_value += 10
+
+    def test_switch_insert_failure_rolls_back_work_and_checkpoint(self):
+        wid = self.task()
+        start = self.launch(wid)
+        self.clock.return_value += 30
+        self.app.pause_focus()
+        with self.db:
+            self.db.execute("CREATE TEMP TRIGGER reject_attempt BEFORE INSERT ON sessions "
+                            "BEGIN SELECT RAISE(ABORT, 'no space'); END")
+        self.app.switch_task(None, start, new_task='Rollback', checkpoint='Not committed')
+        self.flush()
+        self.assertEqual(self.app.state['paused_at'], self.clock.return_value)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM work_items').fetchone()[0], 1)
+        self.assertEqual(self.db.execute('SELECT status FROM sessions').fetchall(), [('active',)])
+        self.assertFalse(worklog.get(self.db, wid)['result'])
+        self.assertEqual(self.case.guard_end, 0)
+        self.assertTrue(self.app.resume_focus())
+
+    def test_recover_requested_checks_window_and_identity(self):
+        wid = self.task()
+        start = self.launch(wid)
+        match = worklog.book(self.db, wid, start - 60, False, minutes=10)
+        other = worklog.book(self.db, self.task(), start - 60, False, minutes=10)
+        with self.db:
+            self.db.execute("UPDATE appointments SET decision='requested'")
+        self.app._recover()
+        self.assertEqual(worklog.appointment(self.db, match)['decision'], 'requested')
+        self.assertEqual(worklog.appointment(self.db, other)['decision'], 'held')
+        with self.db:
+            self.db.execute('UPDATE appointments SET due=? WHERE key=?', (start + 1, match))
+        self.app._recover()
+        self.assertEqual(worklog.appointment(self.db, match)['decision'], 'held')
+
     def test_failed_switch_leaves_resumable_attempt(self):
         a = self.app
         start = self.launch(self.task())
@@ -427,15 +497,12 @@ class DailyWorkflows(unittest.TestCase):
         self.assertIn('120 min', self.popup.call_args.kwargs['detail'])
         self.assertEqual(self.popup.call_args.args[3], 30)
 
-    def test_restore_early_reminder_keeps_timer_and_respects_rebooking(self):
+    def test_manual_start_preserves_future_reminder_and_respects_rebooking(self):
         win = self.window()
         wid = self.task()
         key = worklog.book(self.db, wid, self.stamp + 3600, True, minutes=40)
         self.app.start(overrides={'work_id': wid})
         self.flush()
-        self.assertIsNone(worklog.pending_for(self.db, wid))
-        self.assertEqual(win.undo_button.get_label(), 'Restore auto-start')
-        win.undo_button.clicked()
         restored = worklog.pending_for(self.db, wid)
         self.assertEqual((restored['key'], restored['automatic'], restored['minutes']), (key, 1, 40))
         self.assertEqual(self.app.state['phase'], 'focus')
@@ -1243,19 +1310,18 @@ class DailyWorkflows(unittest.TestCase):
             def now(cls, tz=None):
                 return cls.combine(self.now.date(), self.now.time())
 
-        # Priority: interrupted > due commitment > ranked ready.
         with patch.object(desk.dt, 'datetime', FixedNow):
             self.app.recovered_id = interrupted_wid
             win = self.window()
-            self.assertEqual(win.selected_work, interrupted_wid)
-            self.assertEqual(win._morning_candidate()['id'], interrupted_wid)
-
-            self.app.recovered_id = None
-            self.assertEqual(win._morning_candidate()['id'], due_wid)
-
+            self.assertIsNone(win.selected_work)
+            self.assertEqual(win._focus_dashboard['featured']['work_id'], due_wid)
             worklog.clear_reminder(self.db, due_wid)
             worklog.update(self.db, due_wid, outcome='Done')
-            self.assertEqual(win._morning_candidate()['id'], ready_wid)
+            win._refresh_today_card()
+            self.assertEqual(win._focus_dashboard['featured']['work_id'], interrupted_wid)
+            self.app.recovered_id = None
+            win._refresh_today_card()
+            self.assertEqual(win._focus_dashboard['featured']['work_id'], ready_wid)
 
             # Future reminder shows in the small Focus schedule (Later today), not duplicated in Next Up.
             win._refresh_today_card()
@@ -1288,6 +1354,7 @@ class DailyWorkflows(unittest.TestCase):
         wid = self.task('Write summary', action='Draft intro', due_at=int(self.now.timestamp()) + 3600)
         win = self.window()
         win._set_duration(40)
+        win._save_default_duration()
         win._refresh_today_card()
         # Next Up row shows task, step, protection profile, and actual duration.
         meta_labels = [lbl.get_text() for lbl in _find_widgets(win.next_up_box, desk.Gtk.Label)]
@@ -1296,14 +1363,14 @@ class DailyWorkflows(unittest.TestCase):
         # Temporary timetable fit updates displayed duration but preserves CLI default & next ordinary start.
         win._apply_temporary_fit(15)
         self.assertEqual(win.selected_minutes, 15)
-        self.assertEqual(win.start_btn.get_label(), 'Continue · 15 min')
-        self.assertIn('Temporary fit (15 min)', win.start_btn.get_tooltip_text())
+        self.assertEqual(win.start_btn.get_label(), 'Start untitled · 15 min')
+        self.assertIn('Temporary 15 min timer', win.start_btn.get_tooltip_text())
         # Choosing New task during a temporary fit restores the ordinary duration.
         win._new_result()
         self.assertEqual(win.selected_minutes, 40)
         self.assertEqual(win.minutes_spin.get_value_as_int(), 40)
         win._apply_temporary_fit(15)
-        self.assertEqual(win.start_btn.get_label(), 'Start focus · 15 min')
+        self.assertEqual(win.start_btn.get_label(), 'Start untitled · 15 min')
         win.goal_entry.set_text('Quick fit task')
         win.selected_work = None
         win._on_start_clicked()
@@ -1314,11 +1381,14 @@ class DailyWorkflows(unittest.TestCase):
         self.assertEqual(win.minutes_spin.get_value_as_int(), 40)
         self.app.stop()
 
-        # Just 10 min leaves usual duration and CLI default intact.
+        # The one-shot preset leaves usual duration and CLI default intact.
         win._set_duration(35)
+        win._save_default_duration()
         win.goal_entry.set_text('Short task')
         win.selected_work = None
-        win.quick_btn.clicked()
+        win.preset_btns[10].clicked()
+        self.assertFalse(self.app.state)
+        win.start_btn.clicked()
         self.flush()
         self.assertEqual(self.app.remaining_seconds(), 10 * 60)
         self.assertEqual(self.app.cfg['minutes'], 35)

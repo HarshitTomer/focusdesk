@@ -45,6 +45,16 @@ class AgendaDataTests(unittest.TestCase):
             self.db.set_trace_callback(None)
         return result, queries
 
+    def test_hard_boundaries_are_half_open(self):
+        minute = dt.timedelta(minutes=1)
+        event = dict(start=self.now - minute, end=self.now + 30 * minute)
+        for kind in ('class', 'fixed', 'meal', 'sleep', 'break'):
+            with self.subTest(kind=kind):
+                row = dict(kind=kind, start=self.now - minute, end=self.now + minute)
+                view = dict(rows=[row])
+                self.assertEqual(agenda.remaining_booking_minutes(event, self.now, view=view), 0)
+                self.assertEqual(agenda.remaining_booking_minutes(event, row['end'], view=view), 29)
+
     def test_day_view_matches_planner_day_and_accepts_prefetched_events(self):
         cid = academics.save_course(self.db, 'Algorithms', code='CS 218')
         academics.save_slot(self.db, cid, self.day.weekday(), '10:30', '11:30')
@@ -155,7 +165,7 @@ class AgendaDataTests(unittest.TestCase):
         k1 = worklog.book(self.db, w1, t10, False, minutes=30)
         k2 = worklog.book(self.db, w2, t10, True, minutes=30)
 
-        # Held and missed appointments show Needs review and are excluded from remaining bookings.
+        # Held and missed appointments show Needs review and still reserve their time.
         w_held = self._task('Held task')
         t11 = int(dt.datetime.combine(self.day, dt.time(11, 0)).timestamp())
         k_held = worklog.book(self.db, w_held, t11, True, minutes=45)
@@ -204,8 +214,8 @@ class AgendaDataTests(unittest.TestCase):
         self.assertEqual(rows1[k_late]['end_text'], '24:00')
         self.assertEqual(rows1[k_late]['boundary_notes'], ['Until 00:30 tomorrow'])
         self.assertFalse(any(r['title'] == 'Daily drill' for r in v1['rows']))
-        # Union: 30m (10:00–10:30) + 25m (14:00–14:25) + 20m (23:40–24:00) = 75 min.
-        self.assertEqual(v1['totals']['remaining_booked_seconds'], 75 * 60)
+        # Union: 30m (10:00–10:30) + 25m (14:00–14:25) + 20m (23:40–24:00) + 45m held = 120 min.
+        self.assertEqual(v1['totals']['remaining_booked_seconds'], 120 * 60)
         self.assertEqual(v1['totals']['logged_seconds'], 5 * 60)
         self.assertEqual(v1['totals']['live_phase'], 'paused')
         self.assertEqual(v1['totals']['live_remaining_seconds'], 20 * 60)
@@ -230,8 +240,8 @@ class AgendaDataTests(unittest.TestCase):
         # Elapsed portion of an ongoing booking is excluded from remaining_booked_seconds.
         mid = dt.datetime.combine(self.day, dt.time(10, 10))
         v_mid = agenda.day_view(self.db, self.day, self.cfg, mid, {})
-        # 20m (10:10–10:30) + 25m (14:00–14:25) + 20m (23:40–24:00) = 65 min.
-        self.assertEqual(v_mid['totals']['remaining_booked_seconds'], 65 * 60)
+        # 20m (10:10–10:30) + 25m (14:00–14:25) + 20m (23:40–24:00) + 45m held = 110 min.
+        self.assertEqual(v_mid['totals']['remaining_booked_seconds'], 110 * 60)
 
         # Moved reminder appears only at new time.
         t18 = int(dt.datetime.combine(self.day, dt.time(18, 0)).timestamp())

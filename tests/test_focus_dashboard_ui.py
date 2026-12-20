@@ -14,6 +14,7 @@ import academics
 import agenda
 import core
 import desk
+import goals
 import planning
 import ui
 import worklog
@@ -110,6 +111,225 @@ class FocusDashboardUiTests(unittest.TestCase):
         tpl = {'wake': '00:00', 'bed': '23:59', 'breaks': {}}
         self.app.cfg['routine'] = {'usual': tpl, 'weekend': tpl, 'weekend_days': [5, 6], 'overrides': {}}
 
+    def _at(self, hour, minute, second=0):
+        self._set_empty_routine()
+        self.now = self.now.replace(hour=hour, minute=minute, second=second)
+        self.wall[0] = self.now.timestamp()
+        self.enterContext(patch.object(ui.dt, 'datetime', _fixed_now(self.now)))
+
+    def _book(self, title, offset=0, minutes=60):
+        wid = worklog.create(self.app.db, title, 'research')
+        return worklog.book(self.app.db, wid, int(self.wall[0]) + offset, False, minutes=minutes)
+
+    def test_class_clamps_all_booking_actions_and_live_guard(self):
+        self._at(9, 16)
+        db = self.app.db
+        key = self._book('Article', -960)
+        cid = academics.save_course(db, 'Algorithms')
+        academics.save_slot(db, cid, self.now.weekday(), '09:40', '10:30')
+        win = self._window()
+        win.tasks_page.refresh()
+        win.day_page.refresh()
+        self.assertIn('Start · 14 min', _buttons(win.focus_booking_box))
+        self.assertIn('Start · 14 min', _buttons(win.today_slot_box))
+        self.assertIn('Start 14 min', _buttons(win.tasks_page._today_rows['event:' + key][1]))
+        self.assertIn('Start 14 min', _buttons(win.day_page.flow))
+        win.tasks_page._set_status('open')
+        self.assertIn('Start 14 min', _buttons(win.tasks_page.box))
+        items = ui.palette_items(db, cfg=self.app.cfg, now=self.now)
+        item = next(i for i in items if i.get('reminder_key') == key)
+        self.assertEqual(item['enter_hint'], 'start 14 min reminder')
+        event = win._focus_dashboard['current_bookings'][0]['event']
+        self.assertEqual(self.app.act_on_event(event, self.now.date(), 'requested', minutes=15), (False, 'invalid'))
+        win._start_palette_booking(item)
+        self.assertTrue(self.app.is_starting_key(key))
+        self.assertFalse(_buttons(win.focus_booking_box)['Starting…'].get_sensitive())
+        _drain()
+        self.assertEqual(self.guard_end[0] - self.wall[0], 14 * 60)
+        self.assertEqual(worklog.appointment(db, key)['decision'], 'protected')
+
+    def test_travel_is_single_and_active_boundary_blocks_booking(self):
+        self._at(11, 24)
+        cid = academics.save_course(self.app.db, 'Algorithms')
+        academics.save_slot(self.app.db, cid, self.now.weekday(), '11:30', '12:30')
+        win = self._window()
+        text = ' '.join(_labels(win.focus_alert_box) + _labels(win.class_banner))
+        self.assertEqual(text.count('Leave for class until 11:30'), 1)
+        self.assertFalse(any(b.startswith('Use ') for b in _buttons(win.class_banner)))
+        self._book('No time')
+        win._refresh_today_card()
+        self.assertEqual(win._focus_dashboard['current_bookings'][0]['remaining_minutes'], 0)
+        self.assertNotIn('Open until', ' '.join(_labels(win.focus_dashboard_box)))
+
+    def test_draft_reset_and_zero_sql_while_typing(self):
+        self._at(9, 16)
+        key = self._book('Booked')
+        win = self._window()
+        sql = []
+        self.app.db.set_trace_callback(sql.append)
+        try:
+            for text in ('A', 'AB', 'ABC'):
+                win.goal_entry.set_text(text)
+                self.assertTrue(win.booking_conflict_row.get_visible())
+            win.goal_entry.set_text('')
+        finally:
+            self.app.db.set_trace_callback(None)
+        self.assertEqual(sql, [])
+        win.preset_btns[10].clicked()
+        win.minutes_spin.set_value(20)
+        self.assertFalse(win._has_active_user_draft())
+        self.assertFalse(win._form_touched)
+        self.assertFalse(win.booking_conflict_row.get_visible())
+        self.assertTrue(win._focus_controls['primary_start', key].get_style_context().has_class('suggested-action'))
+
+    def test_long_goal_name_and_composer_tab_order(self):
+        self._at(9, 16)
+        name = 'Draft the full report on computational methods for the weekly seminar'
+        gid = goals.save(self.app.db, name, 'weekly', 'minutes', 120, today=self.now.date())
+        win = self._window()
+        win.goal_choice.set_active_id(str(gid))
+        self.assertIn(name, win.start_btn.get_tooltip_text())
+        self.assertIn(name, win.start_btn.get_accessible().get_name())
+        self.assertIn('…', win.start_btn.get_label())
+        self.assertIn('Draft', win.plan_details.get_label())
+        with patch.object(goals, 'get', side_effect=AssertionError('unexpected lookup')) as get:
+            win.goal_entry.set_text('A')
+            win.goal_entry.set_text('')
+            get.assert_not_called()
+        win.preset_btns[10].grab_focus()
+        for expected in (win.preset_btns[25], win.preset_btns[60], win.minutes_spin,
+                         win.prof_btns['research'], win.prof_btns['closed'], win.plan_details):
+            win.child_focus(Gtk.DirectionType.TAB_FORWARD)
+            self.assertEqual(win.get_focus(), expected)
+
+    def test_ctrl_enter_subminute_and_ime(self):
+        from gi.repository import Gdk
+        self._at(9, 59, 30)
+        key = self._book('Almost over', -3570)
+        win = self._window()
+        win.goal_entry.grab_focus()
+        event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+        event.keyval, event.state = Gdk.KEY_Return, Gdk.ModifierType.CONTROL_MASK
+        for control in (win.minutes_spin, win.focus_new_btn):
+            control.grab_focus()
+            self.assertFalse(win._on_key_press(win, event))
+        win.goal_entry.grab_focus()
+        win.goal_entry.emit('preedit-changed', 'あ')
+        win.goal_entry.emit('activate')
+        self.assertFalse(win._on_key_press(win, event))
+        win.goal_entry.emit('preedit-changed', '')
+        self.assertTrue(win._on_key_press(win, event))
+        self.assertEqual(win.get_focus(), win._focus_controls['primary_move', key])
+        self.assertFalse(self.app.starting)
+        self.assertFalse(self.app.state)
+
+    def test_review_and_overnight_and_overlap_choices(self):
+        self._at(0, 15)
+        key = self._book('Continued', -1800)
+        win = self._window()
+        self.assertIn('From yesterday', ' '.join(_labels(win.focus_booking_box)))
+        self.assertIn('Open original day', _buttons(win.focus_booking_box))
+        worklog.decide(self.app.db, key, 'skipped')
+        held = self._book('One')
+        missed = self._book('Two')
+        for k, status in [(held, 'held'), (missed, 'missed')]:
+            worklog.decide(self.app.db, k, status)
+        win._refresh_today_card()
+        text = ' '.join(_labels(win.focus_booking_box))
+        self.assertIn('Reminder held', text)
+        self.assertIn('Reminder missed', text)
+        win._on_start_clicked()
+        self.assertEqual(win.get_focus().get_label(), 'Review')
+        self.assertFalse(self.app.starting)
+        for k in (held, missed):
+            worklog.decide(self.app.db, k, 'offered')
+        win._refresh_today_card()
+        for k in (held, missed):
+            btn = win._focus_controls['primary_start', k]
+            self.assertFalse(btn.get_style_context().has_class('suggested-action'))
+        win._on_start_clicked()
+        self.assertFalse(self.app.starting)
+
+    def test_review_releases_modal_before_move(self):
+        self._at(9, 16)
+        key = self._book('Review me')
+        worklog.decide(self.app.db, key, 'held')
+        win = self._window()
+        row = dict(win._focus_dashboard['current_bookings'][0], day=self.now.date())
+        for page, review, move in [(win.day_page, 'review_occurrence', 'move'),
+                                   (win.tasks_page, '_review_occurrence', '_move_event')]:
+            order = []
+            def choose(dialog):
+                dialog.connect('destroy', lambda *_: order.append('destroy'))
+                return dialog.get_response_for_widget(_buttons(dialog)['Move…'])
+            with patch.object(Gtk.Dialog, 'run', choose), patch.object(
+                    page, move, side_effect=lambda *_a, **_k: order.append('move')):
+                getattr(page, review)(row)
+            self.assertEqual(order, ['destroy', 'move'])
+
+    def test_successor_after_skip_is_not_an_unrelated_start(self):
+        self._at(9, 16)
+        first = self._book('First', 600)
+        second = self._book('Second', 3600)
+        win = self._window()
+        win.notebook.set_current_page(8)
+        _drain()
+        page = win.tasks_page
+        row = page._today_rows['event:' + first][1]
+        _buttons(row)['Start early · 60 min'].grab_focus()
+        self.app.schedule_action(first, 'skipped')
+        _drain()
+        self.assertNotIn('event:' + first, page._today_rows)
+        self.assertEqual(win.get_focus(), page._today_rows['event:' + second][1])
+
+    def test_break_prefers_due_and_surfaces_blocked(self):
+        self._at(9, 16)
+        key = self._book('Handoff')
+        win = self._window()
+        self.app.start(overrides={'task': 'Original'}, sync=True)
+        self.app.finish_early(take_break=True)
+        win.outcome_buttons['Blocked'].clicked()
+        self.assertTrue(win.break_details_expand.get_expanded())
+        self.assertTrue(win.break_waiting_btn.get_visible())
+        self.assertIn('Start booking', win.continue_btn.get_label())
+        win.continue_btn.clicked()
+        _drain()
+        self.assertEqual(self.app.state['task'], 'Handoff')
+        self.assertEqual(worklog.appointment(self.app.db, key)['decision'], 'protected')
+
+    def test_name_active_session(self):
+        self._at(9, 16)
+        win = self._window()
+        win.start_btn.clicked()
+        _drain()
+        self.assertTrue(win.name_task_btn.get_visible())
+        wid = self.app.state['work_id']
+        def name(dialog):
+            _find_widgets(dialog, Gtk.Entry)[0].set_text('Read article')
+            return Gtk.ResponseType.OK
+        with patch.object(Gtk.Dialog, 'run', name):
+            win.name_task_btn.clicked()
+        self.assertEqual(self.app.state['task'], 'Read article')
+        self.assertEqual(worklog.get(self.app.db, wid)['task'], 'Read article')
+        self.assertFalse(win.name_task_btn.get_visible())
+
+    def test_defer_boundary_and_coalesce_minute(self):
+        self._at(9, 16)
+        win = self._window()
+        for page, owner, method in [(0, win, '_refresh_today_card'), (8, win.tasks_page, 'refresh'),
+                                    (9, win.day_page, 'refresh')]:
+            win.notebook.set_current_page(page)
+            _drain()
+            owner._next_change_at = self.now
+            win._display_minute -= 1
+            with patch.object(owner, method, wraps=getattr(owner, method)) as refresh:
+                with patch.object(win, '_menu_open', return_value=True):
+                    win.tick_update()
+                    refresh.assert_not_called()
+                win.tick_update()
+                win.tick_update()
+                refresh.assert_called_once()
+
     def test_due_reminder_starts_exact_booking_and_links_open_today_views(self):
         self._set_empty_routine()
         ts = int(self.now.timestamp())
@@ -131,13 +351,13 @@ class FocusDashboardUiTests(unittest.TestCase):
             _drain()
 
             self.assertTrue(win.focus_dashboard_box.get_visible())
-            primary_text = '\n'.join(_labels(win.focus_primary_box))
-            self.assertIn('REMINDER NOW', primary_text)
-            self.assertIn('09:40–11:10 · 1 h 30 min', primary_text)
+            primary_text = '\n'.join(_labels(win.focus_booking_box))
+            self.assertIn('Booked', primary_text)
+            self.assertIn('09:40–11:10 · 90 min left', primary_text)
             self.assertIn('Define the research deliverable', primary_text)
             self.assertIn('Next · Write the success metric', primary_text)
-            self.assertIn('Checkpoint · Scope agreed', primary_text)
-            self.assertIn('Closed work', primary_text)
+            self.assertEqual(worklog.get(self.app.db, wid)['result'], 'Scope agreed')
+            self.assertEqual(win._focus_dashboard['featured']['profile'], 'closed')
 
             later_text = '\n'.join(_labels(win.focus_later_box))
             self.assertIn('Lunch', later_text)
@@ -165,7 +385,7 @@ class FocusDashboardUiTests(unittest.TestCase):
             win.notebook.set_current_page(0)
             win._refresh_today_card()
             _drain()
-            _buttons(win.focus_primary_box)['Start 90 min'].clicked()
+            _buttons(win.focus_booking_box)['Start · 90 min'].clicked()
             _drain()
 
         self.assertEqual(self.app.state.get('phase'), 'focus')
@@ -206,8 +426,9 @@ class FocusDashboardUiTests(unittest.TestCase):
             self.assertEqual(win.first_entry.get_text(), 'Draft first step')
             self.assertEqual(win.goal_entry.get_selection_bounds(), (3, 10))
             alert_text = '\n'.join(_labels(win.focus_alert_box))
-            self.assertIn('Planner task', alert_text)
-            self.assertIn('draft kept', alert_text)
+            self.assertNotIn('Planner task', alert_text)
+            self.assertTrue(win.booking_conflict_row.get_visible())
+            self.assertIn('Planner task', win.booking_conflict_label.get_text())
             self.assertEqual(self.app.state, {})
 
     def test_simultaneous_reminders_protected_time_and_empty_day(self):
@@ -220,10 +441,10 @@ class FocusDashboardUiTests(unittest.TestCase):
             win._refresh_today_card()
             _drain()
             empty_text = '\n'.join(_labels(win.focus_primary_box))
-            self.assertIn('Nothing scheduled today', empty_text)
+            self.assertFalse(win.focus_primary_box.get_visible())
             self.assertNotIn('Advance my current research task', empty_text)
 
-        # Simultaneous reminders show View all; ongoing class names commitment & end.
+        # Simultaneous reminders share a booking card; ongoing class names commitment & end.
         cid = academics.save_course(self.app.db, 'Networks', code='CS 224')
         academics.save_slot(self.app.db, cid, self.now.weekday(), '09:00', '10:30', room='LH 101')
         w1 = worklog.create(self.app.db, 'Task A', 'research', now=ts - 600)
@@ -234,10 +455,11 @@ class FocusDashboardUiTests(unittest.TestCase):
             win._refresh_today_card()
             _drain()
             alert_text = '\n'.join(_labels(win.focus_alert_box))
-            self.assertIn('2 reminders due now', alert_text)
-            self.assertIn('View all', _buttons(win.focus_alert_box))
-            self.assertIn('CS 224', alert_text)
-            self.assertIn('until 10:30', alert_text)
+            card = ' '.join(_labels(win.focus_booking_box))
+            for title in ('Task A', 'Task B', 'CS 224', '10:30'):
+                self.assertIn(title, card)
+            self.assertFalse(any(k.startswith('Start') for k in _buttons(win.focus_booking_box)))
+            self.assertNotIn('CS 224', alert_text)
 
     def test_active_checkpoint_pause_break_and_steady_countdown_zero_sql(self):
         self._set_empty_routine()
@@ -330,7 +552,7 @@ class FocusDashboardUiTests(unittest.TestCase):
             _drain()
             focused = win.get_focus()
             self.assertIsInstance(focused, Gtk.Button)
-            self.assertEqual(focused.get_label(), 'Start 60 min')
+            self.assertEqual(focused.get_label(), 'Start · 60 min')
 
             # Small window requires no horizontal scrolling on Focus tab.
             win_min_w, _ = win.get_preferred_width()

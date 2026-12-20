@@ -256,7 +256,7 @@ class AppIntegrationTests(unittest.TestCase):
             self.app.schedule_action(other, 'snoozed')
         with patch.object(self.app, 'start') as start:
             self.app.schedule(now + dt.timedelta(minutes=10), 1)
-            start.assert_called_once_with({'work_id': item, 'appointment': other})
+            start.assert_called_once_with({'work_id': item, 'appointment': other, 'minutes': 25})
         self.assertEqual(len(worklog.list_work(self.app.db)), 2)
 
     @patch('desk.locked', return_value=False)
@@ -343,7 +343,7 @@ class AppIntegrationTests(unittest.TestCase):
             start.assert_not_called()
             self.assertEqual(worklog.pending_for(app.db, wid)['decision'], 'held')
             app.schedule_action(key, 'requested')
-            start.assert_called_once_with({'work_id': wid, 'appointment': key})
+            start.assert_called_once_with({'work_id': wid, 'appointment': key, 'minutes': 25})
 
     @patch('desk.locked', return_value=False)
     def test_reminders_around_focus_and_waiting_work(self, lock):
@@ -927,6 +927,9 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in popup.call_args_list], ['Ready to start?'])
         self.assertEqual(worklog.appointment(app.db, key2)['decision'], 'offered')
 
+        # Release both still-reserved windows before isolating handoff vs nudge.
+        for pending in (key, key2):
+            worklog.decide(app.db, pending, 'skipped')
         # Level 3: break handoff > nudge
         with patch('desk.time.time', return_value=due_ts2):
             app.start(overrides={'task': 'Old work 3', 'minutes': 10}, sync=True)
@@ -978,7 +981,7 @@ class AppIntegrationTests(unittest.TestCase):
         key_on = worklog.book(app.db, wid_on, int(in_class.timestamp()) + 60, True)
         with patch.object(app, 'start') as start:
             app.schedule(in_class + dt.timedelta(seconds=60), 1)
-            start.assert_called_once_with({'work_id': wid_on, 'appointment': key_on})
+            start.assert_called_once_with({'work_id': wid_on, 'appointment': key_on, 'minutes': 25})
 
         # pause_auto_during_classes=True holds in-class auto start and does not replay after class
         app.cfg['pause_auto_during_classes'] = True

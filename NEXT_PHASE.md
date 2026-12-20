@@ -1,12 +1,10 @@
 # Focusdesk next phase · Start immediately, trust the time
 
-**Planning only · baseline 44d781a on main · no tickets implemented.** This supersedes the previous phase’s collapsed Custom timer design. [Prior decisions, A–H fixtures and unfinished native checks](PHASE_HISTORY.md) are history. Do not start by replaying that checklist.
+**S1–U1 implemented on `next-phase` · post-implementation baseline `c12b51bd`.** See [R1 verification](#r1) for measured results and outstanding native checks. This supersedes the previous phase’s collapsed Custom timer design. [Prior decisions, A–H fixtures and unfinished native checks](PHASE_HISTORY.md) are history. Do not start by replaying that checklist.
 
 **North star.** At 09:16 I can type a task and start, or pick up the work I reserved for 09:00. I can tell which will happen before I press a key. I can close Focusdesk afterwards and still know what to do. Success is meaningful work and a sustainable return tomorrow.
 
-## Give this to an implementer
-
-> Read the product contract, the state table, then only your assigned ticket and its dependencies. Check the current functions by name against main. Implement one ticket, preserve existing safety and permission checks, and leave other modules alone. Use existing components and data. Describe the visible change, any new invariant and what remains unverified. Update the ticket only after the work lands. Do not add a dashboard, new dependency, background polling, analytics or a general framework.
+## Implementation order
 
 | Order | Ticket | Depends on | Deliverable |
 |---|---|---|---|
@@ -20,8 +18,6 @@
 | 8 | [F2](#f2) · P1 | S2, F1 | Break and evening handoff |
 | 9 | [U1](#u1) · P1 | S2 | Navigation, accessibility, secondary pages and docs |
 | 10 | [R1](#r1) · release | All | Scenario review and voluntary personal experiment |
-
-S1 and T1 can start independently. Land the six P0 changes together before calling the daily flow fixed. If time is short, defer styling on secondary pages. Reject work that only changes banner text, sets the expander open by default, or loosens booking eligibility to make a row reappear.
 
 ## Product contract
 
@@ -138,7 +134,7 @@ Names introduced below are proposed private helpers, not APIs already present. P
 | Ctrl+K, Esc | Open search, then restore cursor, selection and scroll exactly on cancel. |
 | Ctrl+P, Ctrl+Space, Alt+E | Preserve thought capture, pause/resume, and keyboard access to emergency stop. Do not repurpose editing shortcuts. |
 
-**Status · Implemented locally on `next-phase` (compile/CSS checks run; runtime/native COSMIC/browser/Wayland checks pending)** — `ui.py`: removed `timer_expand` expander, mounted persistent `ready_box` above `focus_split` (with `focus_booking_box` above composer only for active bookings), reparented inline `10` (one-shot) / `25` / `60` presets, `minutes_spin`, mode toggle and `Options ▾` popover (120/240/360, save default duration, break, goal, minimize browsers), defaulted ready mode to blank new-task (`_select_work(None)`), split `_submit_ready_form` from `Ctrl+Enter` dispatch in `_on_start_clicked`, used neutral `'Focus session'` (`Start untitled`) without overwriting `cfg['task']`, expanded `_has_active_user_draft`, added concurrent-edit conflict detection (`Task changed · Review`), and focused `goal_entry` only on initial blank ready open. Limitations: `_morning_candidate` retained unused pending S2 audit; late-booking override/duration threading deferred to S2; runtime/native COSMIC/Wayland/browser/narrow-window checks pending.
+**Status · Implemented and tested virtually.** The persistent composer has one-shot presets, visible options, IME handling and a separate untitled start. Keyboard tests cover draft reset and the booking shortcut. See [R1](#r1) for scope.
 
 **Finish when** starting a fresh title needs only typing and Enter. A just-captured task keeps its ID, existing titles never change by accident, tabbing through the page never changes the next target, and the form survives a failed start. During S1 keep existing validated booking buttons functional until S2.
 
@@ -153,7 +149,7 @@ Names introduced below are proposed private helpers, not APIs already present. P
 4. Resolve on the same eligibility set as Day. Include pending planned, snoozed, offered, held, missed and valid slot previews. Exclude removed, done, waiting, archived, trashed, disabled, cancelled, skipped and completed occurrences. Keep actual live time separate. Handle requested via T4. Keep all overlapping identities, reserve the union once. Preserve per-day goal eligibility and travel reserve_from. A policy granting explicit manual override must not relabel a protected period as open.
 5. Replace the review exception in `day_totals` with the shared reserve rule. Compute raw availability before rounding. `open_times` may keep its next-five-minute cursor and ten-minute minimum for placing future work. `_verified_open_until` must never infer “open now” from proximity to that rounded gap. Distinguish outside planning hours from booked. Do not subtract booked time from actual work. Keep live, remaining bookings, manual minutes and pauses distinct.
 
-**Status · Implemented locally on `next-phase` (compile/diff-check run; runtime/native checks pending)** — `agenda.py`: added batched `_study_minutes_map`, centralized `resolve_occurrence_minutes` and `appointment_minutes` (explicit positive minutes > legacy study `deadline - planned` > goal 10m > `cfg_minutes`, never 1m), widened appointment lookback in `day_events` to 1440m for legacy study pairs, attached `raw_start`, `minutes_resolved`, `timing` (`future`/`current`/`elapsed`), `reserves_time`, `seconds_left`, and `restriction_reason` on projected rows, removed the `held`/`missed` exception from `day_totals`, added pure `snapshot_from_view` (including class `leave_by` travel buffers, `outside_planning_hours`, `booking_seconds_left`, `next_boundary`, `open_until`, `live`, `next_change_at`), replaced `_verified_open_until`'s 5-min rounding tolerance with `snapshot_from_view`, and attached `snapshot`/`view` to `focus_dashboard_view`. Limitations: `study_days` legacy rows with both `minutes` and study span leave stored rows untouched; `open_times` retains 5-min rounding/10m min for future-slot placement; `planning.py`/UI callers wired in T2/T3/S2.
+**Status · Implemented and tested virtually.** Day projects the remaining whole minutes after class travel, fixed commitments and rest. Held and missed reservations retain their intervals. See [R1](#r1) for scope.
 
 **Finish when** one snapshot gives the same occurrence and end across projections. A 09:00–10:00 held item at 09:16 has 2,640 reserved seconds, zero earned seconds and no open window. At 10:00 exactly the reservation ends. Repeated reads leave SQLite unchanged.
 
@@ -168,7 +164,7 @@ Names introduced below are proposed private helpers, not APIs already present. P
 4. Route `_start_next_up`, `desk.start_next`, `_break_handoff`, plan group actions, launcher, panel and CLI next through the same fresh preflight. For a reservation, offer “Open booked task” or “Review booking”. Never auto-switch to the blocked suggestion. Allow deliberate starting of the booked occurrence via the booking path, not the generic suggestion path. Preserve candidate identity on recheck.
 5. Compare `planner._windows/_day` and `planning.present_plan` with Day. Keep estimated study suggestions visually separate and out of busy spans. Keep existing REST shape, command grants, write restrictions and optional permissions. Do not widen the planner’s view of personal data.
 
-**Status · Implemented locally on `next-phase` (compile/diff-check run; runtime/native checks pending)** — `planning.py`: removed the 1-minute duration fallback in `suggestion_window`, added optional keyword-only `minutes=` and `view=` (reusing caller's `day_view` with zero extra Day queries), added distinct `in_booking=True` occupied result covering pending appointments (including held/missed) and unmaterialized slots spanning `start <= now < end`, and ensured `manual_window` keeps bookings/classes/fixed/travel occupied even when overriding a meal/break. `academics.py`: `fit_focus_minutes` explicitly returns `0` for `in_booking`/`in_meal`. `worklog.py`: `suggestion_fit` immediately returns `0` with reservation message on `in_booking`. `desk.py`: `start_next`, `_break_handoff`, `start_after_break`, and idle nudge check handle `in_booking` and pass configured minutes. `ui.py`: `_refresh_today_card` builds one `day_view` shared by `manual_window` and `focus_dashboard_view`, drops the `banner_window` string comparison and competing open-window banner during bookings, and `_start_next_up` refuses blocked suggestions before creating work. Limitations: forecast/API parity checks in `planner.py` remain read-only/unmodified; runtime/native checks pending.
+**Status · Implemented and tested virtually.** Availability uses the earliest effective boundary, including the class departure buffer. The dashboard suppresses fit actions during occupied time. See [R1](#r1) for scope.
 
 **Finish when** every suggestion entry point refuses the 09:16 false gap, fit reappears only after release, and a booking during lunch still blocks unrelated suggestions after a meal override. No 1-minute fallback, duplicate banner or label-dependent logic remains.
 
@@ -183,7 +179,7 @@ Names introduced below are proposed private helpers, not APIs already present. P
 4. Separate an elapsed unstarted occurrence from completed history. Put unresolved entries under “Not started” below upcoming work, compact by default when numerous, count visible. No automatic Done, rescheduling, new reminder or loss of task. After midnight keep the historical owner and a route to Open for eligible unfinished work. Leave general Open exclusions for synthetic rows alone. Day must link a continued row to its actual original day.
 5. Preserve the user’s place through preview → appointment → offered → active → earlier. Reuse widgets by key. On disappearance move focus to the successor or heading, never an unrelated Start. Keep Move and Skip actions scoped to one occurrence and separate series edits. Use existing undo where reversible.
 
-**Status · Implemented locally on `next-phase` (compile/diff-check run; runtime/native checks pending)** — `agenda.py`: `today_tasks_view` separates `reserved_now` (all current focus occurrences including held/missed, pinned in one primary group) and `not_started` (elapsed unstarted occurrences) from `attention`, `scheduled`, `due_today`, and `earlier` (logged work), and tracks `hidden_current_count` before applying query/course filters. `academics_ui.py`: renders `reserved_now` outside the 40-row page budget, displays `hidden_current_bar` (`N current booking(s) hidden · Clear filters`) without resetting the query, adds collapsed `Not started · N` expander, adds anchored `_review_occurrence` dialog per key (`Start remaining (N min)`, `Move…`, `Skip occurrence`, `'Reminder held'`/`'Reminder missed'`), and links continued rows to their original day. `agenda_ui.py`: adds anchored `review_occurrence` dialog replacing general-log navigation and updates continued rows to `Open original day` using `raw_start.date()`. Limitations: Start remaining duration threading through `act_on_event → schedule_action → start` completes in T4/S2; runtime/native checks pending.
+**Status · Implemented and tested virtually.** Tasks pins current reservations outside the page budget. Unstarted attempts, logged work and hidden current rows have distinct controls. See [R1](#r1) for scope.
 
 **Finish when** an in-window item survives a dismissed popup, an unavailable desktop, 50 older attention items and an unrelated edit. A no-deadline booking remains visible. Review resolves the intended row even with duplicate titles.
 
@@ -198,7 +194,7 @@ Names introduced below are proposed private helpers, not APIs already present. P
 4. Inspect legacy stranded requested records after existing startup reconciliation. Match durable session/lease evidence conservatively. If uncertain, flag the exact occurrence for manual review, block duplicate starts while unresolved and do not replay an automatic timer, manufacture logged time or infer completion. Never use title equality as evidence.
 5. Differentiate “start this occurrence” from “start work on this task”. Preserve an unrelated future reservation for a generic short session. Explicit Start early closes the selected occurrence only. Keep existing follow-up behavior intentional and visible. Preserve slot deduplication and reminder timeout semantics.
 
-**Status · Implemented locally on `next-phase` (compile/diff-check run; runtime/native checks pending)** — `worklog.py`: added `commit=` parameter on `decide` and conditional `decide_if` (inspecting `rowcount` against expected decision/due). `desk.py`: added in-memory `_starting_keys` (guarded in `schedule_action`, `act_on_event`, `schedule`, and cleared on completion/failure/`stop`); kept appointments pending until guard acquisition and DB commit succeed instead of writing durable `'requested'` before IPC; revalidated occurrence and work row before and after guard IPC, running session insert + conditional `decide_if(..., 'protected', commit=False)` in one short transaction (releasing the newly acquired guard lease via `'stop'` and rolling back on concurrent conflict without overwriting newer edits); threaded optional `minutes=` through `act_on_event → schedule_action → start`; preserved future pending reservations on generic manual starts (`pending['due'] <= now`); flagged legacy stranded `'requested'` rows conservatively to `'held'` in `_recover()` without auto-replaying or inventing work. Limitations: `guard.py` unmodified; `apply()` handles `create()` before the short session/consume transaction for brand-new untitled/unbooked work; runtime/native checks pending.
+**Status · Implemented and tested virtually.** The guard precedes the work and session transaction. Tests cover guard rejection, failed inserts, rollback, course archival and recovery by work ID and time. See [R1](#r1) for scope.
 
 **Finish when** a double activation produces one lease and session, a rejected guard produces neither success nor a lost reservation, and an edit between selection and dispatch wins. Restart during handoff cannot auto-run a second session.
 
@@ -214,7 +210,7 @@ Names introduced below are proposed private helpers, not APIs already present. P
 5. Align launcher metadata, hint and activation. Replace the boolean early/current split with T1 timing and separate review status. Show exact times and explain early starts. Review a selected occurrence directly. When results change preserve identity and require fresh Enter. Esc restores selection. Preserve existing switch and replace-break validation.
 6. Use one local timestamp per refresh. In `tick_update`, `_on_tab_switch`, `refresh_all`, `DayPage.is_stale` and launcher revision tracking handle the next boundary, clock jumps, resume from sleep, midnight, external writes and changed settings. Keep minute-level refresh for labels. Invalidate on crossing a real start/end even if seconds are nonzero. Revalidate on invocation regardless of refresh. Avoid per-second full SQL, rebuilding the form, closing an open menu or switching a draft to a newly due task.
 
-**Status · Implemented locally on `next-phase` (compile/diff-check run; runtime/native COSMIC/browser/Wayland checks pending)** — `agenda.py`: added `remaining_booking_minutes` (floor on remaining seconds, clamped to harder boundaries inside `(now, until)`, returning `0` when elapsed) and attached `remaining_minutes` to `focus_dashboard_view` `due_booking` cards. `launcher_data.py`: replaced boolean current/early split with `reminder_timing` (`future`/`current`/`elapsed`) and `reminder_remaining_minutes`; `enter_hint` distinguishes review, current remaining minutes, `< 1 min` left, elapsed `'not started · open booking'`, and future early starts. `agenda_ui.py` & `academics_ui.py`: thread `allow_review=` and validated remaining `minutes=` through `DayPage.act` and `_start_booked_event`, avoid zero-minute starts, open anchored `review_occurrence` on `needs_review`, and include `next_change_at` in `DayPage.is_stale`. `ui.py`: removed dead `_morning_candidate` (sole caller of `worklog.due_commitment`, retained in `worklog.py` for compatibility), added inline `booking_conflict_row` (`"Reserved for … until …"`, `Start mine anyway` / `Move booking`) when typing different work during a booking without modifying the reservation, threaded remaining `minutes=` through `_start_palette_booking` / `_act_on_focus_event` / `alert_start` / `primary_start`, opened anchored occurrence review for single `needs_review`, and invalidated Focus/Tasks/Day in `tick_update` on crossing `next_change_at`. Limitations: F1/F2/U1/R1 not started; `worklog.due_commitment` kept untouched for callers outside runtime; runtime/native COSMIC/browser/Wayland checks pending.
+**Status · Implemented and tested virtually.** Focus, Tasks, Day, the log and launcher share the booking window. At 09:16 the 09:00–10:00 example with departure at 09:30 sends 14 minutes to the fake guard. See [R1](#r1) for scope.
 
 **Finish when** the day row, current task, Focus button, Ctrl+K hint and actual guard duration agree. Enter never starts a different booking than the visible one. Wrong-day and stale actions fail safely with a route back.
 
@@ -229,7 +225,7 @@ Names introduced below are proposed private helpers, not APIs already present. P
 - On return show the checkpoint and Open work once. Example: “Trial 2 saved. Compare its success rate with trial 1.” Keep capture via Ctrl+P available without losing the active step. Empty capture must not change focus.
 - Floating timer: steady countdown, one phase label, truncated task with full tooltip, Pause/Resume or End break, Hide. No entry, suggestions, animation or focus stealing. Preserve passive pill keyboard mode and centered GtkLayerShell ON_DEMAND transitions.
 
-**Status · Implemented locally on `next-phase` (compile/diff-check run; runtime/native COSMIC/Wayland checks pending)** — `ui.py`: capped `active_task_label`/`active_carry_label` to 2 ellipsized lines with full tooltips so active controls stay visible on narrow screens; made `Stuck?` open the smaller-step entry directly (`'e.g. Run one failed trial'`) with `Waiting on…` beside it; restored prior focus on `Cancel`/`Esc`; added optional `'When I return…'` checkpoint field in Switch dialog while keeping unsent input on validation error. `desk.py`: extended `switch_task` to defer `new_task` creation until after guard acquisition (preventing orphan tasks on failed switch) and persist optional outgoing checkpoint inside the transition transaction. Limitations: `overlays.py` already matched F1 constraints and was left unmodified; runtime/native COSMIC/Wayland checks pending.
+**Status · Implemented and tested virtually.** Active work supports naming an untitled task, checkpointing and switching. The active countdown performs no steady SQL. See [R1](#r1) for scope.
 
 **Finish when** a switch away and back preserves the original work ID, action and checkpoint, counts elapsed work once, excludes pauses and keeps the timer usable if the target becomes ineligible.
 
@@ -243,7 +239,7 @@ Names introduced below are proposed private helpers, not APIs already present. P
 3. Clarify Finish vs Stop with actual consequences, including short sessions and cooldown. Treat extension as opt-in. Do not auto-chain work, reward longer timers or accelerate the break. The user can close the app without recording an outcome.
 4. In existing Review show actual work separately from unresolved plans. Give each unresolved task one route to reschedule or release the occurrence. Optional “Tomorrow I’ll start by…” saves the task’s existing next action or checkpoint. Do not clone a task or silently book tomorrow. No evening modal or post-class popup.
 
-**Status · Implemented locally on `next-phase` (compile/diff-check run; runtime/native COSMIC/Wayland checks pending)** — `ui.py`: simplified Break screen to lead with clock/`Until HH:MM`/`End break`, one optional row for `Done`/`Progress`/`Blocked` (first 3 outcomes), single-line `Next step` cue, and folded `Result`, extra outcomes, topics, `Waiting on…`, `Set reminder`, and `Save notes` under collapsed `Details` expander; replaced repeated Next Up suggestion on break with quiet `Choose another` picker (`Ctrl+K`) while suppressing Next Up during rest; clarified `Finish` vs `Stop` tooltips (short sessions, break threshold, cooldown); separated `Unresolved plans` and `Actual work` inside `today_slot_box`. Limitations: `desk._break_handoff` left unchanged (already suppresses suggestions during bookings/classes/quiet time); runtime/native COSMIC/Wayland checks pending.
+**Status · Implemented and tested virtually.** Blocked exposes the waiting action. A single eligible current booking takes priority over Continue during break handoff. See [R1](#r1) for scope.
 
 **Finish when** rest requires no input and tomorrow’s next action can be left in one field. “Didn’t start” remains zero work and no missed booking becomes an achievement.
 
@@ -262,7 +258,7 @@ Names introduced below are proposed private helpers, not APIs already present. P
 | `core.py`, `install.sh`, `version.py` | Prefer no schema or module changes. If unavoidable, use idempotent PRAGMA table_info checks, preserve existing rows and update installer and version manifest together. |
 | `README.md`, `docs/daily-use.md`, in-app Quick guide | Match visible names and actual key behavior. Explain starting immediately vs saving for later, late starts, dismissal vs skip, manual overrides, and where to find a held booking. Remove stale “Custom timer” and outdated nested Log work directions only when the new UI lands. |
 
-**Status · Implemented locally on `next-phase` (compile/diff-check run; runtime/native COSMIC/100%/150%/light/dark/browser/Wayland checks pending)** — `ui.py`: updated in-app Quick guide copy to reflect immediate start composer, `Options ▾`, `Start untitled`, late starts, held/missed review, dismissal vs skip, inline manual override, `Stuck?` and Break `Details` (removed stale `Custom timer` copy). `goal_ui.py`: promoted direct `Log work` button on active goal cards while keeping `Edit goal` in `…`. `academics_ui.py`: rendered `Next topic · …` visibly on active course cards outside tooltips. Left `extension/`, `chrome_bridge.py`, `native.py`, `planner*.py`, `core.py`, `install.sh`, `version.py`, `guard.py`, `cosmic.py`, and `overlays.py` unmodified as scoped. `README.md` and `docs/daily-use.md` untouched (handled by parallel docs worker). Limitations: runtime/native COSMIC/scaling/contrast/keyboard checks pending.
+**Status · Implemented and tested virtually.** The layout matrix covers light and dark palettes across three widths. The daily guide describes the composer and occurrence review. See [R1](#r1) for scope.
 
 **Finish when** all daily actions are reachable with keyboard alone, the default sizes and split-screen layouts remain usable at 100% and 150%, and light and dark states communicate the same information without relying on color.
 
@@ -287,14 +283,50 @@ These are design hypotheses grounded in published studies and their abstracts. N
 - **After a missed day** resume from the next useful action. Do not rebuild a perfect schedule, compensate with longer sessions, or clear a backlog before starting.
 
 <a id="r1"></a>
-## R1 · Acceptance for future implementation
+## R1 · Virtual verification and native follow-up
 
-**Status · Local implementation complete (`S1`–`U1` on `next-phase`, base `eafd245`); release/runtime/native checks deferred.**
-- Commits: `S1` `a01cbc4`, `T1` `9ac0614`, `T2` `61ce258`, `T3` `8c7d23f`, `T4` `f8bc227`, `S2` `b086531`, `F1` `6b5b3a1`, `F2` `9480068`, `U1` `b2f1ff9`.
-- Authorized checks run (none repeated on unchanged files): `python3 -m py_compile` on every ticket's modified Python files (all passed); `git diff --check` scoped to owned files (all passed); `PYTHONPATH=.:tests python3 -m unittest -q test_ui_smoke.UiSmokeTests.test_css_loads_cleanly` run in `S1` when `APP_CSS` changed (1 passed in `0.006s`; `APP_CSS` unchanged thereafter).
-- Deferred (not run per scope): full/targeted behavioral unittest suites (`tests/` untouched), 300-task profiles, runtime GTK walkthrough, native COSMIC/Wayland `ON_DEMAND` overlay checks, 100%/150% scaling, light/dark live OS appearance switches, sleep/wake, midnight rollover, Chrome MV3/Firefox MV2 extension checks, `guard.py` IPC/lease fault injection, and the voluntary personal experiment. `README.md`/`docs/` owned by parallel docs worker.
+**Virtual checks passed on `next-phase`.** Native release checks remain open. The baseline was `c12b51bda0fbacfdf99e7e8b7c1c7877f86aa56b`. Its isolated suite ran 330 tests with 309 passes, 19 assertion failures, 2 errors and 0 skips.
 
-**Nothing below has been run for this plan.** These scenarios are handoff criteria. Use synthetic local data, no personal calendar, keys or live planner writes. Follow the owner’s verification instructions on the implementation turn. The existing relevant files are listed as references, not a request for a full suite or new tests.
+| Change | Commit |
+|---|---|
+| Atomic starts, booking windows and launcher | `ddc0314e464dc9adf800fab57de5a39c9851b4d2` |
+| Focus, active timer, break and log | `08bc9e168fab495d5f44072cfdb74e0c6c62c214` |
+| Tasks, Day, Goals, Courses and guides | `34f97e1bc53328004174031136d6ef711e14990e` |
+| Tests and this record | Run `git log -1 --format=%H --grep='Verify reservation parity and record virtual acceptance'` |
+
+### Local checks
+
+- `python3 -m py_compile *.py` and `git diff --check` passed. Each implementation commit also passed focused GTK tests in an isolated checkout.
+- `PYTHONPATH=.:tests /usr/bin/python3 -m unittest discover -s tests -q` ran **348 tests in 134.088 s**. **348 passed, 0 failed, 0 errors, 0 skipped**. Runs used disposable HOME and XDG directories, a private D-Bus session, Xvfb and the X11 GTK backend. The GTK3 CSS parser reported zero diagnostics in both palettes.
+- **84 of 84 layout cases passed.** The virtual GTK walk checked open, booked, held, overlapping and travel states, active focus, pause, break, Tasks, Day, Goals, Courses and both Settings pages. Each ran at 680×720, 1024×768 and 1366×768 with both light and dark palettes. Checks covered preferred minimum width, button bounds, horizontal scroll extents, a 320 px Later column only beside wide bookings, composer Tab order, focusable FlowBox wrappers and Alt+E for active and paused sessions.
+- SQL traces counted zero statements during steady active countdown and per keystroke in launcher filtering and collapsed-checklist title editing. The draft save remains debounced.
+
+### 300-task measurements
+
+Each time is the median of five profiler medians from alternating baseline and revised runs, in milliseconds. Both builds used the same 300-task refresh seed with five completed tasks. The launcher rendered 40 rows and kept the selected task visible in all 25 trials on each build.
+
+| Event | Baseline ms | Revised ms | Change | Revised SQL |
+|---|---:|---:|---:|---:|
+| idle steady (p0) | 0.27 | 0.21 | -22.2% | 0 |
+| idle rollover (p0) | 34.64 | 27.44 | -20.8% | 59 |
+| Tasks rollover (p8) | 8.61 | 9.22 | +7.1% | 34 |
+| Day rollover (p9) | 3.92 | 4.76 | +21.4% | 27 |
+| clean tab Day (p9) | 1.53 | 1.06 | -30.7% | 0 |
+| dirty tab Day (p9) | 3.95 | 3.89 | -1.5% | 27 |
+| clean tab Tasks (p8) | 1.76 | 0.96 | -45.5% | 0 |
+| dirty tab Tasks (p8) | 10.84 | 9.20 | -15.1% | 34 |
+| task edit (update_work) | 18.87 | 17.54 | -7.0% | 37 |
+| active steady (p0) | 0.26 | 0.25 | -3.8% | 0 |
+| active rollover (p0) | 0.24 | 0.24 | +0.0% | 0 |
+| Launcher | 12.18 | 12.03 | -1.2% | - |
+
+No operation above 5 ms regressed by more than 20%. Day rollover increased by 0.84 ms to 4.76 ms. A preliminary task-edit sample during concurrent suite I/O was 19.49 ms against 15.90 ms. The paired runs above separated profiling from full-suite I/O.
+
+### Deferred verification
+
+Native COSMIC and Wayland `ON_DEMAND` overlays, 150% scaling, live OS appearance switching, sleep and wake, real Chrome and Firefox extensions, live `guard.py` fault injection and the voluntary personal experiment remain unverified. The virtual tests use synthetic records and fake guard replies.
+
+### Scenario reference
 
 | Scenario | Expected result | Existing references under tests/ |
 |---|---|---|

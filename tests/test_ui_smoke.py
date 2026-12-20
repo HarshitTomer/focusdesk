@@ -770,11 +770,9 @@ class UiSmokeTests(unittest.TestCase):
             self.assertIsNot(win.capture_row.get_parent(), win.saved_box)
             win.started_btn.clicked()
             self.assertFalse(win.started_btn.get_visible())
-            win.stuck_btn.set_active(True)
-            choices = {b.get_label(): b for b in _find_widgets(win.stuck_btn.get_popover(), Gtk.Button)}
-            self.assertIn('Waiting on…', choices)
-            choices['Make it smaller'].clicked()
-            self.assertFalse(win.stuck_btn.get_active())
+            self.assertTrue(win.waiting_btn.get_visible())
+            win.stuck_btn.clicked()
+            self.assertTrue(win.note_row.get_visible())
             self.assertTrue(win.active_note_entry.get_text())
             win.active_note_entry.set_text('Finished problem 1')
             win._save_active_note()
@@ -855,7 +853,7 @@ class UiSmokeTests(unittest.TestCase):
             while app.starting:
                 Gtk.main_iteration_do(False)
             self.assertEqual(app.state['work_id'], planned['id'])
-            self.assertIsNone(worklog.pending_for(app.db, planned['id']))
+            self.assertIsNotNone(worklog.pending_for(app.db, planned['id']))
             self.assertTrue(win.emergency_btn.get_visible())
             win.emergency_btn.clicked()
             self.assertEqual(guard_end[0], 0)
@@ -1150,7 +1148,7 @@ class UiSmokeTests(unittest.TestCase):
                 'Progress': SimpleNamespace(clicked=lambda: clicked_outcomes.append('Progress')),
                 'Blocked': SimpleNamespace(clicked=lambda: clicked_outcomes.append('Blocked')),
             },
-            get_focus=lambda: focus_widget[0],
+            _preedit={}, get_focus=lambda: focus_widget[0],
             open_palette=lambda: events.append('palette'),
             tasks_page=SimpleNamespace(_task_dialog=lambda: events.append('new task')),
             _focus_park_entry=lambda: events.append('park'),
@@ -1177,6 +1175,9 @@ class UiSmokeTests(unittest.TestCase):
             self.assertTrue(press(Gdk.KEY_1 + idx, alt))
             self.assertEqual(pages[-1], expected_page)
 
+        win._preedit = {}
+        win.goal_entry, win.first_entry, win.start_btn = focus_widget[0], None, None
+        win.plan_details = SimpleNamespace(get_active=lambda: False)
         # Ctrl+Enter in ready on Focus tab vs another tab
         pages.append(1)
         self.assertFalse(press(Gdk.KEY_Return, ctrl))
@@ -1319,10 +1320,12 @@ class UiSmokeTests(unittest.TestCase):
 
             self.assertTrue(win._suggestion_buttons[0].get_sensitive())
             self.assertIn('Start anyway', win._suggestion_buttons[0].get_label())
-            self.assertTrue(win.class_banner.get_visible())
+            self.assertTrue(win.focus_alert_box.get_visible())
             banner_labels = [w.get_text() for w in win.class_banner.get_children() if isinstance(w, Gtk.Label)]
             banner_buttons = {w.get_label(): w for w in win.class_banner.get_children() if isinstance(w, Gtk.Button)}
-            self.assertIn('Lunch until 14:00', banner_labels)
+            self.assertNotIn('Lunch until 14:00', banner_labels)
+            self.assertTrue(any('Lunch until 14:00' in w.get_text()
+                                for w in _find_widgets(win.focus_alert_box, Gtk.Label)))
             self.assertFalse(any(label.startswith('Fit ·') for label in banner_buttons))
 
             class BeforeMorningClass(dt.datetime):
@@ -1334,11 +1337,8 @@ class UiSmokeTests(unittest.TestCase):
                 win._refresh_today_card()
             banner_labels = [w.get_text() for w in win.class_banner.get_children() if isinstance(w, Gtk.Label)]
             banner_buttons = {w.get_label(): w for w in win.class_banner.get_children() if isinstance(w, Gtk.Button)}
-            self.assertTrue(any('Free window · 1h until CS 218 (11:05)' in t for t in banner_labels))
-            self.assertIn('Fit · 45m', banner_buttons)
-            banner_buttons['Fit · 45m'].clicked()
-            self.assertEqual(win.selected_minutes, 45)
-            self.assertEqual(win.minutes_spin.get_value_as_int(), 45)
+            self.assertIn('Class travel in 50 min', banner_labels)
+            self.assertFalse(any(k.startswith('Use ') for k in banner_buttons))
 
             class FakeNowInClass(dt.datetime):
                 @classmethod
@@ -1349,7 +1349,9 @@ class UiSmokeTests(unittest.TestCase):
                 win._refresh_today_card()
             in_cls_labels = [w.get_text() for w in win.class_banner.get_children() if isinstance(w, Gtk.Label)]
             in_cls_buttons = [w.get_label() for w in win.class_banner.get_children() if isinstance(w, Gtk.Button)]
-            self.assertTrue(any('In class · CS 747 until 15:25' in t for t in in_cls_labels))
+            self.assertFalse(any('CS 747' in t for t in in_cls_labels))
+            self.assertTrue(any('CS 747 until 15:25' in w.get_text()
+                                for w in _find_widgets(win.focus_alert_box, Gtk.Label)))
             self.assertFalse(any(lbl.startswith('Fit ·') for lbl in in_cls_buttons))
 
             # Timetable "+ Course by slot" button and live Now / Next cell highlight
@@ -1357,7 +1359,9 @@ class UiSmokeTests(unittest.TestCase):
             win.timetable_page.refresh()
             top_box = win.timetable_page.box.get_children()[0]
             top_btn_labels = [w.get_label() for w in top_box.get_children() if isinstance(w, Gtk.Button)]
-            self.assertIn('+ Course by slot', top_btn_labels)
+            self.assertIn('More…', top_btn_labels)
+            more = next(b for b in top_box.get_children() if isinstance(b, Gtk.MenuButton))
+            self.assertIn('New course by slot', [b.get_label() for b in _find_widgets(more.get_popover(), Gtk.Button)])
 
             grid_host = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             win.timetable_page._render_time_grid(grid_host, today, today, dt.datetime.combine(today, dt.time(11, 30)))

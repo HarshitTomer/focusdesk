@@ -96,7 +96,7 @@ class LauncherDataTests(unittest.TestCase):
         self.assertLess(cur_sub.index('Reminder today 09:30–11:00'), cur_sub.index('Due today 17:00'))
         self.assertEqual(by_id[w_cur]['reminder_key'], k_cur)
         self.assertTrue(by_id[w_cur]['reminder_is_current'])
-        self.assertEqual(by_id[w_cur]['enter_hint'], 'start 90 min reminder')
+        self.assertEqual(by_id[w_cur]['enter_hint'], 'start 80 min reminder')
 
         fut_sub = by_id[w_fut]['subtitle']
         self.assertIn('Auto-start today 14:00–14:45 · 45 min', fut_sub)
