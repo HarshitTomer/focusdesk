@@ -10,7 +10,7 @@ import academics
 import agenda
 import core
 import goal_ui
-from goal_ui import wrap_dialog_content
+from goal_ui import action_menu, wrap_dialog_content
 import goals
 import worklog
 from core import format_duration
@@ -41,29 +41,6 @@ def button(text, callback, style='fd-plain'):
     widget.get_style_context().add_class(style)
     widget.connect('clicked', lambda *_: callback())
     return widget
-
-
-def action_menu(caption, actions, *, description):
-    """A keyboard-accessible list of secondary actions that closes before opening dialogs."""
-    menu = Gtk.MenuButton(label=caption)
-    menu.get_accessible().set_name(description)
-    menu.set_tooltip_text(description)
-    menu.get_style_context().add_class('fd-plain')
-    popover = Gtk.Popover()
-    menu.set_popover(popover)
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=6)
-    popover.add(box)
-
-    def activate(callback):
-        menu.set_active(False)
-        callback()
-
-    for name, callback in actions:
-        item = button(name, lambda fn=callback: activate(fn))
-        item.get_child().set_xalign(0)
-        box.add(item)
-    box.show_all()
-    return menu
 
 
 def course_choices(combo, db, selected=None, include_none=True):
@@ -241,8 +218,8 @@ class TimetablePage(Gtk.ScrolledWindow):
         top.pack_start(following, False, False, 0)
         if courses:
             top.pack_end(button('+ Add class', lambda: self.edit_slot(), 'suggested-action'), False, False, 0)
-            top.pack_end(button('+ Course by slot', lambda: self.win.courses_page.edit_course()), False, False, 0)
             top.pack_end(action_menu('More…', [
+                ('New course by slot', lambda: self.win.courses_page.edit_course()),
                 ('Add extra class', self._extra_dialog),
                 ('Mark day holiday', self._holiday_dialog),
             ], description='Course and calendar options'), False, False, 0)
@@ -1084,28 +1061,30 @@ class CoursesPage(Gtk.ScrolledWindow):
             badge.get_style_context().add_class('fd-palette-kind')
             title_box.pack_start(badge, False, False, 0)
         top.pack_start(title_box, True, True, 0)
-        edit_btn = button('Edit', lambda x=c: self.edit_course(x))
-        edit_btn.get_accessible().set_name(f"Edit course {c['short']}")
-        top.pack_end(edit_btn, False, False, 0)
+        actions = [('Edit course', lambda: self.edit_course(c))]
+        if not c['archived']:
+            actions.append(('Add class', lambda: self._add_slot_for(c)))
+        if c['resource']:
+            actions.append(('Open course resource', lambda: self._open_uri(c['resource'])))
+        if len(actions) > 1:
+            top.pack_end(action_menu('…', actions, description=f"Actions for {c['short']}"), False, False, 0)
+        else:
+            top.pack_end(button('Edit course', actions[0][1]), False, False, 0)
         if not c['archived']:
             if prep_task:
                 prep_btn = button('Open prep task', lambda wid=prep_task['id']: self.win.tasks_page.reveal_task(wid), 'fd-mini')
                 prep_btn.get_accessible().set_name(f"Open prep task {prep_task['task']} for {c['short']}")
                 top.pack_end(prep_btn, False, False, 0)
-            top.pack_end(button('+ Add class', lambda x=c: self._add_slot_for(x), 'fd-plain'), False, False, 0)
             if not self.app.state:
                 nxt = c['topic_summary']['next_topic']
                 mins = self.win.selected_minutes if nxt else 10
                 mode = 'Closed work' if self.win.selected_profile == 'closed' else 'Research'
-                cap = f"Study · {nxt['title'][:18]}… · {mins}m" if nxt and len(nxt['title']) > 18 else (
-                    f"Study · {nxt['title']} · {mins}m" if nxt else 'Start 10 min'
-                )
+                cap = f'Study · {mins} min'
                 study_btn = button(cap, lambda x=c, t=nxt: self._start_study(x, t), 'fd-pill-active')
                 step = f"Review {nxt['title']}" if nxt else f"Open latest lecture notes for {c['short']}"
                 study_btn.set_tooltip_text(f"{c['short']} · {step} · {mode} · {mins} min")
+                study_btn.get_accessible().set_name(f"{c['short']} · {step} · {mins} min")
                 top.pack_end(study_btn, False, False, 0)
-        if c['resource']:
-            top.pack_end(button('Open work', lambda r=c['resource']: self._open_uri(r), 'fd-plain'), False, False, 0)
         card.pack_start(top, False, False, 0)
 
         meta = [m for m in (c['instructor'], c['room'], c['term']) if m]
@@ -1129,7 +1108,7 @@ class CoursesPage(Gtk.ScrolledWindow):
                 + (f" ({s['room']})" if s['room'] else '')
                 for s in c['slots']
             )
-            card.add(label('Timetable · ' + slot_txt))
+            card.add(label(slot_txt))
 
         goal_row = Gtk.Box(spacing=8)
         if c['goal']:
@@ -1156,7 +1135,7 @@ class CoursesPage(Gtk.ScrolledWindow):
         card.add(goal_row)
 
         ts = c['topic_summary']
-        t_lbl = f"Syllabus & class progress · In class {ts['covered']}/{ts['total']} · Reviewed {ts['reviewed']}/{ts['total']}"
+        t_lbl = f"Syllabus · Covered {ts['covered']}/{ts['total']} · Reviewed {ts['reviewed']}/{ts['total']}"
         if ts['behind']:
             t_lbl += f" · {ts['behind']} behind lecture"
         topics_exp = Gtk.Expander(label=t_lbl)
@@ -1622,7 +1601,9 @@ class TasksPage(Gtk.ScrolledWindow):
         # Persistent header and view bar so focus, menus and scroll survive refreshes.
         header = Gtk.Box(spacing=8)
         header.pack_start(label('Tasks', 'fd-title'), True, True, 0)
-        header.pack_end(button('+ New task', lambda: self._task_dialog(), 'suggested-action'), False, False, 0)
+        self.new_task_btn = button('+ New task', lambda: self._task_dialog(), 'suggested-action')
+        self.new_task_btn.set_tooltip_text('New task · Ctrl+N')
+        header.pack_end(self.new_task_btn, False, False, 0)
         content.add(header)
 
         views_bar = Gtk.Box(spacing=6)
@@ -1853,6 +1834,7 @@ class TasksPage(Gtk.ScrolledWindow):
         if self._rendered_mode == 'today':
             self._clear_box()
         self._rendered_mode = 'list'
+        self.new_task_btn.show()
         self.earlier_expander.hide()
         self.today_footer.hide()
 
@@ -2037,6 +2019,7 @@ class TasksPage(Gtk.ScrolledWindow):
             self.overdue_btn.show()
         else:
             self.overdue_btn.hide()
+        self.new_task_btn.set_visible(bool(counts['total'] or query or self.filter_course is not None))
         show_browse = bool(counts['main_total'] or query or self.filter_course is not None)
         self.browse_open_btn.set_visible(show_browse)
         self.today_footer.set_visible(show_browse or self.overdue_btn.get_visible())
@@ -2115,8 +2098,8 @@ class TasksPage(Gtk.ScrolledWindow):
                 else:
                     empty.add(label('Nothing scheduled or due today', 'fd-section'))
                     btn_row = Gtk.Box(spacing=8)
-                    btn_row.add(button('Browse open tasks', lambda: self._set_status('open'), 'fd-pill-active'))
-                    btn_row.add(button('New task', lambda: self._task_dialog(), 'fd-plain'))
+                    btn_row.add(button('New task', lambda: self._task_dialog(), 'suggested-action'))
+                    btn_row.add(button('Browse open tasks', lambda: self._set_status('open'), 'fd-plain'))
                     empty.add(btn_row)
             else:
                 empty.add(label('No remaining tasks scheduled or due today', 'fd-section'))
@@ -2240,7 +2223,7 @@ class TasksPage(Gtk.ScrolledWindow):
         # Content column: title first, one state line, optional next step.
         txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         title_text = _task_title_line(item, row_data['title']) if item else row_data['title']
-        txt.pack_start(label(title_text, 'fd-goal-line'), False, False, 0)
+        txt.pack_start(label(title_text, 'fd-item-title'), False, False, 0)
 
         meta = list(row_data.get('boundary_notes') or ())
         if row_data.get('conflict'):
@@ -2283,13 +2266,14 @@ class TasksPage(Gtk.ScrolledWindow):
                 meta.append('Active attempt so far')
 
         state_style = 'fd-badge-warn' if (row_data.get('conflict') or group == 'attention') else 'fd-muted'
-        state_lbl = label(' · '.join(filter(None, meta)), state_style)
+        state_lbl = label(' · '.join(dict.fromkeys(filter(None, meta))), state_style)
         if item and item.get('assessment_due') and item.get('personal_due') and item['assessment_due'] != item['personal_due']:
             state_lbl.set_tooltip_text(
                 f"Personal due {due_text(item['personal_due'], now=now_ts)} · "
                 f"Assessment due {due_text(item['assessment_due'], now=now_ts)}"
             )
-        txt.pack_start(state_lbl, False, False, 0)
+        if state_lbl.get_text():
+            txt.pack_start(state_lbl, False, False, 0)
 
         if item and item.get('action') and not item.get('waiting_on') and item.get('outcome') != 'Done' and group != 'earlier':
             txt.pack_start(label('Next · ' + item['action'], 'fd-muted'), False, False, 0)
@@ -2522,7 +2506,7 @@ class TasksPage(Gtk.ScrolledWindow):
         row.get_style_context().add_class('fd-row')
         txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         title_line = _task_title_line(item)
-        txt.pack_start(label(title_line, 'fd-goal-line'), False, False, 0)
+        txt.pack_start(label(title_line, 'fd-item-title'), False, False, 0)
         done_steps, step_count = item.get('step_counts', (0, 0))
         meta = []
         if item['profile'] != self.win.selected_profile and not item['archived'] and item['outcome'] != 'Done':
@@ -2532,7 +2516,7 @@ class TasksPage(Gtk.ScrolledWindow):
         pending = bool(item.get('reminder_due') and item.get('decision') in worklog.PENDING_DECISIONS)
         rem_dt = dt.datetime.fromtimestamp(item['reminder_due']) if pending else None
         if pending:
-            mode = 'Auto start' if item['automatic'] else 'Reminder'
+            mode = 'Auto-start' if item['automatic'] else 'Reminder'
             meta.append(f'{mode} {rem_dt:%a %d %b, %H:%M}')
         effort = effort_text(item)
         if effort:

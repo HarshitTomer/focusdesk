@@ -45,7 +45,7 @@ class DayPage(Gtk.Box):
         nav = Gtk.Box(spacing=6)
         self.caption = compact('', 'fd-title')
         jump = Gtk.MenuButton()
-        jump.set_relief(Gtk.ReliefStyle.NONE)
+        jump.get_style_context().add_class('fd-date')
         jump.add(self.caption)
         jump.set_tooltip_text('Jump to date')
         calendar = Gtk.Calendar()
@@ -72,6 +72,7 @@ class DayPage(Gtk.Box):
         pop.connect('show', sync_date)
         jump.set_popover(pop)
         nav.pack_start(jump, True, True, 0)
+        jump.set_halign(Gtk.Align.START)
         for caption, offset in [('‹', -1), ('Today', 0), ('›', 1)]:
             btn = button(caption, lambda n=offset: self.navigate(n), 'fd-pill')
             action = {-1: 'Previous day', 0: 'Today', 1: 'Next day'}[offset]
@@ -312,7 +313,8 @@ class DayPage(Gtk.Box):
             return row
         event = row_data['event']
         block, appt, slot = event.get('block'), event.get('appointment'), event.get('slot')
-        title = label(row_data['title'], 'fd-goal-line')
+        title = label(row_data['title'], 'fd-item-title')
+        title.set_tooltip_text(row_data['title'])
         title.set_lines(2)
         title.set_ellipsize(Pango.EllipsizeMode.END)
         text.add(title)
@@ -376,7 +378,9 @@ class DayPage(Gtk.Box):
             meta.append('Daily' if len(block['weekdays']) == 7 else 'Repeats')
         elif slot:
             meta.append('Repeats')
-        text.add(label(' · '.join(filter(None, meta)), 'fd-badge-warn' if row_data['conflict'] else 'fd-muted'))
+        details = ' · '.join(dict.fromkeys(part for part in meta if part and part != row_data['title']))
+        if details:
+            text.add(label(details, 'fd-badge-warn' if row_data['conflict'] else 'fd-muted'))
         actions = []
         if row_data['continued'] and kind in ('focus', 'fixed', 'break'):
             row.add(button('Previous day', lambda: self.navigate(-1), 'fd-mini'))

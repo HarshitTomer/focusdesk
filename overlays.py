@@ -67,32 +67,41 @@ class MiniTimer(Gtk.Window):
         self.add(row)
         self.timer = Gtk.Button()
         self.timer.connect('clicked', lambda *_: show_focus())
-        content = Gtk.Box(spacing=9)
+        content = Gtk.Box(spacing=8)
         self.timer.add(content)
         self.phase = styled(Gtk.Label(), 'fd-mini-phase')
         self.clock = styled(Gtk.Label(), 'fd-mini-clock')
-        self.task = Gtk.Label(ellipsize=Pango.EllipsizeMode.END, max_width_chars=22, single_line_mode=True)
+        self.phase.set_width_chars(6)
+        self.clock.set_width_chars(6)
+        self.task = styled(Gtk.Label(ellipsize=Pango.EllipsizeMode.END, max_width_chars=24,
+                                     single_line_mode=True), 'fd-mini-task')
         for child in (self.phase, self.clock, self.task):
             content.add(child)
         row.add(self.timer)
         self.toggle = make_button('', toggle_pause, 'fd-mini-toggle') if toggle_pause else None
         if self.toggle:
             row.add(self.toggle)
-        self.end_break = make_button('End break', end_break, 'fd-mini') if end_break else None
+        self.end_break = make_button('End break', end_break, 'fd-mini-toggle') if end_break else None
         if self.end_break:
             row.add(self.end_break)
-        close = make_button('×', hide_timer)
+        close = make_button('×', hide_timer, 'fd-mini-hide')
         close.set_tooltip_text('Hide floating timer')
         close.get_accessible().set_name('Hide floating timer')
         row.add(close)
+        row.show_all()
+        self._context = None
         self.connect('delete-event', lambda *_: hide_timer() or True)
 
     def update_time(self, text, task='', phase='focus'):
-        self.phase.set_text(phase.title())
+        task = ' '.join(task.split())
         self.clock.set_text(text.split()[-1])
-        self.task.set_text(' '.join(task.split()))
-        self.timer.set_tooltip_text(task or 'Open Focusdesk')
         self.timer.get_accessible().set_name(f'Open Focusdesk · {text} · {task}')
+        if self._context == (phase, task) and self.get_visible():
+            return
+        self._context = (phase, task)
+        self.phase.set_text(phase.title())
+        self.task.set_text(task)
+        self.timer.set_tooltip_text(task or 'Open Focusdesk')
         ctx = self.get_style_context()
         if phase == 'break':
             ctx.add_class('resting')
@@ -104,13 +113,13 @@ class MiniTimer(Gtk.Window):
             ctx.remove_class('held')
         if self.toggle:
             self.toggle.set_label('Resume' if phase == 'paused' else 'Pause')
-        if not self.get_visible():
-            self.show_all()
         self.task.set_visible(bool(task))
         if self.toggle:
             self.toggle.set_visible(phase != 'break')
         if self.end_break:
             self.end_break.set_visible(phase == 'break')
+        if not self.get_visible():
+            self.show()
 
 
 def distraction_overlay(app, app_name):

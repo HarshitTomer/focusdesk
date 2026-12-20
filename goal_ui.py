@@ -60,6 +60,29 @@ def button(text, callback, style='fd-plain'):
     return widget
 
 
+def action_menu(caption, actions, *, description):
+    """A keyboard-accessible list of secondary actions that closes before opening dialogs."""
+    menu = Gtk.MenuButton(label=caption)
+    menu.get_accessible().set_name(description)
+    menu.set_tooltip_text(description)
+    menu.get_style_context().add_class('fd-plain')
+    popover = Gtk.Popover()
+    menu.set_popover(popover)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=6)
+    popover.add(box)
+
+    def activate(callback):
+        menu.set_active(False)
+        callback()
+
+    for name, callback in actions:
+        item = button(name, lambda fn=callback: activate(fn))
+        item.get_child().set_xalign(0)
+        box.add(item)
+    box.show_all()
+    return menu
+
+
 def goal_id(combo):
     return int(combo.get_active_id() or 0) or None
 
@@ -174,21 +197,26 @@ class GoalsPage(Gtk.ScrolledWindow):
         box.get_style_context().add_class('fd-card')
         top = Gtk.Box(spacing=6)
         top.pack_start(label(g['name'], 'fd-section'), True, True, 0)
-        edit_btn = button('Edit', lambda: self.edit(g))
-        edit_btn.get_accessible().set_name(f"Edit goal {g['name']}")
-        top.pack_end(edit_btn, False, False, 0)
         if g['current']:
-            log_btn = button('Log work', lambda: self.win._work_dialog(goal=g))
-            log_btn.get_accessible().set_name(f"Log work for {g['name']}")
-            top.pack_end(log_btn, False, False, 0)
+            actions = [
+                ('Log work', lambda: self.win._work_dialog(goal=g)),
+                ('Edit goal', lambda: self.edit(g)),
+            ]
+            top.pack_end(action_menu('…', actions, description=f"Actions for {g['name']}"), False, False, 0)
             if not self.app.state:
-                start_btn = button('Start 10 min', lambda: self.win.start_goal(g), 'fd-pill-active')
-                start_btn.get_accessible().set_name(f"Start 10 min for {g['name']}")
-                top.pack_end(start_btn, False, False, 0)
-                if g['unit'] == 'results' and not g['met']:
+                can_finish = g['unit'] == 'results' and not g['met']
+                if can_finish:
                     done_btn = button('Mark done', lambda: self.check_in(g), 'fd-pill-active')
                     done_btn.get_accessible().set_name(f"Mark goal {g['name']} done")
                     top.pack_end(done_btn, False, False, 0)
+                start_btn = button('Start 10 min', lambda: self.win.start_goal(g),
+                                   'fd-plain' if can_finish else 'fd-pill-active')
+                start_btn.get_accessible().set_name(f"Start 10 min for {g['name']}")
+                top.pack_end(start_btn, False, False, 0)
+        else:
+            edit_btn = button('Edit', lambda: self.edit(g))
+            edit_btn.get_accessible().set_name(f"Edit goal {g['name']}")
+            top.pack_end(edit_btn, False, False, 0)
         box.pack_start(top, False, False, 0)
         daily = g['period'] == 'daily'
         result_unit = 'result' if g['target'] == 1 else 'results'

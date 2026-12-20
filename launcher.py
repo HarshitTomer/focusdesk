@@ -98,7 +98,8 @@ def open_palette_dialog(
     area.set_border_width(14)
 
     search_entry = Gtk.Entry(placeholder_text='Search tasks, courses, goals or commands…')
-    search_entry.get_style_context().add_class('fd-goal')
+    search_entry.get_accessible().set_name('Search Focusdesk')
+    search_entry.get_style_context().add_class('fd-search')
     area.pack_start(search_entry, False, False, 0)
 
     scroll = Gtk.ScrolledWindow()
@@ -111,12 +112,12 @@ def open_palette_dialog(
     scroll.add(listbox)
     area.pack_start(scroll, True, True, 0)
 
-    hint = styled(
-        Gtk.Label(label='Enter: start / run  ·  Shift+Enter: open link  ·  ↑↓: move  ·  Esc: close', xalign=0),
-        'fd-muted',
-    )
-    hint.set_ellipsize(Pango.EllipsizeMode.END)
-    area.pack_start(hint, False, False, 0)
+    footer = Gtk.Box(spacing=12)
+    hint = styled(Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END), 'fd-item-title')
+    footer.pack_start(hint, True, True, 0)
+    keys = styled(Gtk.Label(label='↑↓ Move   ·   Esc Close'), 'fd-muted')
+    footer.pack_end(keys, False, False, 0)
+    area.pack_start(footer, False, False, 0)
 
     batch = 40
     first = 0
@@ -137,19 +138,14 @@ def open_palette_dialog(
         if item is None:
             idx = selected_index()
             item = rendered_items[idx] if 0 <= idx < len(rendered_items) else None
-        action_text = enter_hint(
-            item,
-            phase=app.state.get('phase'),
-            active_work_id=app.state.get('work_id'),
-        )
+        keys.set_text('↑↓ Move   ·   Esc Close' if item else 'Esc Close')
         if item is None:
-            hint.set_text('Try another search  ·  Esc to close')
+            hint.set_text('Try another search')
             return
-        parts = [f'Enter: {action_text}']
-        if item and item.get('resource'):
-            parts.append('Shift+Enter: open link')
-        parts.extend(('↑↓: move', 'Esc: close'))
-        hint.set_text('  ·  '.join(parts))
+        action = enter_hint(item, phase=app.state.get('phase'), active_work_id=app.state.get('work_id'))
+        hint.set_text(f'Enter  {action}')
+        if item.get('resource'):
+            keys.set_text('Shift+Enter Open link   ·   ↑↓ Move   ·   Esc Close')
 
     def populate(*, preserve_selection=False):
         nonlocal catalog, revision, automatic_row, first, pending_scroll
@@ -225,19 +221,16 @@ def open_palette_dialog(
             title_lbl = Gtk.Label(label=item['title'], xalign=0, ellipsize=Pango.EllipsizeMode.END)
             styled(title_lbl, 'fd-palette-title')
             vbox.pack_start(title_lbl, False, False, 0)
-            if item.get('subtitle'):
+            subtitle = (item.get('subtitle') or '').removeprefix(item['kind_label'] + ' · ')
+            if subtitle and subtitle != item['kind_label']:
                 sub_lbl = styled(
-                    Gtk.Label(label=item['subtitle'], xalign=0, ellipsize=Pango.EllipsizeMode.END),
+                    Gtk.Label(label=subtitle, xalign=0, ellipsize=Pango.EllipsizeMode.END),
                     'fd-muted',
                 )
                 vbox.pack_start(sub_lbl, False, False, 0)
             hbox.pack_start(vbox, True, True, 0)
-            if item.get('resource'):
-                hbox.pack_end(styled(Gtk.Label(label='Link', valign=Gtk.Align.CENTER), 'fd-palette-kind'), False, False, 0)
-            hbox.pack_end(
-                styled(Gtk.Label(label=item['kind_label'], valign=Gtk.Align.CENTER), 'fd-palette-kind'),
-                False, False, 0,
-            )
+            kind = item['kind_label'] + ('  ↗' if item.get('resource') else '')
+            hbox.pack_end(styled(Gtk.Label(label=kind), 'fd-palette-kind'), False, False, 0)
             row.add(hbox)
             if backwards:
                 listbox.insert(row, index)
@@ -342,6 +335,7 @@ def open_palette_dialog(
             # old command to a new attempt or launch a different search hit.
             if revision[:4] != latest[:4] or item not in candidates:
                 populate(preserve_selection=True)
+                keys.set_text('Esc Close')
                 hint.set_text('Results changed. Check the selection and press Enter again.')
                 return
         if open_resource:
@@ -364,6 +358,10 @@ def open_palette_dialog(
         if keyval == Gdk.KEY_Escape:
             cancel_dialog()
             return True
+        if mods == Gdk.ModifierType.CONTROL_MASK and keyval == Gdk.KEY_k:
+            search_entry.grab_focus()
+            search_entry.select_region(0, -1)
+            return True
         if mods and not (mods == Gdk.ModifierType.SHIFT_MASK and keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)):
             return False
         if keyval in (Gdk.KEY_Page_Up, Gdk.KEY_Page_Down):
@@ -373,13 +371,10 @@ def open_palette_dialog(
                 step = min(batch, max(1, int(scroll.get_vadjustment().get_page_size() / height)))
                 move_selection(-step if keyval == Gdk.KEY_Page_Up else step)
             return True
-        if keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
-            move_selection(1)
-            search_entry.grab_focus()
-            return True
-        if keyval in (Gdk.KEY_Up, Gdk.KEY_KP_Up):
-            move_selection(-1)
-            search_entry.grab_focus()
+        if keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down, Gdk.KEY_Up, Gdk.KEY_KP_Up):
+            move_selection(1 if keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down) else -1)
+            if not search_entry.has_focus():
+                search_entry.grab_focus_without_selecting()
             return True
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
             run_selected(open_resource=bool(mods & Gdk.ModifierType.SHIFT_MASK))
