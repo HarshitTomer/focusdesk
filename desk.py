@@ -838,18 +838,34 @@ class App:
         overlay('Nothing ready in Next Up', 'Capture the result you want to work on.',
                 [('Open Focusdesk', self._show_focus)])
 
-    def switch_task(self, work_id, expected_start, minutes=None):
-        """Keep the old attempt paused until a replacement lease succeeds."""
+    def switch_task(self, work_id, expected_start, minutes=None, *, new_task=None, checkpoint=None):
+        """Keep the old attempt paused until a replacement lease succeeds.
+
+        Creates `new_task` only after the replacement lease is acquired so a failed
+        switch leaves no orphan task. Saves optional `checkpoint` to the outgoing
+        task inside the same transition transaction.
+        """
         if (self.starting or self.state.get('start') != expected_start
-                or self.state.get('phase') not in ('focus', 'paused')
-                or self.state.get('work_id') == work_id or not self._eligible_work(work_id)):
+                or self.state.get('phase') not in ('focus', 'paused')):
+            return False
+        if work_id is not None:
+            if self.state.get('work_id') == work_id or not self._eligible_work(work_id):
+                return False
+        elif not (new_task or '').strip():
             return False
         if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= MAX_FOCUS_MINUTES):
             return False
         if not self.remaining_seconds():
             return False
-        return bool(self.start(overrides={'work_id': work_id, 'minutes': minutes or self.cfg['minutes']},
-                               switching=expected_start, carry=minutes is None))
+        overrides = {'minutes': minutes or self.cfg['minutes']}
+        if work_id is not None:
+            overrides['work_id'] = work_id
+        else:
+            overrides['task'] = new_task.strip()
+            overrides['profile'] = self.state.get('profile', self.cfg['profile'])
+        if checkpoint:
+            overrides['switch_checkpoint'] = (self.state.get('work_id'), checkpoint.strip())
+        return bool(self.start(overrides=overrides, switching=expected_start, carry=minutes is None))
 
     def start(self, slot=None, overrides=None, sync=False, *, switching=None, carry=False):
         if self.starting:
@@ -971,6 +987,11 @@ class App:
                             self._close_pause(now)
                             self.db.execute("UPDATE sessions SET finish=max(start,?), status='stopped' WHERE start=?",
                                             (now, switching))
+                            sw_cp = overrides.get('switch_checkpoint')
+                            if sw_cp and sw_cp[0] is not None and sw_cp[1]:
+                                self.db.execute('UPDATE work_items SET result=?, updated=? WHERE id=? AND archived=0',
+                                                (sw_cp[1], now, sw_cp[0]))
+                                self.db.execute('UPDATE sessions SET result=? WHERE start=?', (sw_cp[1], switching))
                         if not work_id:
                             self.db.execute('UPDATE subtasks SET work_id=? WHERE task=? AND work_id IS NULL', (wid, task))
                         self.db.execute('UPDATE work_items SET profile=?, updated=? WHERE id=?', (profile, now, wid))

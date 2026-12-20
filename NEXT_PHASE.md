@@ -229,6 +229,8 @@ Names introduced below are proposed private helpers, not APIs already present. P
 - On return show the checkpoint and Open work once. Example: “Trial 2 saved. Compare its success rate with trial 1.” Keep capture via Ctrl+P available without losing the active step. Empty capture must not change focus.
 - Floating timer: steady countdown, one phase label, truncated task with full tooltip, Pause/Resume or End break, Hide. No entry, suggestions, animation or focus stealing. Preserve passive pill keyboard mode and centered GtkLayerShell ON_DEMAND transitions.
 
+**Status · Implemented locally on `next-phase` (compile/diff-check run; runtime/native COSMIC/Wayland checks pending)** — `ui.py`: capped `active_task_label`/`active_carry_label` to 2 ellipsized lines with full tooltips so active controls stay visible on narrow screens; made `Stuck?` open the smaller-step entry directly (`'e.g. Run one failed trial'`) with `Waiting on…` beside it; restored prior focus on `Cancel`/`Esc`; added optional `'When I return…'` checkpoint field in Switch dialog while keeping unsent input on validation error. `desk.py`: extended `switch_task` to defer `new_task` creation until after guard acquisition (preventing orphan tasks on failed switch) and persist optional outgoing checkpoint inside the transition transaction. Limitations: `overlays.py` already matched F1 constraints and was left unmodified; runtime/native COSMIC/Wayland checks pending.
+
 **Finish when** a switch away and back preserves the original work ID, action and checkpoint, counts elapsed work once, excludes pauses and keeps the timer usable if the target becomes ineligible.
 
 <a id="f2"></a>

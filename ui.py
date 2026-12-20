@@ -1252,9 +1252,13 @@ class DashboardWindow(Gtk.Window):
         self.active_end_label = styled(Gtk.Label(xalign=0), 'fd-eyebrow')
         context.pack_start(self.active_end_label, False, False, 0)
         self.active_task_label = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=46)
+        self.active_task_label.set_lines(2)
+        self.active_task_label.set_ellipsize(Pango.EllipsizeMode.END)
         self.active_task_label.get_style_context().add_class('fd-muted')
         context.pack_start(self.active_task_label, False, False, 0)
         self.active_carry_label = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=46)
+        self.active_carry_label.set_lines(2)
+        self.active_carry_label.set_ellipsize(Pango.EllipsizeMode.END)
         self.active_carry_label.get_style_context().add_class('fd-title')
         context.pack_start(self.active_carry_label, False, False, 0)
         self.active_checkpoint = self._checkpoint_label()
@@ -1268,19 +1272,22 @@ class DashboardWindow(Gtk.Window):
         self.advance_btn = make_button('Step done', self.app.advance, 'fd-pill-active')
         self.open_btn = make_button('Open work', lambda: self.app.open_resource(self.app.state['work_id']))
         self.started_btn = make_button('I’ve started', self._confirm_start, 'fd-plain')
-        self.stuck_btn = academics_ui.action_menu('Stuck?', [
-            ('Make it smaller', self.make_smaller), ('Waiting on…', self._prompt_waiting_on)
-        ], description='Choose a smaller step or record a blocker')
+        self.stuck_btn = make_button('Stuck?', self.make_smaller, 'fd-plain')
+        self.stuck_btn.set_tooltip_text('Shrink the next step without restarting the timer')
+        self.stuck_btn.get_accessible().set_name('Stuck? Make next step smaller')
+        self.waiting_btn = make_button('Waiting on…', self._prompt_waiting_on, 'fd-plain')
+        self.waiting_btn.set_tooltip_text('Record a blocker and unblock later')
         for btn in (self.advance_btn, self.open_btn, self.started_btn):
             step_actions.pack_start(btn, False, False, 0)
         self.checkpoint_btn = make_button('Checkpoint', self._save_checkpoint, 'fd-mini')
         self.checkpoint_btn.set_tooltip_text('Record a finding and where to resume without ending the timer')
+        step_actions.pack_end(self.waiting_btn, False, False, 0)
         step_actions.pack_end(self.stuck_btn, False, False, 0)
         step_actions.pack_end(self.checkpoint_btn, False, False, 0)
         self.active_box.pack_start(step_actions, False, False, 0)
         self.note_row = Gtk.Box(spacing=6)
         note_row = self.note_row
-        self.active_note_entry = Gtk.Entry(placeholder_text='Set a smaller next action…')
+        self.active_note_entry = Gtk.Entry(placeholder_text='e.g. Run one failed trial')
         note_row.pack_start(self.active_note_entry, True, True, 0)
         self.active_note_entry.get_accessible().set_name('Smaller next action')
         self.active_note_entry.connect('activate', lambda *_: self._save_active_note())
@@ -2080,13 +2087,16 @@ class DashboardWindow(Gtk.Window):
             if task != cue and task not in context:
                 context.append(task)
             self.active_task_label.set_text('   ·   '.join(context))
+            self.active_task_label.set_tooltip_text(' · '.join(context) or None)
             self.active_carry_label.set_text(cue)
+            self.active_carry_label.set_tooltip_text(cue or None)
             self.checkpoint_btn.set_visible(bool(item and not item['archived']))
             self._show_checkpoint(self.active_checkpoint, item)
             self.active_task_label.set_visible(bool(context) and context != [cue])
             self.advance_btn.set_visible(bool(self.app.state.get('carry_note') or list_subtasks(
                 self.app.db, self.app.state['task'], True, self.app.state.get('work_id'))))
             self.open_btn.set_visible(bool(item and item['resource']))
+            self.waiting_btn.set_visible(bool(item and not item['archived']))
             self.started_btn.set_visible(phase == 'focus' and bool(item and not item['first_work']))
             prof = self.app.state.get('profile')
             if phase == 'paused':
@@ -3288,6 +3298,10 @@ class DashboardWindow(Gtk.Window):
             return
         carry = Gtk.CheckButton(label='Keep remaining time', active=True)
         area.add(carry)
+        return_entry = Gtk.Entry(placeholder_text='When I return… (optional checkpoint)')
+        return_entry.get_accessible().set_name('When I return checkpoint (optional)')
+        return_entry.set_activates_default(True)
+        area.add(return_entry)
         duration = Gtk.SpinButton.new_with_range(1, core.MAX_FOCUS_MINUTES, 1)
         duration.set_value(self.selected_minutes)
         duration.get_accessible().set_name('New timer in minutes')
@@ -3315,14 +3329,19 @@ class DashboardWindow(Gtk.Window):
                 if select.get_active_id() is None:
                     continue
                 wid = int(select.get_active_id())
-                if not wid:
-                    if not entry.get_text().strip():
-                        error.set_text('Enter a task name.')
-                        continue
-                    wid = worklog.create(self.app.db, entry.get_text().strip(), self.app.state['profile'])
+                new_name = entry.get_text().strip()
+                if not wid and not new_name:
+                    error.set_text('Enter a task name.')
+                    continue
                 minutes = None if carry.get_active() else duration.get_value_as_int()
-                if not self.app.switch_task(wid, start, minutes):
-                    self.feedback('Switch cancelled', 'Check the task and the current timer.')
+                return_note = return_entry.get_text().strip()
+                if not self.app.switch_task(
+                    wid or None, start, minutes,
+                    new_task=new_name if not wid else None,
+                    checkpoint=return_note or None,
+                ):
+                    error.set_text('Switch cancelled. Check the task and current timer.')
+                    continue
                 return
         finally:
             dialog.destroy()
@@ -3333,7 +3352,12 @@ class DashboardWindow(Gtk.Window):
     def _cancel_smaller(self):
         self.note_row.hide()
         self.active_note_entry.set_text('')
-        self.stuck_btn.grab_focus()
+        prior = getattr(self, '_smaller_return_focus', None)
+        self._smaller_return_focus = None
+        if prior and prior.get_visible() and prior.get_sensitive():
+            prior.grab_focus()
+        else:
+            self.stuck_btn.grab_focus()
 
     def make_smaller(self):
         if self.app.state.get('phase') not in ('focus', 'paused'):
@@ -3342,6 +3366,7 @@ class DashboardWindow(Gtk.Window):
         if self.note_row.get_visible():
             self.active_note_entry.grab_focus()
             return
+        self._smaller_return_focus = self.get_focus()
         self._step_start = self.app.state['start']
         self._step_work_id = self.app.state.get('work_id')
         self._step_original = self.app.state.get('carry_note', '')
