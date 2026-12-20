@@ -343,11 +343,11 @@ def suggestion_window(db, now, schedule=(), meals=None, routine=None, *, ignore_
                         b_at,
                         kind,
                         row['title'],
-                        academics.CLASS_BUFFER_MINUTES if is_cls else 0,
+                        int((raw_s - eff).total_seconds() // 60) if is_cls else 0,
                     ))
         if not upcoming_b:
             return None
-        b_at, b_kind, b_label, buf = min(upcoming_b, key=lambda x: x[0])
+        b_at, b_kind, b_label, buf = min(upcoming_b, key=lambda x: x[0] - dt.timedelta(minutes=x[3]))
         gap = max(0, int((b_at - now).total_seconds() // 60))
         avail = max(0, gap - buf)
         boundary = 'class' if b_kind == 'class' else (

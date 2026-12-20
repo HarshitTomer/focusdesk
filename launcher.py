@@ -5,7 +5,7 @@ import gi
 
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
-from gi.repository import Gdk, Gtk, Pango
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 from launcher_data import (
     KIND_LABELS,
@@ -130,9 +130,10 @@ def open_palette_dialog(
 
     def current_revision():
         state = app.state
+        boundary = getattr(catalog, 'next_change_at', None)
         return (state.get('phase', 'ready'), bool(state.get('extended')), state.get('start'),
                 state.get('work_id'), app.db.total_changes, external_revision(),
-                int(time.time() // 60))
+                int(time.time() // 60), bool(boundary and time.time() >= boundary.timestamp()))
 
     def update_hint(item=None):
         if item is None:
@@ -143,11 +144,11 @@ def open_palette_dialog(
             hint.set_text('Try another search')
             return
         action = enter_hint(item, phase=app.state.get('phase'), active_work_id=app.state.get('work_id'))
-        hint.set_text(f'Enter  {action}')
+        hint.set_text(f'Enter: {action}')
         if item.get('resource'):
-            keys.set_text('Shift+Enter Open link   ·   ↑↓ Move   ·   Esc Close')
+            hint.set_text(f'Enter: {action}   ·   Shift+Enter: open link')
 
-    def populate(*, preserve_selection=False):
+    def populate(*, preserve_selection=False, filtering=False):
         nonlocal catalog, revision, automatic_row, first, pending_scroll
         pending_scroll = None
         first = 0
@@ -163,10 +164,10 @@ def open_palette_dialog(
         matches.clear()
         rendered_items.clear()
         clear_children(listbox)
-        latest = current_revision()
+        latest = revision if filtering else current_revision()
         if latest != revision:
-            revision = latest
-            catalog = collect_items(app.db, phase=revision[0], extended=revision[1])
+            catalog = collect_items(app.db, phase=latest[0], extended=latest[1])
+            revision = current_revision()
         matches.extend(filter_items(catalog, search_entry.get_text()))
         if not matches:
             scroll.get_vadjustment().set_value(0)
@@ -381,7 +382,14 @@ def open_palette_dialog(
             return True
         return False
 
-    search_entry.connect('changed', lambda *_: populate())
+    def refresh_time():
+        boundary = getattr(catalog, 'next_change_at', None)
+        now = time.time()
+        if int(now // 60) != revision[-2] or (boundary and now >= boundary.timestamp() and not revision[-1]):
+            populate(preserve_selection=True)
+        return True
+
+    search_entry.connect('changed', lambda *_: populate(filtering=True))
     search_entry.connect('key-press-event', on_key)
     dlg.connect('key-press-event', on_key)
     dlg.connect('response', on_response)
@@ -389,6 +397,8 @@ def open_palette_dialog(
     listbox.connect('row-selected', on_row_selected)
 
     populate()
+    timer = GLib.timeout_add(500, refresh_time)
+    dlg.connect('destroy', lambda *_: GLib.source_remove(timer))
     dlg.show_all()
     search_entry.grab_focus()
     return dlg
