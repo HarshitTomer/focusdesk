@@ -29,7 +29,7 @@ class API(unittest.IsolatedAsyncioTestCase):
         root = Path(tmp.name)
         db = self.db = core.setup(root, root, root)
         self.addCleanup(db.close)
-        self.app = app = SimpleNamespace(db=db, state={}, starting=False, cfg=core.BASE | {'schedule': []})
+        self.app = app = SimpleNamespace(db=db, conf_dir=root, state={}, starting=False, cfg=core.BASE | {'schedule': []})
         run = patch.object(planner_api.native, 'RUN', root)
         run.start()
         self.addCleanup(run.stop)
@@ -78,6 +78,139 @@ class API(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post(item+'/delete', headers=headers, json=ref)).status, 404)
         planner.revoke(self.db, origin)
         self.assertEqual((await self.client.get(url, headers=headers)).status, 401)
+
+    async def test_search_filters_before_paging(self):
+        import worklog
+        _, key = planner.pair_rest(self.db)
+        headers = {'Authorization': 'Bearer ' + key}
+
+        async def search(**params):
+            response = await self.client.get('/v1/progress', headers=headers, params=params)
+            self.assertEqual(response.status, 200)
+            return await response.json()
+
+        for i in range(12):
+            worklog.create(self.db, f'Unrelated {i}', 'research')
+        ids = [worklog.create(self.db, f'Straße {i}', 'research') for i in range(10)]
+        other = worklog.create(self.db, 'Read', 'research', action='STRASSE 100%_done')
+        page = await search(q=' strasse ')
+        self.assertEqual([t['id'] for t in page['tasks']], ids)
+        last = await search(q='STRASSE', after=page['next_after'])
+        self.assertEqual([t['id'] for t in last['tasks']], [other])
+        self.assertIsNone(last['next_after'])
+        worklog.update(self.db, other, archived=True)
+        self.assertFalse((await search(q='%_'))['tasks'])
+        self.assertEqual((await search(q='%_', status='archived'))['tasks'][0]['id'], other)
+        for q in (' ', 'x' * 181):
+            self.assertEqual((await self.client.get('/v1/progress', headers=headers, params={'q': q})).status, 400)
+
+    async def test_personal_schedule_occurrences(self):
+        import agenda
+        import worklog
+        tomorrow = dt.date.today() + dt.timedelta(days=1)
+        later = tomorrow + dt.timedelta(days=1)
+        slot = dict(core.BASE['schedule'][0], days=list(range(7)), resource='https://private.invalid',
+                    action='Personal cue', minutes=10)
+        cfg = core.BASE | dict(schedule=[slot, dict(slot, time='17:00', automatic=True)])
+        path = self.app.conf_dir / 'settings.json'
+        core.write(path, cfg)
+        self.app.cfg = core.config(self.app.conf_dir)
+        _, key = planner.pair_rest(self.db, True)
+        headers = {'Authorization': 'Bearer ' + key}
+        planner.allow_day_planning(self.db, True)
+
+        async def get(route, status=200):
+            resp = await self.client.get('/v1/' + route, headers=headers)
+            self.assertEqual(resp.status, status, await resp.text())
+            return await resp.json()
+
+        async def rules(day=tomorrow):
+            return (await get('schedules?date=' + day.isoformat()))['schedules']
+
+        async def post(route, body, status=200, token=None):
+            resp = await self.client.post('/v1/' + route, json=body, headers={
+                **headers, 'Idempotency-Key': token or uuid.uuid4().hex})
+            self.assertEqual(resp.status, status, await resp.text())
+            return await resp.json()
+
+        await get('schedules', 403)
+        self.assertNotIn('schedules', (await get('context'))['commands'])
+        planner.allow_management(self.db, 'schedule_access', True)
+        self.assertTrue(set(planner.SCHEDULE_COMMANDS) <= set((await get('context'))['commands']))
+        rule, auto = await rules()
+        self.assertNotIn('private.invalid', json.dumps(rule))
+        self.assertNotIn('Personal cue', json.dumps(rule))
+        url = 'schedules/' + rule['id'] + '/'
+        auto_url = 'schedules/' + auto['id'] + '/'
+        await post(auto_url + 'disable', dict(revision=auto['revision']), 400)
+        await post(auto_url + 'skip', dict(date=str(tomorrow), revision=auto['occurrence']['revision']), 400)
+        ref = dict(date=str(tomorrow), revision=rule['occurrence']['revision'])
+        await post(url + 'skip', dict(revision=ref['revision']), 400)
+        await post(url + 'skip', dict(ref, date=str(later)), 409)
+        await post(url + 'skip', ref, token='skip-once')
+        self.assertTrue((await post(url + 'skip', ref, token='skip-once'))['replay'])
+        self.assertEqual((await rules())[0]['occurrence']['decision'], 'skipped')
+        self.assertFalse(self.db.execute('SELECT 1 FROM work_items').fetchone())
+        self.assertFalse(any(e['kind'] == 'focus' and e['start'] == rule['occurrence']['start']
+                             for e in (await get('outlook'))['days'][1]['busy']))
+
+        def stamp(day, clock):
+            return int(agenda.at(day, clock).timestamp())
+
+        occ = (await rules(later))[0]['occurrence']
+        move = dict(date=str(later), revision=occ['revision'], start=stamp(later, '17:00'))
+        await post(url + 'move', move, 409)
+        self.assertFalse(self.db.execute('SELECT 1 FROM work_items').fetchone())
+        move['start'] = stamp(tomorrow, '10:00')
+        result = await post(url + 'move', move, token='move-once')
+        wid = result['work_id']
+        appt = worklog.pending_for(self.db, wid)
+        self.assertEqual(appt['key'], f"{later}/{rule['id']}")
+        self.assertEqual(appt['due'], move['start'])
+        self.assertEqual(appt['planned'], occ['start'])
+        self.assertEqual(appt['minutes'], 10)
+        self.assertTrue((await post(url + 'move', move, token='move-once'))['replay'])
+        await post(url + 'move', move, 409)
+        task = (await get(f'progress?id={wid}'))['tasks'][0]
+        for op in ('move', 'schedule', 'cancel'):
+            error = await post(f'tasks/{wid}/{op}', dict(revision=task['revision']), 400)
+            self.assertIn('Recurring reminder', error['error'])
+        # A local duration override changes this occurrence's required opening.
+        with self.db:
+            self.db.execute('UPDATE appointments SET minutes=30 WHERE key=?', (appt['key'],))
+        moved = (await rules(later))[0]['occurrence']
+        self.assertEqual(moved['minutes'], 30)
+        move.update(revision=moved['revision'], start=stamp(later, '16:45'))
+        await post(url + 'move', move, 409)
+        move['start'] = stamp(later, '09:35')
+        result = await post(url + 'move', move)
+        self.assertEqual((result['work_id'], result['minutes']), (wid, 30))
+        self.assertEqual(worklog.pending_for(self.db, wid)['due'], move['start'])
+        moved = (await rules(later))[0]['occurrence']
+        await post(url + 'skip', dict(date=str(later), revision=moved['revision']))
+        self.assertIsNone(worklog.pending_for(self.db, wid))
+        self.assertEqual(worklog.appointment(self.db, appt['key'])['decision'], 'skipped')
+
+        day = later + dt.timedelta(days=1)
+        ref = dict(date=str(day), revision=(await rules(day))[0]['occurrence']['revision'])
+        future = await post(url + 'move', dict(ref, start=stamp(day, '11:00')))
+        disable = dict(revision=rule['revision'])
+        core.write(path, dict(cfg, schedule=[dict(days=[0])]))
+        await post(url + 'disable', disable, 409)
+        core.write(path, dict(cfg, minutes=40))
+        await post(url + 'disable', disable, 409)
+        core.write(path, cfg)
+        with patch.object(core, 'write', side_effect=OSError('disk full')):
+            await post(url + 'disable', disable, 400, 'disable-first')
+        self.assertIsNotNone(worklog.pending_for(self.db, future['work_id']))
+        await post(url + 'disable', disable, token='disable-first')
+        self.assertFalse(core.config(self.app.conf_dir)['schedule'][0]['enabled'])
+        self.assertTrue(self.app.cfg['schedule'][1]['enabled'])
+        self.assertIsNone(worklog.pending_for(self.db, future['work_id']))
+        self.assertTrue((await post(url + 'disable', disable, token='disable-first'))['replay'])
+        planner.allow_management(self.db, 'schedule_access', False)
+        await post(url + 'disable', disable, 403, 'disable-first')
+        await get('schedules', 403)
 
     async def test_optional_day_planning(self):
         import agenda
@@ -128,7 +261,8 @@ class API(unittest.IsolatedAsyncioTestCase):
         first = await post('', body, 'block-01')
         self.assertTrue((await post('', body, 'block-01'))['replay'])
         await post('', body, 'block-02', 409)
-        await get('outlook?days=8', 400)
+        await get('outlook?days=29', 400)
+        self.assertEqual(len((await get('outlook?days=28'))['days']), 28)
         days = (await get('outlook'))['days']
         self.assertEqual(len(days), 7)
         walk = next(e for e in days[1]['busy'] if e['title'] == 'Walk')

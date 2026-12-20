@@ -21,7 +21,7 @@ Two transports reach the same desktop handler:
 - Read workspace files, browsing history, saved thoughts, session notes, grades, or attendance logs.
 - Access or mutate study comparison records (`source='study'`).
 - Permanently delete tasks over REST (Chrome-only with a separate `allow_purge` grant).
-- Edit institutional class slots (`slot_code`), slots with attendance/override history, automatic goals, manual/non-planner Day blocks, or personal recurring series.
+- Edit institutional class slots (`slot_code`), slots with attendance/override history, automatic goals, manual/non-planner Day blocks, or automatic personal schedules. Personal reminder changes require `schedule_access`.
 - Approve or reject daily routine proposals remotely (local Day view only).
 - Reset local work data (desktop-only dialog).
 
@@ -63,7 +63,7 @@ Client transport rules:
 
 ### Read/write permission matrix
 
-All five checkboxes below belong to `rest:manage` and default to off. They are **independent** of one another; check `GET /v1/context` (`commands`) on every run and only use listed commands.
+All six checkboxes below belong to `rest:manage` and default to off. They are **independent** of one another; check `GET /v1/context` (`commands`) on every run and only use listed commands.
 
 | Credential / scope | Grants | Does not grant |
 | --- | --- | --- |
@@ -73,6 +73,7 @@ All five checkboxes below belong to `rest:manage` and default to off. They are *
 | `goal_access` | `goals`, `create_goal`, `edit_goal` (non-automatic goals) | Automatic goals, Day blocks, academics |
 | `academic_access` | `courses`, `slots`, `assessments` reads/writes + `prepare_assessment` | Grades, attendance, notes, links, institutional/history-bearing slots |
 | `routine_access` | `routines`, `create_routine`, `edit_routine`, `end_routine` (planner-owned series only) | Personal series, sleep/meals, one-off block actions |
+| `schedule_access` | `schedules`, `skip_schedule`, `move_schedule`, `disable_schedule` | Automatic schedule writes, creating or enabling rules, changing series times |
 | `daily_access` | `daily_routine`, `propose_routine` | Direct edits or remote approval; turning off clears pending proposals |
 | Chrome `allow_purge` | `delete` (trashed task only, `confirm: "DELETE <id>"`) | Unavailable over REST |
 
@@ -94,9 +95,11 @@ A goal filter is a planning preference, not a security boundary. Always follow t
 | Method & path | Op | Query params | Notes |
 | --- | --- | --- | --- |
 | `GET /v1/guide` | `guide` | None | Returns `guide` containing `PLANNER.md`. Refresh when `guide_version` changes. |
-| `GET /v1/context` | `context` | None | Returns `version` (1), `guide_version` (6 on REST), `local_time`, `daily_minutes`, `commands`, `fields`, `outcomes`, `kinds`, active `goals`, non-archived `courses`. |
+| `GET /v1/context` | `context` | None | Returns `version` (1), `guide_version` (7 on REST), `local_time`, `daily_minutes`, `commands`, `fields`, `outcomes`, `kinds`, active `goals`, non-archived `courses`. |
 | `GET /v1/day` | `day` | `date=YYYY-MM-DD` (within ±366 days) | Returns `date`, `logged_seconds`, `target_minutes`, `busy`, `openings` (`start`, `end`, `local`). |
-| `GET /v1/progress` | `progress` | `id`, `goal_id`, `status` (`active`\|`archived`\|`trash`\|`all`), `after` | Up to 10 tasks/page; returns `tasks`, `next_after`. `active` includes `Done`. Specifying `id` searches all lists. |
+| `GET /v1/progress` | `progress` | `id`, `goal_id`, `status` (`active`\|`archived`\|`trash`\|`all`), `q`, `after` | Up to 10 tasks/page; returns `tasks`, `next_after`. `active` includes `Done`. Specifying `id` searches all lists. |
+
+For example, `GET /v1/progress?q=research&status=all` searches titles and next actions across all lists. Supply 1–180 characters of nonblank text. Matching ignores case and treats wildcards literally. Filtering happens before pagination. Keep the same filters when passing `after`.
 
 ### Task writes (`rest:manage`)
 
@@ -116,11 +119,27 @@ Editable task `fields`: `task` (≤180), `action` (≤500), `result` (≤1000), 
 
 Task writes return `{ok: true, id, revision, reminder_key}` (plus `operation` on REST, `replay: true` on idempotent replay).
 
+### Personal recurring reminders (`schedule_access`)
+
+In **Settings → Setup & version → Connected planners**, enable personal schedules on the management key. Check `context.commands` for `schedules`. Day planning access is independent.
+
+`GET /v1/schedules?date=YYYY-MM-DD` defaults to today and accepts laptop dates through today +365. Each entry in `schedules` has an opaque `id`, `task`, `days` (Monday = 0), `time`, `minutes`, `enabled`, `automatic`, `revision` and `occurrence`. For disabled rules or unmatched weekdays, `occurrence` is null. Otherwise it contains the original `date`, current Unix `start`, effective `minutes`, `decision`, nullable `work_id` and a separate `revision`. Automatic rules are read-only. This list excludes goals and Day routines.
+
+Use the rule ID in each path. Send the standard Bearer and Idempotency-Key headers. Substitute real dates, timestamps and revisions in these examples.
+
+| Command | POST path | JSON body |
+| --- | --- | --- |
+| `skip_schedule` | `/v1/schedules/{id}/skip` | `{"date":"2027-03-01","revision":"<occurrence.revision>"}` |
+| `move_schedule` | `/v1/schedules/{id}/move` | `{"date":"2027-03-01","revision":"<occurrence.revision>","start":1803916800}` |
+| `disable_schedule` | `/v1/schedules/{id}/disable` | `{"revision":"<rule.revision>"}` |
+
+Skip or move one upcoming or pending reminder. A move preserves duration and follows booking constraints. Verify a cross-day move by querying the **original** date again and checking the destination day. Ask before disabling a series. Disable cancels future pending reminders and keeps elapsed history. Re-enable locally. On HTTP 409 refresh schedules and openings before issuing a revised request with a new key.
+
 ### Optional day planning (`day_access`)
 
 | Method & path | Op | Arguments / notes |
 | --- | --- | --- |
-| `GET /v1/outlook` | `outlook` | Optional `date=YYYY-MM-DD`, `days=1..7` (today through +365 days). Busy items include `title`, `conflict`, `block_id`+`revision` (future planner one-off), `routine_id` (future planner series), `goal_id` (slot). |
+| `GET /v1/outlook` | `outlook` | Optional `date=YYYY-MM-DD`, `days=1..28` (default 7, today through +365 days). Busy items include `title`, `conflict`, `block_id`+`revision` (future planner one-off), `routine_id` (future planner series), `goal_id` (slot). |
 | `GET /v1/review` | `review` | No args. Last 7 days (including today) of `days`, current `goals` (4 weeks + 7 days), next 90 days of `assessments` (cap 100, `more_assessments`). |
 | `POST /v1/blocks` | `reserve` | `{"title": "<=120", "kind": "fixed"\|"break", "booking": {"start": <int>, "minutes": 1..360}}` |
 | `POST /v1/blocks/{id}/reschedule` | `reschedule` | `{"revision": "<sha256>", "booking": {...}}`. Returns **new** `id` and `revision`. |
@@ -177,7 +196,7 @@ Every mutable object returns a SHA-256 `revision` digest:
 - **Planning record:** digest of the public record fields.
 - **Daily routine:** digest of `cfg['routine']` (or `cfg['meals']` when unconfigured).
 
-If the user or another process modifies the record between read and write, the server returns HTTP `409` (`Task changed.`, `Block changed.`, `Record changed.`, or `Routine changed.`).
+If the user or another process modifies the record between read and write, the server returns HTTP `409` (`Task changed.`, `Block changed.`, `Record changed.`, `Routine changed.`, or `Schedule changed…`).
 
 **Required handling:** Do not retry with the old revision. Re-read the record, re-check whether the change is still appropriate, and send a modified write with a **new** `Idempotency-Key`.
 

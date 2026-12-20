@@ -124,6 +124,7 @@ def migrate(db):
         ('planner_clients', 'academic_access', 'INTEGER NOT NULL DEFAULT 0'),
         ('planner_clients', 'routine_access', 'INTEGER NOT NULL DEFAULT 0'),
         ('planner_clients', 'daily_access', 'INTEGER NOT NULL DEFAULT 0'),
+        ('planner_clients', 'schedule_access', 'INTEGER NOT NULL DEFAULT 0'),
         ('day_blocks', 'planner_owned', 'INTEGER NOT NULL DEFAULT 0'),
         ('day_blocks', 'goal_id', 'INTEGER'),
         ('appointments', 'minutes', 'INTEGER'),

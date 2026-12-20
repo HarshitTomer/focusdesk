@@ -1,4 +1,5 @@
 """Opt-in task management for paired planners. Runs on the desktop event loop."""
+from contextlib import contextmanager
 import datetime as dt
 import hashlib
 import hmac
@@ -11,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import agenda
+import core
 import goals
 import planning
 import planner_records as records
@@ -19,6 +21,8 @@ import worklog
 VERSION = 1
 REST_READ = 'rest:read'
 REST_WRITE = 'rest:manage'
+SCHEDULE_WRITES = ('skip_schedule', 'move_schedule', 'disable_schedule')
+SCHEDULE_COMMANDS = ('schedules', *SCHEDULE_WRITES)
 DAY_READS = ('outlook', 'review')
 BLOCK_WRITES = ('reserve', 'reschedule', 'release')
 READS = ('guide', 'context', 'day', 'progress')
@@ -275,13 +279,150 @@ def _daily_routine(cfg, args):
                 fallback_meals=None if saved else {k: cfg['meals'][k] for k in ('Lunch', 'Snacks')})
 
 
+def _schedule_date(value, now):
+    try:
+        day = dt.date.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise ValueError('Supply the original local date as YYYY-MM-DD.') from None
+    if value != day.isoformat() or not 0 <= (day - now.date()).days <= 365:
+        raise ValueError('Choose a local date from today through 365 days ahead.')
+    return day
+
+
+def _personal_slots(cfg):
+    return [s for s in cfg['schedule'] if not s.get('goal_id') and not s.get('block_id')]
+
+
+def _schedule_info(app, slot, day):
+    cfg, db = app.cfg, app.db
+    ident = core.slot_identifier(slot)
+    rule = dict(id=ident, task=slot.get('task') or cfg['task'], days=slot['days'], time=slot['time'],
+                enabled=slot.get('enabled', True), automatic=slot.get('automatic', True),
+                minutes=agenda.resolve_occurrence_minutes(cfg['minutes'], slot=slot))
+    rule['revision'] = _digest([slot, rule, cfg['profile']])
+    rule['occurrence'] = None
+    if rule['enabled'] and day.weekday() in slot['days']:
+        key = f'{day}/{ident}'
+        appt = worklog.appointment(db, key)
+        seen = bool(db.execute('SELECT 1 FROM slots WHERE key=?', (key,)).fetchone())
+        decision = appt['decision'] if appt else ('skipped' if seen else 'upcoming')
+        rule['occurrence'] = dict(
+            date=day.isoformat(), decision=decision,
+            minutes=agenda.resolve_occurrence_minutes(cfg['minutes'], appt=appt, slot=slot),
+            work_id=appt['work_id'] if appt else None,
+            start=appt['due'] if appt else int(agenda.at(day, slot['time']).timestamp()),
+            revision=_digest([rule['revision'], key, appt, seen]))
+    return rule
+
+
+_SCHEDULE_CHANGED = 'Schedule changed. Read schedules for the original date again.'
+
+
+@contextmanager
+def _write_transaction(app):
+    """Stage a rule disable until all SQL (including the receipt) has succeeded."""
+    disable = []
+    saved = None
+    try:
+        with app.db:
+            app.db.execute('BEGIN IMMEDIATE')
+            yield disable
+            if disable:
+                path, original, updated = disable[0]
+                if path.read_bytes() != original:
+                    raise ValueError(_SCHEDULE_CHANGED)
+                core.write(path, updated)
+                saved = updated
+    except sqlite3.Error:
+        # A failed SQLite commit must not leave the rule disabled.
+        if saved is not None and core.read(path) == saved:
+            core.write(path, json.loads(original))
+        raise
+    if saved is not None:
+        app.cfg = core.validate_config(saved)
+
+
+def _change_schedule(app, op, args, now, disable):
+    db = app.db
+    extra = {'disable_schedule': (), 'skip_schedule': ('date',), 'move_schedule': ('date', 'start')}
+    _only(args, ('id', 'revision', *extra[op]))
+    if app.starting:
+        raise ValueError('Timer is starting. Retry later.')
+    ident = args.get('id')
+    path = app.conf_dir / 'settings.json'
+    original = path.read_bytes()
+    try:
+        raw = json.loads(original)
+        cfg = core.validate_config(raw)
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(_SCHEDULE_CHANGED) from None
+    if any(cfg[k] != app.cfg[k] for k in ('schedule', 'task', 'minutes', 'profile', 'routine', 'meals')):
+        raise ValueError(_SCHEDULE_CHANGED)
+    matches = [s for s in _personal_slots(cfg) if core.slot_identifier(s) == ident]
+    if len(matches) != 1:
+        raise ValueError(_SCHEDULE_CHANGED)
+    slot = matches[0]
+    day = now.date() if op == 'disable_schedule' else _schedule_date(args.get('date'), now)
+    rule = _schedule_info(app, slot, day)
+    if rule['automatic']:
+        raise ValueError('Automatic schedules can only be changed locally.')
+    if not rule['enabled']:
+        raise ValueError(_SCHEDULE_CHANGED)
+    if op == 'disable_schedule':
+        if args.get('revision') != rule['revision']:
+            raise ValueError(_SCHEDULE_CHANGED)
+        schedule = list(raw.get('schedule', cfg['schedule']))
+        index = cfg['schedule'].index(slot)
+        schedule[index] = dict(schedule[index], enabled=False)
+        disable.append((path, original, dict(raw, schedule=schedule)))
+        # Keep elapsed history. Cancel materialized future previews, including moves.
+        db.execute(f"""UPDATE appointments SET decision='cancelled'
+            WHERE key GLOB ? AND due>=? AND decision IN {worklog.PENDING_SQL}""",
+            (f'????-??-??/{ident}', now.timestamp(), *worklog.PENDING_DECISIONS))
+        return dict(id=ident, enabled=False)
+
+    occ = rule['occurrence']
+    if not occ or args.get('revision') != occ['revision']:
+        raise ValueError(_SCHEDULE_CHANGED)
+    key = f'{day}/{ident}'
+    wid = occ['work_id']
+    if wid is not None:
+        item = worklog.get(db, wid)
+        if (occ['decision'] not in worklog.PENDING_DECISIONS or not item or item['source'] != 'schedule'
+                or wid == app.state.get('work_id') or item['archived'] or item['waiting_on']
+                or item['outcome'] == 'Done' or worklog.appointment(db, key)['automatic']):
+            raise ValueError('This occurrence cannot be changed.')
+    elif occ['decision'] != 'upcoming':
+        raise ValueError('This occurrence was already skipped.')
+
+    if op == 'skip_schedule':
+        # The desktop checks slots before materializing an occurrence. No synthetic task needed.
+        if wid is None:
+            db.execute('INSERT INTO slots VALUES(?)', (key,))
+        else:
+            worklog.decide(db, key, 'skipped', commit=False)
+        return dict(id=ident, date=day.isoformat(), skipped=True)
+
+    start, end, minutes = _booking_times(dict(start=args.get('start'), minutes=occ['minutes']), now)
+    if not any(a <= start and end <= b for a, b in _windows(app, start.date(), now, key)):
+        raise ValueError('Conflict. Read day again.')
+    if wid is None:
+        wid = worklog.create(db, rule['task'], slot.get('profile', cfg['profile']), 'schedule',
+                             slot.get('action', ''), slot.get('resource', ''), commit=False)
+        worklog.book(db, wid, int(agenda.at(day, slot['time']).timestamp()), False, key,
+                     minutes=slot.get('minutes'), commit=False)
+    # Preserve the series key and original planned time even across midnight.
+    worklog.decide(db, key, 'planned', due=args['start'], commit=False)
+    return dict(id=ident, date=day.isoformat(), work_id=wid, start=args['start'], minutes=minutes)
+
+
 def _outlook(app, args, now):
-    """One week per call. Use the same gaps and conflicts as the Day view."""
+    """Up to four weeks per call. Use the same gaps and conflicts as the Day view."""
     _only(args, ('date', 'days'))
     first = dt.date.fromisoformat(args['date']) if 'date' in args else now.date()
-    count = _integer(args.get('days', 7), 1, 7)
+    count = _integer(args.get('days', 7), 1, 28)
     if not 0 <= (first - now.date()).days <= 366 - count:
-        raise ValueError('Choose today or a future week within one year.')
+        raise ValueError('Choose a date range within the next year.')
     return dict(days=[_day(app, first + dt.timedelta(days=i), now, detailed=True)
                       for i in range(count)])
 
@@ -376,7 +517,17 @@ def _revision(item, booking, steps):
 
 
 def _progress(db, args):
-    _only(args, ('id', 'goal_id', 'status', 'after'))
+    _only(args, ('id', 'goal_id', 'status', 'after', 'q'))
+    search = ''
+    params = []
+    if 'q' in args:
+        q = args['q']
+        if not isinstance(q, str) or not q.strip() or len(q) > 180 or '\x00' in q:
+            raise ValueError('Enter a search term of 1 to 180 characters.')
+        # SQLite lower() only folds ASCII. Match literal text before applying the page limit.
+        db.create_function('fd_casefold', 1, str.casefold, deterministic=True)
+        search = "AND (instr(fd_casefold(w.task), ?) OR instr(fd_casefold(coalesce(w.action,'')), ?))"
+        params = [q.strip().casefold()] * 2
     status = args.get('status', 'active')
     if status not in ('active', 'trash', 'archived', 'all'):
         raise ValueError('Unknown list.')
@@ -385,7 +536,7 @@ def _progress(db, args):
     gid = _integer(args['goal_id']) if 'goal_id' in args else None
     # Limit the work *before* reading any timers. Paging through a large
     # semester must not rescan every session for each ten-task page.
-    rows = worklog.rows(db, """
+    rows = worklog.rows(db, f"""
         SELECT w.*, a.decision,
             CASE WHEN trashed_at IS NOT NULL THEN 'trash'
                  WHEN archived THEN 'archived' ELSE 'active' END AS list_status
@@ -393,7 +544,8 @@ def _progress(db, args):
             SELECT rowid FROM appointments WHERE work_id=w.id ORDER BY rowid DESC LIMIT 1)
         WHERE w.id>? AND w.source!='study' AND (? IS NULL OR w.goal_id=?)
           AND (? IS NULL OR w.id=?) AND (?='all' OR list_status=?)
-        ORDER BY w.id LIMIT 11""", (after, gid, gid, wid, wid, 'all' if wid else status, status))
+        {search}
+        ORDER BY w.id LIMIT 11""", (after, gid, gid, wid, wid, 'all' if wid else status, status, *params))
     page = rows[:10]
     totals = worklog.timer_totals(db, (w['id'] for w in page), int(time.time()))
     items = []
@@ -515,6 +667,10 @@ def _change(app, op, args, now, purge):
             raise ValueError('Task changed. Read progress again.')
         if item['archived'] and op not in ('restore', 'delete'):
             raise ValueError('Restore this task first.')
+        if op in ('schedule', 'move', 'cancel') and pending and '/' in pending['key']:
+            if item['source'] == 'schedule' and '/day-' not in pending['key']:
+                raise ValueError('Recurring reminder. Use schedules with permission or manage it in Settings.')
+            raise ValueError('Recurring occurrence. Manage the original goal or Day routine.')
         if op == 'edit':
             fields = _check_fields(db, args.get('fields'))
             worklog.update(db, wid, commit=False, **fields)
@@ -527,7 +683,7 @@ def _change(app, op, args, now, purge):
                 raise ValueError('Reminder exists. Use move.')
             _book(app, item, args.get('booking'), now)
         elif op in ('move', 'cancel'):
-            if not pending or '/' in pending['key']:
+            if not pending:
                 raise ValueError('Choose an individual reminder.')
             if op == 'move':
                 _book(app, item, args.get('booking'), now, pending['key'])
@@ -555,17 +711,19 @@ def handle(app, origin, request):
     try:
         if not isinstance(origin, str) or not isinstance(request, dict):
             raise ValueError('Invalid request.')
-        client = db.execute('''SELECT key_hash,allow_purge,day_access,goal_access,academic_access,routine_access,daily_access
+        client = db.execute('''SELECT key_hash,allow_purge,day_access,goal_access,academic_access,routine_access,daily_access,schedule_access
                                FROM planner_clients WHERE origin=?''', (origin,)).fetchone()
         key = request.get('key')
         if not client or not isinstance(key, str) or not hmac.compare_digest(client[0], _digest(key)):
             return {'ok': False, 'error': 'Access denied.'}, None
         _only(request, ('version', 'key', 'op', 'args', 'request_id'))
         op = request.get('op')
-        if request.get('version') != VERSION or op not in (*READS, *WRITES, *DAY_READS, *BLOCK_WRITES, *records.COMMANDS, 'daily_routine', 'propose_routine'):
+        if request.get('version') != VERSION or op not in (*READS, *WRITES, *DAY_READS, *BLOCK_WRITES, *SCHEDULE_COMMANDS, *records.COMMANDS, 'daily_routine', 'propose_routine'):
             raise ValueError('Unknown operation or version.')
         remote = origin in (REST_READ, REST_WRITE)
         scopes = dict(zip(records.SCOPES, client[3:])) if origin == REST_WRITE else {}
+        if op in SCHEDULE_COMMANDS and not scopes.get('schedule_access'):
+            return dict(ok=False, error='Permission denied.'), None
         if op in ('daily_routine', 'propose_routine') and not scopes.get('daily_access'):
             return dict(ok=False, error='Permission denied.'), None
         if op in records.COMMANDS and not scopes.get(records.SCOPE[records.COMMANDS[op]]):
@@ -587,7 +745,7 @@ def handle(app, origin, request):
             _only(args, ())
             result = _context(app, now, client[1])
             if remote:
-                result['guide_version'] = 6
+                result['guide_version'] = 7
                 result['instructions'] = result['instructions'].replace('request_id', 'Idempotency-Key header')
             if origin == REST_READ:
                 result['commands'] = list(READS)
@@ -595,8 +753,15 @@ def handle(app, origin, request):
                 result['commands'].extend((*DAY_READS, *BLOCK_WRITES))
             result['commands'].extend(cmd for cmd, name in records.COMMANDS.items()
                                       if scopes.get(records.SCOPE[name]))
+            if scopes.get('schedule_access'):
+                result['commands'].extend(SCHEDULE_COMMANDS)
             if scopes.get('daily_access'):
                 result['commands'].extend(('daily_routine', 'propose_routine'))
+        elif op == 'schedules':
+            _only(args, ('date',))
+            day = _schedule_date(args.get('date', now.date().isoformat()), now)
+            result = dict(date=day.isoformat(), schedules=[
+                _schedule_info(app, slot, day) for slot in _personal_slots(app.cfg)])
         elif op == 'daily_routine':
             result = _daily_routine(app.cfg, args)
             result.update(revision=routine_revision(app.cfg), proposal=routine_proposal(db, app.cfg))
@@ -622,8 +787,7 @@ def handle(app, origin, request):
             digest = _digest([op, args])
             if db.in_transaction:
                 raise ValueError('Desktop busy. Retry later.')
-            with db:
-                db.execute('BEGIN IMMEDIATE')
+            with _write_transaction(app) as settings:
                 prior = db.execute('SELECT digest,receipt FROM planner_receipts WHERE origin=? AND request_id=?',
                                    (origin, req)).fetchone()
                 if prior:
@@ -632,6 +796,8 @@ def handle(app, origin, request):
                     return dict(ok=True, replay=True, **json.loads(prior[1])), None
                 if op == 'propose_routine':
                     result = _propose(app, args)
+                elif op in SCHEDULE_WRITES:
+                    result = _change_schedule(app, op, args, now, settings)
                 elif op in records.WRITES:
                     result = records.change(app, op, args, now)
                 elif op in BLOCK_WRITES:

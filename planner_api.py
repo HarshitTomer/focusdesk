@@ -40,7 +40,7 @@ async def decode(req, key):
     path = req.path
     resource = path.removeprefix('/v1/')
     if req.method == 'GET' and path.startswith('/v1/') and resource in (
-            *planner.READS, *planner.DAY_READS, *planner.records.SCOPE, 'daily_routine'):
+            *planner.READS, *planner.DAY_READS, *planner.records.SCOPE, 'daily_routine', 'schedules'):
         if req.can_read_body or len(req.query) != len(set(req.query)):
             raise ValueError
         args = dict(req.query)
@@ -50,6 +50,7 @@ async def decode(req, key):
         return dict(version=1, key=key, op=resource, args=args)
 
     task = re.fullmatch(r'/v1/tasks/([1-9][0-9]{0,15})(?:/(step|schedule|move|cancel|archive|trash|restore))?', path)
+    schedule = re.fullmatch(r'/v1/schedules/([0-9a-f]{10})/(skip|move|disable)', path)
     block = re.fullmatch(r'/v1/blocks/([1-9][0-9]{0,15})/(reschedule|release)', path)
     record = re.fullmatch(r'/v1/([a-z]+)/([1-9][0-9]{0,15})(?:/(prepare|end))?', path)
     if path == '/v1/routine_proposals' and req.method == 'POST':
@@ -62,6 +63,8 @@ async def decode(req, key):
             return None
     elif path == '/v1/blocks' and req.method == 'POST':
         op = 'reserve'
+    elif schedule and req.method == 'POST':
+        op = schedule[2] + '_schedule'
     elif block and req.method == 'POST':
         op = block[2]
     elif path == '/v1/tasks' and req.method == 'POST':
@@ -75,7 +78,9 @@ async def decode(req, key):
     args = json.loads((await req.read()).decode('utf-8'))
     if not isinstance(args, dict) or 'id' in args:
         raise ValueError
-    if block or task:
+    if schedule:
+        args['id'] = schedule[1]
+    elif block or task:
         args['id'] = int((block or task)[1])
     elif record:
         args['id'] = int(record[2])
@@ -116,7 +121,9 @@ def create_app(send=desktop):
             except (OSError, asyncio.TimeoutError):
                 return reply(503, 'Desktop unavailable. Retry with the same request ID.')
         if result['ok']:
-            if request['op'] in planner.records.WRITES and not result.get('replay'):
+            if request['op'] in planner.SCHEDULE_WRITES and not result.get('replay'):
+                LOG.warning('REST %s schedule %s', request['op'], result['id'])
+            elif request['op'] in planner.records.WRITES and not result.get('replay'):
                 LOG.warning('REST %s record %d', request['op'], result['id'])
             elif request['op'] in planner.BLOCK_WRITES and not result.get('replay'):
                 LOG.warning('REST %s block %d', request['op'], result['id'])
@@ -125,7 +132,7 @@ def create_app(send=desktop):
             return web.json_response(result)
         error = result['error']
         status = {'Access denied.': 401, 'Permission denied.': 403}.get(error, 400)
-        if error.startswith(('Routine changed.', 'Task changed.', 'Block changed.', 'Record changed.', 'Conflict.', 'Request ID already used.')):
+        if error.startswith(('Schedule changed.', 'Routine changed.', 'Task changed.', 'Block changed.', 'Record changed.', 'Conflict.', 'Request ID already used.')):
             status = 409
         return reply(status, error)
 

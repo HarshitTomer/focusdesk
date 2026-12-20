@@ -53,6 +53,10 @@ Upgrade with `git pull --ff-only origin main` and `bash install.sh` after finish
 
 The added permission shares schedule titles, recent effort, goal trends and assessment deadlines. It lets one REST planner reserve one-off commitments and breaks, and change future blocks created through the REST planner, including those made before a key rotation. Your manual Day blocks, classes, routines and goal settings stay under your control. Existing task access is broader and includes all ordinary tasks. Weekly plans and recurring check-ins live in Muse. Confirm its schedule and permissions there. Turn off the checkbox to stop new day planning calls. To stop ordinary task writes too, revoke the key.
 
+## Let Muse adjust personal reminders
+
+Under **Settings → Setup & version → Connected planners → rest:manage**, enable **List personal schedules, skip or move reminders, and disable reminder rules**. This option defaults off. It shares personal schedule titles and timing. Muse can skip or move one reminder or stop a series. Automatic starts remain read-only. Ask Muse to refresh context and guide edition 7, then identify the rule by title, time and weekdays before making changes.
+
 ## Give Muse long-term planning access
 
 After finishing your current timer, update to 1.12.0 or later with `git pull --ff-only origin main` and `bash install.sh`. Keep the existing private Serve route and management credential. Under **Settings → Setup & version → Connected planners → rest:manage**, enable the options you want.

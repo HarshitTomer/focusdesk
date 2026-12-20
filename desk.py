@@ -2178,7 +2178,7 @@ class App:
             response = dict(plannerReply=envelope['call'], result=result)
             data = json.dumps(response, ensure_ascii=False).encode()
             if len(data) > 120000:
-                response['result'] = dict(ok=False, error='Reply too large. Request a single task.')
+                response['result'] = dict(ok=False, error='Reply too large. Request fewer days or a single task.')
                 data = json.dumps(response).encode()
         except (ValueError, RecursionError):
             return
@@ -2190,6 +2190,10 @@ class App:
             self.refresh_dashboard()
             if self.window:
                 self.window.feedback('Routine suggestion', 'Review it in Day.')
+        elif wid is not None and result.get('operation') in planner.SCHEDULE_WRITES:
+            self.refresh_dashboard()
+            if self.window:
+                self.window.feedback('Planner · recurring reminder', result['operation'].replace('_', ' ').capitalize())
         elif wid is not None and result.get('operation') in (*planner.BLOCK_WRITES, *planner.records.WRITES):
             self.refresh_dashboard()
             if self.window:

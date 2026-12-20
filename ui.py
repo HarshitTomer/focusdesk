@@ -6389,7 +6389,7 @@ class DashboardWindow(Gtk.Window):
         clients.add(goal_ui.label('Pair Chrome through Companion or generate a key for the optional REST service. '
                                   'Revoking access keeps existing reminders.'))
         for site, purge, day_access, *grants in self.app.db.execute(
-                'SELECT origin,allow_purge,day_access,goal_access,academic_access,routine_access,daily_access '
+                'SELECT origin,allow_purge,day_access,goal_access,academic_access,routine_access,daily_access,schedule_access '
                 'FROM planner_clients ORDER BY origin'):
             row = Gtk.Box(spacing=6)
             permissions = 'Manage tasks and delete forever' if purge else 'Manage tasks and Trash'
@@ -6411,6 +6411,7 @@ class DashboardWindow(Gtk.Window):
                     'Manage courses, class times, assessments and prep tasks',
                     'Plan and revise recurring Day routines',
                     'Read daily routine and propose timing changes for approval',
+                    'List personal schedules, skip or move reminders, and disable reminder rules',
                 )):
                     check = Gtk.CheckButton(label=label)
                     check.set_active(bool(enabled))
