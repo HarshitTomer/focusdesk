@@ -250,12 +250,17 @@ def _upcoming_slots(db, day, schedule):
             yield dt.datetime.combine(day, dt.time.fromisoformat(slot['time'])), slot
 
 
-def manual_window(db, now, cfg):
-    """Return the fitted window and an advisory when a break would prevent starting."""
+def manual_window(db, now, cfg, *, view=None):
+    """Return the fitted window and an advisory when a break would prevent starting.
+
+    Bookings, classes, fixed commitments and class travel buffers remain occupied
+    even when a meal or break notice is overridden.
+    """
     now = _coerce_now(now)
+    cfg_minutes = cfg.get('minutes', 25)
     args = (db, now, cfg.get('schedule', ()), cfg.get('meals'), cfg.get('routine'))
-    window = suggestion_window(*args)
-    if not window or window['suggested_minutes'] or window['in_class']:
+    window = suggestion_window(*args, minutes=cfg_minutes, view=view)
+    if not window or window['suggested_minutes'] or window['in_class'] or window.get('in_booking'):
         return window, ''
     if window.get('in_meal'):
         notice = f"{window['label']} until {window['ends_at']}"
@@ -263,26 +268,154 @@ def manual_window(db, now, cfg):
         notice = f"{window['next_label']} at {window['next_time']}"
     else:
         return window, ''
-    # Recheck commitments hidden by the break, including overlapping classes.
-    fitted = suggestion_window(*args, ignore_breaks=True)
+    # Recheck commitments hidden by the break, including bookings and overlapping classes.
+    fitted = suggestion_window(*args, ignore_breaks=True, minutes=cfg_minutes, view=view)
     return fitted, notice if not fitted or fitted['suggested_minutes'] else ''
 
 
-def suggestion_window(db, now, schedule=(), meals=None, routine=None, *, ignore_breaks=False):
-    """Fit a suggested start around classes, meals and upcoming appointments."""
+def _booking_occupied(row, day):
+    end_dt = row.get('until', row['end'])
+    end_text = '24:00' if end_dt.date() > day and end_dt.time() == dt.time(0, 0) else f'{end_dt:%H:%M}'
+    return dict(
+        in_class=False,
+        in_booking=True,
+        label=row['title'],
+        booking_key=row['id'],
+        booking_work_id=row.get('work_id'),
+        needs_review=bool(row.get('needs_review')),
+        ends_at=end_text,
+        end_dt=end_dt,
+        available_minutes=0,
+        suggested_minutes=0,
+    )
+
+
+def suggestion_window(db, now, schedule=(), meals=None, routine=None, *, ignore_breaks=False,
+                      minutes=None, view=None):
+    """Fit a suggested start around bookings, classes, travel, meals and upcoming commitments.
+
+    Never passes a 1-minute duration fallback and never releases a held/missed booking
+    before its end timestamp. Returns `in_booking=True` distinctly from `in_class`/`in_meal`.
+    """
     now = _coerce_now(now)
+    day = now.date()
+    cfg_minutes = minutes if type(minutes) is int and minutes > 0 else 25
+
+    # Fast path when caller already constructed a day_view (zero duplicate Day queries).
+    if view is not None:
+        snap = agenda.snapshot_from_view(view, now, cfg={'routine': routine})
+        if snap['current_bookings']:
+            return _booking_occupied(snap['current_bookings'][0], day)
+        for prow in snap['protected_now']:
+            kind = prow['kind']
+            end_dt = prow.get('until', prow['end'])
+            end_text = '24:00' if end_dt.date() > day and end_dt.time() == dt.time(0, 0) else f'{end_dt:%H:%M}'
+            if kind == 'class':
+                leave_by = prow.get('leave_by')
+                if leave_by and now < prow['start']:
+                    return dict(in_class=False, next_time=f'{prow["start"]:%H:%M}', next_label=prow['title'],
+                                boundary='class', gap_minutes=max(0, int((prow['start'] - now).total_seconds() // 60)),
+                                available_minutes=0, suggested_minutes=0)
+                return dict(in_class=True, label=prow['title'], ends_at=end_text,
+                            available_minutes=0, suggested_minutes=0)
+            if kind in ('meal', 'sleep', 'break'):
+                if not ignore_breaks:
+                    return dict(in_class=False, in_meal=True, label=prow['label'] or prow['title'], ends_at=end_text,
+                                available_minutes=0, suggested_minutes=0)
+            else:
+                return dict(in_class=False, in_meal=True, in_fixed=True, label=prow['title'], ends_at=end_text,
+                            available_minutes=0, suggested_minutes=0)
+        # Find nearest non-ignored future boundary from the same view.
+        upcoming_b = []
+        for row in view['rows']:
+            kind = row['kind']
+            if kind in ('live', 'logged', 'deadline'):
+                continue
+            if kind in ('meal', 'sleep', 'break') and ignore_breaks:
+                continue
+            eff = row.get('leave_by') or row.get('raw_start', row['start'])
+            raw_s = row.get('raw_start', row['start'])
+            if eff > now:
+                is_cls = kind == 'class'
+                b_at = raw_s if is_cls else eff
+                if b_at > now:
+                    upcoming_b.append((
+                        b_at,
+                        kind,
+                        row['title'],
+                        academics.CLASS_BUFFER_MINUTES if is_cls else 0,
+                    ))
+        if not upcoming_b:
+            return None
+        b_at, b_kind, b_label, buf = min(upcoming_b, key=lambda x: x[0])
+        gap = max(0, int((b_at - now).total_seconds() // 60))
+        avail = max(0, gap - buf)
+        boundary = 'class' if b_kind == 'class' else (
+            'meal' if b_kind == 'meal' else ('break' if b_kind in ('break', 'sleep') else 'reminder'))
+        return dict(in_class=False, next_time=b_at.strftime('%H:%M'), next_label=b_label,
+                    boundary=boundary, gap_minutes=gap, available_minutes=avail,
+                    suggested_minutes=min(avail, MAX_FOCUS_MINUTES) if avail >= 10 else 0)
+
+    # Check active bookings first (appointments including held/missed + unmaterialized slots).
+    last = day + routines.DAY if routine and now.hour >= 18 else day
+    prev_day = day - routines.DAY
+    active_bookings = []
+    appt_rows = db.execute(
+        f"""SELECT a.key, a.work_id, w.task, a.decision, a.planned, a.due,
+                   d.planned, d.deadline, a.minutes
+            FROM appointments a
+            JOIN work_items w ON w.id = a.work_id
+            LEFT JOIN study_days d ON d.work_id = a.work_id
+            LEFT JOIN courses c ON c.id = w.course_id
+            WHERE coalesce(c.archived,0)=0 AND a.decision IN {worklog.PENDING_SQL}
+              AND w.archived=0 AND w.outcome != 'Done' AND coalesce(trim(w.waiting_on), '')=''
+              AND coalesce(nullif(a.due, 0), a.planned) >= ?
+              AND coalesce(nullif(a.due, 0), a.planned) < ?""",
+        (*worklog.PENDING_DECISIONS, int(agenda.at(prev_day, '00:00').timestamp()),
+         int(agenda.at(last + routines.DAY, '00:00').timestamp())),
+    ).fetchall()
+    upcoming, names, breaks = [], {}, set()
+    for key, wid, title, decision, planned, due, s_plan, s_dead, appt_min in appt_rows:
+        start_dt = dt.datetime.fromtimestamp(due or planned)
+        sm = {wid: int((s_dead - s_plan) // 60)} if (s_plan and s_dead and s_dead > s_plan) else None
+        dur = agenda.resolve_occurrence_minutes(
+            cfg_minutes, appt={'key': key, 'work_id': wid, 'minutes': appt_min}, study_minutes_by_work=sm,
+        )
+        end_dt = start_dt + dt.timedelta(minutes=dur)
+        if start_dt <= now < end_dt:
+            active_bookings.append(dict(
+                id=key, work_id=wid, title=title, needs_review=decision in ('held', 'missed'),
+                end=end_dt, until=end_dt,
+            ))
+        elif start_dt > now:
+            upcoming.append(start_dt)
+            names.setdefault(start_dt, title or 'Reminder')
+    for date in dict.fromkeys((prev_day, day, last)):
+        check = now if date == day else agenda.at(date, '00:00')
+        slots = list(schedule) + goals.reminder_slots(db, check)
+        for slot_start, slot in _upcoming_slots(db, date, slots):
+            dur = agenda.resolve_occurrence_minutes(cfg_minutes, slot=slot)
+            slot_end = slot_start + dt.timedelta(minutes=dur)
+            if slot_start <= now < slot_end:
+                active_bookings.append(dict(
+                    id=f'{date}/{slot_identifier(slot)}',
+                    work_id=None,
+                    title=slot.get('task') or 'Scheduled focus',
+                    needs_review=False,
+                    end=slot_end,
+                    until=slot_end,
+                ))
+            elif slot_start > now and date in (day, last):
+                upcoming.append(slot_start)
+                names.setdefault(slot_start, slot.get('task') or 'Reminder')
+    if active_bookings:
+        active_bookings.sort(key=lambda b: (b['until'], b['id']))
+        return _booking_occupied(active_bookings[0], day)
+
     window = academics.suggestion_window(db, now, meals={'Lunch': None, 'Snacks': None} if routine or ignore_breaks else meals)
     if window and (window['in_class'] or window.get('in_meal')):
         return window
-    day = now.date()
-    upcoming, names, breaks = [], {}, set()
-    last = day + routines.DAY if routine and now.hour >= 18 else day
-    appointments = _pending_appointments_by_day(db, day, last, 1)
     for date in dict.fromkeys((day, last)):
-        check = now if date == day else agenda.at(date, '00:00')
-        slots = list(schedule) + goals.reminder_slots(db, check)
-        upcoming.extend(start for start, _ in _upcoming_slots(db, date, slots) if start > now)
-        upcoming.extend(start for start, _ in appointments[date] if start > now)
         quiet = [(a, b, block['title'], block['kind'] == 'break')
                  for a, b, block in agenda.quiet_blocks(db, date)]
         if not ignore_breaks:

@@ -1052,10 +1052,10 @@ def free_focus_window(db, now=None, buffer_minutes=CLASS_BUFFER_MINUTES, *, rese
 
 
 def fit_focus_minutes(window, minutes):
-    """Keep the chosen length when it fits, reserving travel time before class."""
+    """Keep the chosen length when it fits, reserving bookings, meals and class travel time."""
     if not window:
         return minutes
-    if window['in_class'] or not window['suggested_minutes']:
+    if window['in_class'] or window.get('in_booking') or window.get('in_meal') or not window['suggested_minutes']:
         return 0
     return minutes if minutes <= window['available_minutes'] else window['suggested_minutes']
 

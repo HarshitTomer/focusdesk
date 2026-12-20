@@ -788,6 +788,8 @@ def _apply_manual_order(result, order):
 def suggestion_fit(item, window, minutes, now=None):
     from academics import fit_focus_minutes
 
+    if window and window.get('in_booking'):
+        return 0, f"Reserved for {window['label']} until {window['ends_at']}"
     reason = ''
     if item.get('due_at') and now:
         until = int((item['due_at'] - now.timestamp()) // 60)

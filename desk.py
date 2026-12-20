@@ -790,7 +790,10 @@ class App:
         window, _ = planning.manual_window(self.db, now, self.cfg)
         requested = minutes or self.cfg['minutes']
         if not academics.fit_focus_minutes(window, requested):
-            if window.get('in_meal'):
+            if window.get('in_booking'):
+                overlay('Booked now', f"{window['label']} until {window['ends_at']}",
+                        [('Open Focusdesk', self._show_focus)])
+            elif window.get('in_meal'):
                 self._confirmation(window['label'], f"Reserved until {window['ends_at']}")
             elif window['in_class']:
                 overlay('In class', f"{window['label']} until {window['ends_at']}", [('Classes', self._show_classes)])
@@ -1297,7 +1300,10 @@ class App:
         if self._viewing_focus() or now < self._reminder_until or now < self._protection_alert_until:
             return
         when = dt.datetime.fromtimestamp(now)
-        window = planning.suggestion_window(self.db, when, self.cfg['schedule'], self.cfg.get('meals'), self.cfg.get('routine'))
+        window = planning.suggestion_window(
+            self.db, when, self.cfg['schedule'], self.cfg.get('meals'), self.cfg.get('routine'),
+            minutes=self.cfg['minutes'],
+        )
         requested = self.cfg['minutes']
         minutes = academics.fit_focus_minutes(window, requested)
         if not minutes:
@@ -1349,7 +1355,9 @@ class App:
             minutes = academics.fit_focus_minutes(window, minutes or self.cfg['minutes'])
             if minutes:
                 self.start(overrides={'work_id': work_id, 'minutes': minutes})
-            elif window.get('in_class') or window.get('boundary') == 'class':
+            elif window and window.get('in_booking'):
+                self._show_focus()
+            elif window and (window.get('in_class') or window.get('boundary') == 'class'):
                 self._show_classes()
             else:
                 self._show_focus()
@@ -1553,7 +1561,9 @@ class App:
             elapsed = now - self._break_ended_at
             if (120 <= elapsed <= 300 and not self._viewing_focus() and self._can_prompt(now)
                     and self._continuable(self.resume_id, now)
-                    and academics.fit_focus_minutes(planning.suggestion_window(self.db, now, self.cfg['schedule'], self.cfg.get('meals'), self.cfg.get('routine')), 10)):
+                    and academics.fit_focus_minutes(
+                        planning.suggestion_window(self.db, now, self.cfg['schedule'], self.cfg.get('meals'),
+                                                   self.cfg.get('routine'), minutes=self.cfg['minutes']), 10)):
                 wid = self.resume_id
                 latest = self._latest_session_start()
                 self._reminder_until = now + 20

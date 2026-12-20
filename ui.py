@@ -2917,9 +2917,14 @@ class DashboardWindow(Gtk.Window):
         if self.app.state.get('phase') in ('focus', 'paused') or self.app.starting:
             return
         self.notebook.set_current_page(0)
-        window = None if manual else planning.manual_window(self.app.db, None, self.app.cfg)[0]
+        now = dt.datetime.now()
+        window = None if manual else planning.manual_window(self.app.db, now, self.app.cfg)[0]
+        if window and window.get('in_booking'):
+            self.feedback('Booked now',
+                          f"Reserved for {window['label']} until {window['ends_at']}. Open or review the booking first.")
+            return
         selected = self.selected_minutes
-        mins = selected if manual else worklog.suggestion_minutes(item, window, selected, dt.datetime.now())
+        mins = selected if manual else worklog.suggestion_minutes(item, window, selected, now)
         if not mins:
             self.feedback('Keep this gap free', 'Check the timetable or choose your own timer in Focus.')
             return
@@ -4284,7 +4289,7 @@ class DashboardWindow(Gtk.Window):
             top = Gtk.Box(spacing=8)
             top.pack_start(styled(Gtk.Label(label=feat['eyebrow'], xalign=0), 'fd-eyebrow'), True, True, 0)
             window = feat.get('window_text')
-            if window and window != dash.get('banner_window'):
+            if window:
                 top.pack_end(styled(Gtk.Label(label=window, xalign=1), 'fd-focus-clock'), False, False, 0)
             target_box.pack_start(top, False, False, 0)
 
@@ -4494,22 +4499,39 @@ class DashboardWindow(Gtk.Window):
         day_items = None
         if not self.app.state:
             now_dt = dt.datetime.now()
-            fw, notice = planning.manual_window(self.app.db, now_dt, self.app.cfg)
+            view = agenda.day_view(self.app.db, now_dt.date(), self.app.cfg, now_dt, self.app.state,
+                                   include_deadlines=False)
+            fw, notice = planning.manual_window(self.app.db, now_dt, self.app.cfg, view=view)
+            queue = worklog.next_up(self.app.db, now=now_dt, limit=None, ready_only=True,
+                                    **planning.options_from_config(self.app.cfg))
+            dash = agenda.focus_dashboard_view(
+                self.app.db, self.app.cfg, now=now_dt, state=self.app.state,
+                recovered_id=self.app.recovered_id,
+                resume_id=self.app.resume_id if self.app.resume_id != self._dismissed_resume else None,
+                ready_queue=queue, view=view, future_limit=2,
+            )
             unmarked_count = self._unmarked_count(now_dt)
             self._break_notice = notice
             parts = [notice] if notice else []
             fit_mins = None
-            if fw and fw['in_class']:
+            open_info = dash.get('open_until')
+            if fw and fw.get('in_booking'):
+                # Booking card displays the reservation; suppress competing open-window/fit banners.
+                parts = []
+            elif fw and fw['in_class']:
                 parts.append(f"In class · {fw['label']} until {fw['ends_at']}")
             elif fw and fw.get('in_meal'):
                 parts.append(f"{fw['label']} until {fw['ends_at']}")
-            elif fw and not notice:
-                if 10 <= fw['suggested_minutes'] < core.MAX_FOCUS_MINUTES:
-                    gap_str = academics_ui.short_minutes(fw['gap_minutes'])
-                    parts.append(f"Free window · {gap_str} until {fw['next_label']} ({fw['next_time']})")
-                    fit_mins = fw['suggested_minutes']
-                elif fw['suggested_minutes'] < 10:
-                    parts.append(f"{fw['next_label']} at {fw['next_time']} ({max(0, fw['gap_minutes'])}m)")
+            elif open_info and not notice:
+                boundary = open_info.get('boundary')
+                if boundary:
+                    b_label = boundary.get('label') or boundary.get('title') or 'Next commitment'
+                    if open_info['minutes'] >= 10:
+                        parts.append(f"Open until {open_info['end_text']} · {b_label}")
+                        if fw and 10 <= fw['suggested_minutes'] < core.MAX_FOCUS_MINUTES:
+                            fit_mins = fw['suggested_minutes']
+                    else:
+                        parts.append(f"{b_label} in {open_info['minutes']} min")
             if parts or unmarked_count:
                 if parts:
                     self.class_banner.pack_start(goal_ui.label('   ·   '.join(parts), 'fd-goal-line'), True, True, 0)
@@ -4517,28 +4539,18 @@ class DashboardWindow(Gtk.Window):
                     caption = f"{unmarked_count} unmarked class{'es' if unmarked_count != 1 else ''}"
                     review = make_button(caption, self.timetable_page.review_unmarked, 'fd-mini')
                     self.class_banner.pack_start(review, False, False, 0)
-                elif fw and (fw.get('in_class') or fw.get('boundary') == 'class'):
+                elif fw and not fw.get('in_booking') and (fw.get('in_class') or fw.get('boundary') == 'class'):
                     self.class_banner.pack_end(make_button('Open Classes', lambda: self.notebook.set_current_page(6),
                                                             'fd-mini'), False, False, 0)
                 if fit_mins is not None:
                     self.class_banner.pack_end(
-                        make_button(f'Set timer · {fit_mins}m', lambda m=fit_mins: self._apply_temporary_fit(m), 'fd-mini'),
+                        make_button(f'Use {fit_mins} min', lambda m=fit_mins: self._apply_temporary_fit(m), 'fd-mini'),
                         False, False, 0,
                     )
                 for child in self.class_banner.get_children():
                     child.show_all()
                 self.class_banner.show()
             self._suggestion_window = fw
-            queue = worklog.next_up(self.app.db, now=now_dt, limit=None, ready_only=True,
-                                    **planning.options_from_config(self.app.cfg))
-            dash = agenda.focus_dashboard_view(
-                self.app.db, self.app.cfg, now=now_dt, state=self.app.state,
-                recovered_id=self.app.recovered_id,
-                resume_id=self.app.resume_id if self.app.resume_id != self._dismissed_resume else None,
-                ready_queue=queue, future_limit=2,
-            )
-            if fit_mins is not None:
-                dash['banner_window'] = f"Open until {fw['next_time']}"
             self._focus_dashboard = dash
             self._render_focus_dashboard(dash, fw, notice, focus_key=dash_focus_key)
             candidates = queue[:3]
