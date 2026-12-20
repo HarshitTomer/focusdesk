@@ -1308,10 +1308,10 @@ class DashboardWindow(Gtk.Window):
         active_btns.add(self.switch_btn)
         self.finish_btn = make_button('Finish', self.app.finish_early, 'suggested-action')
         self.finish_btn.set_tooltip_text(
-            f'Save time. Under {core.BREAK_THRESHOLD_MINUTES} minutes, return directly to Focus.')
+            f'Save elapsed time. Under {core.BREAK_THRESHOLD_MINUTES} active minutes returns directly to Focus without a break.')
         active_btns.pack_end(self.finish_btn, False, False, 0)
         self.stop_btn = make_button('Stop', self._request_stop, 'fd-plain')
-        self.stop_btn.set_tooltip_text('Stop without a break. Elapsed time stays in history.')
+        self.stop_btn.set_tooltip_text('Stop without a break (uses cooldown if enabled). Elapsed time stays in history.')
         active_btns.pack_end(self.stop_btn, False, False, 0)
         active_btns.get_style_context().add_class('fd-action-row')
         self.active_box.pack_start(active_btns, False, False, 0)
@@ -1346,55 +1346,78 @@ class DashboardWindow(Gtk.Window):
         self.break_progress = Gtk.ProgressBar()
         self.break_box.pack_start(self.break_progress, False, False, 0)
 
-        # Inline reflection form during break
-        ref_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        # Minimal optional reflection during break: Done/Progress/Blocked + Next step.
+        ref_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.break_task_heading = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+        self.break_task_heading.set_lines(2)
+        self.break_task_heading.set_ellipsize(Pango.EllipsizeMode.END)
         self.break_task_heading.get_style_context().add_class('fd-title')
         ref_card.pack_start(self.break_task_heading, False, False, 0)
 
         self.break_result = Gtk.Entry(placeholder_text='What changed or got in the way? (optional)')
-        self.break_note = Gtk.Entry(placeholder_text='Where will you pick up? (optional)')
+        self.break_note = Gtk.Entry(placeholder_text='Next step or tomorrow’s cue (optional)')
         outcomes = Gtk.Box(spacing=6, homogeneous=True)
         self.outcome_buttons = {}
-        for choice in worklog.OUTCOMES:
-            btn = make_button(choice, lambda c=choice: self._save_break_reflection(c))
+        extra_outcomes = Gtk.Box(spacing=6)
+        for idx, choice in enumerate(worklog.OUTCOMES):
+            btn = make_button(choice, lambda c=choice: self._save_break_reflection(c),
+                              'fd-pill' if idx >= 3 else '')
             self.outcome_buttons[choice] = btn
-            outcomes.pack_start(btn, True, True, 0)
+            if idx < 3:
+                outcomes.pack_start(btn, True, True, 0)
+            else:
+                extra_outcomes.pack_start(btn, False, False, 0)
         ref_card.pack_start(outcomes, False, False, 0)
-        for caption, entry in (('Result', self.break_result), ('Next step', self.break_note)):
-            line = Gtk.Box(spacing=10)
-            label = styled(Gtk.Label(label=caption, xalign=0, width_chars=9), 'fd-muted')
-            label.set_mnemonic_widget(entry)
-            entry.get_accessible().set_name(caption)
-            line.pack_start(label, False, False, 0)
-            line.pack_start(entry, True, True, 0)
-            ref_card.pack_start(line, False, False, 0)
-            entry.connect('activate', lambda *_: self._save_break_reflection())
-        self.break_topics_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        ref_card.pack_start(self.break_topics_box, False, False, 0)
-        save_row = Gtk.Box(spacing=8)
+        note_line = Gtk.Box(spacing=10)
+        note_label = styled(Gtk.Label(label='Next step', xalign=0, width_chars=9), 'fd-muted')
+        note_label.set_mnemonic_widget(self.break_note)
+        self.break_note.get_accessible().set_name('Next step')
+        note_line.pack_start(note_label, False, False, 0)
+        note_line.pack_start(self.break_note, True, True, 0)
+        self.break_note.connect('activate', lambda *_: self._save_break_reflection())
+        ref_card.pack_start(note_line, False, False, 0)
+
         self.break_feedback = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
         self.break_feedback.get_style_context().add_class('fd-muted')
-        save_row.pack_start(self.break_feedback, True, True, 0)
+        ref_card.pack_start(self.break_feedback, False, False, 0)
+
+        # Secondary notes, topics, reminders and extra outcomes stay folded during rest.
+        self.break_details_expand = Gtk.Expander(label='Details')
+        self.break_details_expand.get_style_context().add_class('fd-section-row')
+        details_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=6)
+        if len(worklog.OUTCOMES) > 3:
+            details_box.pack_start(extra_outcomes, False, False, 0)
+        res_line = Gtk.Box(spacing=10)
+        res_label = styled(Gtk.Label(label='Result', xalign=0, width_chars=9), 'fd-muted')
+        res_label.set_mnemonic_widget(self.break_result)
+        self.break_result.get_accessible().set_name('Result')
+        res_line.pack_start(res_label, False, False, 0)
+        res_line.pack_start(self.break_result, True, True, 0)
+        self.break_result.connect('activate', lambda *_: self._save_break_reflection())
+        details_box.pack_start(res_line, False, False, 0)
+        self.break_topics_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        details_box.pack_start(self.break_topics_box, False, False, 0)
+        save_row = Gtk.Box(spacing=8)
         self.break_waiting_btn = make_button('Waiting on…', self._break_waiting, 'fd-plain')
         save_row.pack_start(self.break_waiting_btn, False, False, 0)
         self.plan_next_btn = make_button('Set reminder', self._plan_break, 'fd-plain')
         save_row.pack_end(self.plan_next_btn, False, False, 0)
         save_row.pack_end(make_button('Save notes', self._save_break_reflection), False, False, 0)
-        ref_card.pack_start(save_row, False, False, 0)
+        details_box.pack_start(save_row, False, False, 0)
+        self.break_details_expand.add(details_box)
+        ref_card.pack_start(self.break_details_expand, False, False, 0)
         self.break_box.pack_start(ref_card, False, False, 0)
 
         break_btns = styled(Gtk.Box(spacing=8), 'fd-action-row')
-        self.break_extend_btn = make_button('+5 min focus', self.app.extend)
+        self.break_extend_btn = make_button('+5 min focus', self.app.extend, 'fd-plain')
+        self.break_extend_btn.set_tooltip_text('Opt-in extension of the just-finished session')
         break_btns.pack_start(self.break_extend_btn, False, False, 0)
         self.continue_btn = make_button('Continue work', lambda: self.app.start_after_break(
             minutes=self.selected_minutes), 'suggested-action')
-        self.break_next_btn = make_button('Start next', lambda: self.app.start_next(
-            candidate=self._break_candidate, minutes=self.selected_minutes))
-        self.break_next_btn.get_child().set_ellipsize(Pango.EllipsizeMode.END)
-        self.break_next_btn.get_child().set_max_width_chars(28)
-        break_btns.pack_start(self.continue_btn, True, True, 0)
-        break_btns.pack_start(self.break_next_btn, True, True, 0)
+        self.break_next_btn = make_button('Choose another', self.open_palette, 'fd-plain')
+        self.break_next_btn.set_tooltip_text('Pick another task without leaving rest notes unsaved · Ctrl+K')
+        break_btns.pack_start(self.continue_btn, False, False, 0)
+        break_btns.pack_end(self.break_next_btn, False, False, 0)
         self.break_box.pack_start(break_btns, False, False, 0)
 
         # Checklist
@@ -2137,27 +2160,15 @@ class DashboardWindow(Gtk.Window):
             can_continue = bool(can_continue and self.app._continuable(item['id'], now.timestamp()))
             self.continue_btn.set_visible(bool(minutes and can_continue))
             self.continue_btn.set_label(f'Continue · {minutes} min')
-            candidates = worklog.next_up(self.app.db, now=now, limit=1, ready_only=True,
-                                         **planning.options_from_config(self.app.cfg))
-            next_item = candidates[0] if candidates else None
-            next_minutes, next_reason = (worklog.suggestion_fit(next_item, window, self.selected_minutes, now)
-                                         if next_item else (0, ''))
-            show_next = bool(next_item and (not can_continue or next_item['work_id'] != item['id']))
-            self.break_next_btn.set_visible(show_next)
-            self._break_candidate = next_item
-            self.break_next_btn.set_sensitive(bool(next_minutes))
-            if show_next:
-                caption = f'Start {next_minutes} min' if next_minutes else 'Next'
-                self.break_next_btn.set_label(f"{caption} · {next_item['title']}")
-                self.break_next_btn.set_tooltip_text(' · '.join(filter(None, [
-                    next_item['title'], next_reason, 'Ctrl+Shift+Enter'])))
-                style = self.break_next_btn.get_style_context()
-                if self.continue_btn.get_visible() or not next_minutes:
-                    style.remove_class('suggested-action')
-                else:
-                    style.add_class('suggested-action')
+            # Suppress repeated next-up suggestions during rest; offer a quiet picker instead.
+            self._break_candidate = None
+            show_next = False
+            next_minutes, next_reason = 0, ''
+            self.break_next_btn.set_visible(True)
+            self.break_next_btn.set_sensitive(True)
+            self.break_next_btn.set_label('Choose another')
             end_style = self.end_break_btn.get_style_context()
-            if self.continue_btn.get_visible() or (show_next and next_minutes):
+            if self.continue_btn.get_visible():
                 end_style.remove_class('suggested-action')
             else:
                 end_style.add_class('suggested-action')
@@ -4742,7 +4753,20 @@ class DashboardWindow(Gtk.Window):
         done = sum(w['outcome'] == 'Done' for w in items)
         self.log_expand.set_label(f'Today’s log · {done} done' if done else 'Today’s log')
         items.sort(key=lambda i: i['decision'] not in worklog.PENDING_DECISIONS)
-        self._render_work(self.today_slot_box, items)
+        pending_items = [i for i in items if i['decision'] in worklog.PENDING_DECISIONS]
+        logged_items = [i for i in items if i['decision'] not in worklog.PENDING_DECISIONS]
+        clear_children(self.today_slot_box)
+        if pending_items and logged_items:
+            self.today_slot_box.pack_start(styled(Gtk.Label(label='Unresolved plans', xalign=0), 'fd-section'), False, False, 0)
+            pend_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            self._render_work(pend_box, pending_items)
+            self.today_slot_box.pack_start(pend_box, False, False, 0)
+            self.today_slot_box.pack_start(styled(Gtk.Label(label='Actual work', xalign=0), 'fd-section'), False, False, 0)
+            log_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            self._render_work(log_box, logged_items)
+            self.today_slot_box.pack_start(log_box, False, False, 0)
+        else:
+            self._render_work(self.today_slot_box, items)
         now = dt.datetime.now()
         upcoming = []
         for slot in self.app.cfg['schedule'] + agenda.focus_slots(self.app.db, now.date()):

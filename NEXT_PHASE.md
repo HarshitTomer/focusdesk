@@ -243,6 +243,8 @@ Names introduced below are proposed private helpers, not APIs already present. P
 3. Clarify Finish vs Stop with actual consequences, including short sessions and cooldown. Treat extension as opt-in. Do not auto-chain work, reward longer timers or accelerate the break. The user can close the app without recording an outcome.
 4. In existing Review show actual work separately from unresolved plans. Give each unresolved task one route to reschedule or release the occurrence. Optional “Tomorrow I’ll start by…” saves the task’s existing next action or checkpoint. Do not clone a task or silently book tomorrow. No evening modal or post-class popup.
 
+**Status · Implemented locally on `next-phase` (compile/diff-check run; runtime/native COSMIC/Wayland checks pending)** — `ui.py`: simplified Break screen to lead with clock/`Until HH:MM`/`End break`, one optional row for `Done`/`Progress`/`Blocked` (first 3 outcomes), single-line `Next step` cue, and folded `Result`, extra outcomes, topics, `Waiting on…`, `Set reminder`, and `Save notes` under collapsed `Details` expander; replaced repeated Next Up suggestion on break with quiet `Choose another` picker (`Ctrl+K`) while suppressing Next Up during rest; clarified `Finish` vs `Stop` tooltips (short sessions, break threshold, cooldown); separated `Unresolved plans` and `Actual work` inside `today_slot_box`. Limitations: `desk._break_handoff` left unchanged (already suppresses suggestions during bookings/classes/quiet time); runtime/native COSMIC/Wayland checks pending.
+
 **Finish when** rest requires no input and tomorrow’s next action can be left in one field. “Didn’t start” remains zero work and no missed booking becomes an achievement.
 
 <a id="u1"></a>
