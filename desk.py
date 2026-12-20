@@ -119,6 +119,7 @@ class App:
         self.previous_minute = ''
         self.starting = False
         self._acting_keys = set()
+        self._starting_keys = set()
         self.guard_ok = False
         self.last_guard = 0
         self.last_icon = None
@@ -389,6 +390,13 @@ class App:
 
         if raw != self.state:
             write(path, self.state)
+
+        # Legacy stranded 'requested' appointments (from prior crashes mid-handoff):
+        # never replay, never invent logged time or completion; flag conservatively for review.
+        stranded = worklog.rows(self.db, "SELECT key, work_id, due FROM appointments WHERE decision='requested'")
+        for appt in stranded:
+            worklog.decide_if(self.db, appt['key'], 'held',
+                              expected_decision='requested', expected_due=appt['due'])
 
     def dismiss_recovery(self):
         """Safely clear the quiet recovery prompt without modifying history or guard."""
@@ -899,14 +907,14 @@ class App:
         def apply():
             if not self._queued_start or self._queued_start[0] is not token:
                 return False
+            lease_acquired = False
             try:
                 # GTK may process another action before this idle callback runs.
                 if work_id and worklog.get(self.db, work_id) != work:
-                    if requested and (worklog.appointment(self.db, requested) or {}).get('decision') == 'requested':
-                        worklog.decide(self.db, requested, 'held')
                     self.refresh_dashboard()
                     return False
                 if requested and worklog.appointment(self.db, requested) != request:
+                    self.refresh_dashboard()
                     return False
                 if switching is not None:
                     if (self.state.get('start') != switching or not self._eligible_work(work_id)
@@ -917,34 +925,74 @@ class App:
                         return False
                 seconds = self.remaining_seconds() if carry else None
                 reply = self._guard_reply('resume', seconds) if carry else self._guard_reply('start', minutes)
+                lease_acquired = True
                 now = int(time.time())
-                if switching is not None:
-                    with self.db:
-                        self._close_pause(now)
-                        self.db.execute("UPDATE sessions SET finish=max(start,?), status='stopped' WHERE start=?",
-                                        (now, switching))
                 planned = math.ceil(seconds / 60) if carry else minutes
+                # Legacy primary key uses whole seconds. Never replace a prior attempt.
+                while self.db.execute('SELECT 1 FROM sessions WHERE start=?', (now,)).fetchone():
+                    now += 1
+                wid = work_id
+                if not wid:
+                    wid = worklog.create(
+                        self.db,
+                        task,
+                        profile,
+                        source='course' if overrides.get('course_id') else 'manual',
+                        action=overrides.get('action', ''),
+                        resource=overrides.get('resource', ''),
+                        goal_id=overrides.get('goal_id'),
+                        course_id=overrides.get('course_id'),
+                        kind=overrides.get('kind', ''),
+                        due_at=overrides.get('due_at'),
+                    )
+                consumed_pending = None
+                try:
+                    with self.db:
+                        if requested:
+                            ok = worklog.decide_if(
+                                self.db, requested, 'protected',
+                                expected_decision=request['decision'],
+                                expected_due=request['due'],
+                                commit=False,
+                            )
+                            if not ok:
+                                raise RuntimeError('booking_changed')
+                        elif work and pending and pending['due'] <= now:
+                            # Generic manual starts only consume a currently due reminder;
+                            # leave future reservations intact unless explicitly started early.
+                            if worklog.decide_if(
+                                self.db, pending['key'], 'protected',
+                                expected_decision=pending['decision'],
+                                expected_due=pending['due'],
+                                commit=False,
+                            ):
+                                consumed_pending = pending
+                        if switching is not None:
+                            self._close_pause(now)
+                            self.db.execute("UPDATE sessions SET finish=max(start,?), status='stopped' WHERE start=?",
+                                            (now, switching))
+                        if not work_id:
+                            self.db.execute('UPDATE subtasks SET work_id=? WHERE task=? AND work_id IS NULL', (wid, task))
+                        self.db.execute('UPDATE work_items SET profile=?, updated=? WHERE id=?', (profile, now, wid))
+                        self.db.execute(
+                            "INSERT INTO sessions(start, finish, task, profile, planned_minutes, work_id, status) VALUES(?,?,?,?,?,?,'active')",
+                            (now, reply['end'], task, profile, planned, wid),
+                        )
+                except RuntimeError as exc:
+                    if str(exc) == 'booking_changed':
+                        try:
+                            self._guard_reply('stop')
+                        except (OSError, ValueError):
+                            pass
+                        lease_acquired = False
+                        self.refresh_dashboard()
+                        if not sync:
+                            overlay('Booking changed', 'This booking changed before starting. Review the new time.')
+                        return False
+                    raise
                 self.recent_finish = None
                 if self.window:
                     self.window.preserve_ready_form(overrides.get('from_form'))
-                # The legacy primary key uses whole seconds. Never replace a prior attempt.
-                while self.db.execute('SELECT 1 FROM sessions WHERE start=?', (now,)).fetchone():
-                    now += 1
-                wid = work_id or worklog.create(
-                    self.db,
-                    task,
-                    profile,
-                    source='course' if overrides.get('course_id') else 'manual',
-                    action=overrides.get('action', ''),
-                    resource=overrides.get('resource', ''),
-                    goal_id=overrides.get('goal_id'),
-                    course_id=overrides.get('course_id'),
-                    kind=overrides.get('kind', ''),
-                    due_at=overrides.get('due_at'),
-                )
-                if not work_id:
-                    self.db.execute('UPDATE subtasks SET work_id=? WHERE task=? AND work_id IS NULL', (wid, task))
-                worklog.update(self.db, wid, profile=profile)
                 cue = worklog.get(self.db, wid)['action']
                 self.resume_id = wid
                 self.recovered_id = None
@@ -964,19 +1012,10 @@ class App:
                     heartbeat=now,
                 )
                 self._switch_log.clear()
-                self.db.execute(
-                    "INSERT INTO sessions(start, finish, task, profile, planned_minutes, work_id, status) VALUES(?,?,?,?,?,?,'active')",
-                    (now, reply['end'], task, profile, planned, wid),
-                )
-                self.db.commit()
-                if requested:
-                    worklog.decide(self.db, requested, 'protected')
-                elif work and pending and worklog.pending_for(self.db, work_id) == pending:
-                    worklog.decide(self.db, pending['key'], 'protected')
-                    if (manual and self.window and pending['due'] > now
-                            and pending['decision'] in ('planned', 'snoozed') and '/' not in pending['key']
-                            and work['source'] != 'study'):
-                        self.window.offer_follow_up(pending)
+                if consumed_pending and manual and self.window and consumed_pending['due'] > now:
+                    if (consumed_pending['decision'] in ('planned', 'snoozed')
+                            and '/' not in consumed_pending['key'] and work['source'] != 'study'):
+                        self.window.offer_follow_up(consumed_pending)
                 self.guard_ok = True
                 self.degraded = False
                 self._protection_alert_until = 0
@@ -984,8 +1023,13 @@ class App:
                 self._enter_focus(planned, automatic=not manual, notify=not sync, launch=manual,
                                   carried_seconds=seconds)
             except (OSError, ValueError) as e:
+                if lease_acquired:
+                    try:
+                        self._guard_reply('stop')
+                    except (OSError, ValueError):
+                        pass
+                # Leave the appointment in its original pending decision on failure.
                 if requested:
-                    worklog.decide(self.db, requested, 'offered')
                     self.refresh_dashboard()
                 if not sync:
                     self._set_protection_alert()
@@ -993,6 +1037,8 @@ class App:
                 else:
                     raise
             finally:
+                if requested:
+                    self._starting_keys.discard(requested)
                 self._queued_start = None
                 self.starting = False
             return False
@@ -1181,6 +1227,8 @@ class App:
             _, key = self._queued_start
             self._queued_start = None
             self.starting = False
+            if key:
+                self._starting_keys.discard(key)
             if key and (worklog.appointment(self.db, key) or {}).get('decision') == 'requested':
                 worklog.decide(self.db, key, 'held')
         if not self._end_attempt('stopped'):
@@ -1667,38 +1715,57 @@ class App:
                      minutes=slot.get('minutes') or (10 if slot.get('goal_id') else None))
         return worklog.appointment(self.db, key)
 
-    def schedule_action(self, key, action, slot=None):
+    def schedule_action(self, key, action, slot=None, *, minutes=None):
+        if action == 'requested' and key in self._starting_keys:
+            return
         appt = self.prepare_slot(key, slot) if slot else worklog.appointment(self.db, key)
         if not appt or appt['decision'] not in worklog.PENDING_DECISIONS:
             return
         if action == 'requested' and (self.state.get('phase') in ('focus', 'paused') or self.starting):
+            return
+        if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= MAX_FOCUS_MINUTES):
             return
         item = worklog.get(self.db, appt['work_id'])
         if not item or item['archived'] or item['waiting_on'] or item['outcome'] == 'Done':
             return
         if action == 'requested' and item['course_id'] and (
                 academics.get_course(self.db, item['course_id']) or {}).get('archived'):
-            worklog.decide(self.db, key, 'cancelled')
+            worklog.decide_if(self.db, key, 'cancelled',
+                              expected_decision=appt['decision'], expected_due=appt['due'])
             self.refresh_dashboard()
             return
         self._reminder_until = 0
         if action == 'snoozed':
-            worklog.decide(self.db, key, action, int(time.time()) + 600)
-        else:
-            worklog.decide(self.db, key, action)
-        self.refresh_dashboard()
+            worklog.decide_if(self.db, key, action, expected_decision=appt['decision'],
+                              expected_due=appt['due'], due=int(time.time()) + 600)
+            self.refresh_dashboard()
+            return
         if action == 'requested':
+            # Keep the appointment pending until guard acquisition and DB commit succeed.
+            # Track in-memory starting state to prevent double starts or scheduler replay.
             request = {'work_id': appt['work_id'], 'appointment': key}
-            if appt['minutes'] or '/goal-' in key:
-                request['minutes'] = appt['minutes'] or 10
-            self.start(request)
+            if minutes is not None:
+                request['minutes'] = minutes
+            else:
+                request['minutes'] = agenda.appointment_minutes(self.db, appt, self.cfg['minutes'])
+            self._starting_keys.add(key)
+            started = self.start(request)
+            if not started:
+                self._starting_keys.discard(key)
+            else:
+                self.refresh_dashboard()
+            return
+        worklog.decide_if(self.db, key, action, expected_decision=appt['decision'], expected_due=appt['due'])
+        self.refresh_dashboard()
 
     def act_on_event(self, event, day, action, *, require_same_day=False, allow_review=False,
-                     replace_break=False):
+                     replace_break=False, minutes=None):
         """Validate a scheduled event on its intended day before acting, guarding double clicks."""
         key = agenda.event_key(event) if event else None
-        if action == 'requested' and key and key in self._acting_keys:
+        if action == 'requested' and key and (key in self._acting_keys or key in self._starting_keys):
             return False, 'busy'
+        if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= MAX_FOCUS_MINUTES):
+            return False, 'invalid'
         now = dt.datetime.fromtimestamp(time.time())
         # An explicit launcher start can replace a break. Leave it running
         # until the booking is revalidated and the new guard lease succeeds.
@@ -1711,7 +1778,7 @@ class App:
             self.cfg,
             now,
             {} if replacing else self.state,
-            starting=bool(self.starting or (key and key in self._acting_keys)),
+            starting=bool(self.starting or (key and (key in self._acting_keys or key in self._starting_keys))),
             eligible=self._eligible_work,
             require_same_day=require_same_day,
             allow_review=allow_review,
@@ -1721,7 +1788,7 @@ class App:
         key = agenda.event_key(live)
         self._acting_keys.add(key)
         try:
-            self.schedule_action(key, action, live.get('slot'))
+            self.schedule_action(key, action, live.get('slot'), minutes=minutes)
         finally:
             self._acting_keys.discard(key)
         return True, None
@@ -1921,6 +1988,8 @@ class App:
         reserved = agenda.quiet_at(self.db, now, routine)
         for appt in pending:
             key = appt['key']
+            if key in self._starting_keys:
+                continue
             item = worklog.get(self.db, appt['work_id'])
             if not item or item['archived'] or item['waiting_on'] or item['outcome'] == 'Done':
                 worklog.decide(self.db, key, 'cancelled')

@@ -485,11 +485,39 @@ def appointment(db, key):
     return found[0] if found else None
 
 
-def decide(db, key, decision, due=None):
-    with db:
+def decide(db, key, decision, due=None, *, commit=True):
+    def _run():
         db.execute('UPDATE appointments SET decision=?, due=coalesce(?,due) WHERE key=?',
                    (decision, due, key))
         db.execute('INSERT OR IGNORE INTO slots VALUES(?)', (key,))
+    if commit:
+        with db:
+            _run()
+    else:
+        _run()
+
+
+def decide_if(db, key, decision, *, expected_decision, expected_due=None, due=None, commit=True):
+    """Conditionally update an appointment only if decision (and optional due) still matches."""
+    def _run():
+        if expected_due is None:
+            cur = db.execute(
+                'UPDATE appointments SET decision=?, due=coalesce(?,due) WHERE key=? AND decision=?',
+                (decision, due, key, expected_decision),
+            )
+        else:
+            cur = db.execute(
+                'UPDATE appointments SET decision=?, due=coalesce(?,due) WHERE key=? AND decision=? AND due=?',
+                (decision, due, key, expected_decision, expected_due),
+            )
+        if cur.rowcount == 1:
+            db.execute('INSERT OR IGNORE INTO slots VALUES(?)', (key,))
+            return True
+        return False
+    if commit:
+        with db:
+            return _run()
+    return _run()
 
 
 def next_time(text, now=None, *, day=None):
