@@ -289,6 +289,11 @@ These are design hypotheses grounded in published studies and their abstracts. N
 <a id="r1"></a>
 ## R1 · Acceptance for future implementation
 
+**Status · Local implementation complete (`S1`–`U1` on `next-phase`, base `eafd245`); release/runtime/native checks deferred.**
+- Commits: `S1` `a01cbc4`, `T1` `9ac0614`, `T2` `61ce258`, `T3` `8c7d23f`, `T4` `f8bc227`, `S2` `b086531`, `F1` `6b5b3a1`, `F2` `9480068`, `U1` `b2f1ff9`.
+- Authorized checks run (none repeated on unchanged files): `python3 -m py_compile` on every ticket's modified Python files (all passed); `git diff --check` scoped to owned files (all passed); `PYTHONPATH=.:tests python3 -m unittest -q test_ui_smoke.UiSmokeTests.test_css_loads_cleanly` run in `S1` when `APP_CSS` changed (1 passed in `0.006s`; `APP_CSS` unchanged thereafter).
+- Deferred (not run per scope): full/targeted behavioral unittest suites (`tests/` untouched), 300-task profiles, runtime GTK walkthrough, native COSMIC/Wayland `ON_DEMAND` overlay checks, 100%/150% scaling, light/dark live OS appearance switches, sleep/wake, midnight rollover, Chrome MV3/Firefox MV2 extension checks, `guard.py` IPC/lease fault injection, and the voluntary personal experiment. `README.md`/`docs/` owned by parallel docs worker.
+
 **Nothing below has been run for this plan.** These scenarios are handoff criteria. Use synthetic local data, no personal calendar, keys or live planner writes. Follow the owner’s verification instructions on the implementation turn. The existing relevant files are listed as references, not a request for a full suite or new tests.
 
 | Scenario | Expected result | Existing references under tests/ |
