@@ -124,7 +124,13 @@ case "${1:-}" in
         host=$(route_state hostname)
         [[ $host == *.ts.net ]] || die "Check sudo tailscale serve status. A private Focusdesk route is required."
         guide="$(dirname -- "$0")/PLANNER.md"
-        prompt=$(sed -n '/^> Set up or refresh my Focusdesk connector /s/^> //p' "$guide")
+        # Read the complete fenced prompt, excluding instructions for the owner.
+        prompt=$(awk '
+            /^## / { section = ($0 == "## One prompt for Muse") }
+            section && /^```text$/ { capture = 1; next }
+            capture && /^```$/ { print body; exit }
+            capture { body = body $0 "\n" }
+        ' "$guide")
         [[ $prompt == *YOUR-HOST* ]] || die "Missing Muse prompt in PLANNER.md."
         printf '%s\n' "${prompt//YOUR-HOST/$host}"
         ;;

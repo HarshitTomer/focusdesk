@@ -37,7 +37,7 @@ Serve limits network access to permitted tailnet clients. The helper leaves tail
 
 4. Check `sudo tailscale serve status` for a tailnet-only HTTPS address forwarding to `http://127.0.0.1:48271`. Copy only the hostname, for example `laptop.example.ts.net`. If setup stopped for approval, rerun the helper after approval.
 
-5. Run `bash setup-planner.sh prompt` and paste the printed paragraph into Muse. The command reads your private Serve configuration and inserts only the hostname. For manual setup use the [single Muse prompt](../PLANNER.md#one-prompt-for-muse). The complete guide is served by Focusdesk after authentication. No repository access or additional file upload is required.
+5. Run `bash setup-planner.sh prompt` and paste the full printed prompt into Muse. The command reads your private Serve configuration and inserts only the hostname. For manual setup use the [single Muse prompt](../PLANNER.md#one-prompt-for-muse). The complete guide is served by Focusdesk after authentication. No repository access or additional file upload is required.
 
 6. Complete Muse's secure credential entry when prompted. In **Settings → Setup & version → Connected planners → Generate REST key**, choose read-only for monitoring or management for scheduling. Enter the entire key in the verified vault form only. Never paste it into chat. Reuse an existing credential when updating. A replacement invalidates the previous key and resets optional permissions.
 
