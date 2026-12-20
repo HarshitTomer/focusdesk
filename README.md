@@ -116,7 +116,7 @@ Open **Review → Insights → Compare study days → Plan two days**. Pick two 
 
 After each deadline, use **Report result** in the comparison. Enter what you achieved by the deadline, optionally adding the delay before you started and any unwanted interruptions from the app. Enter zero when you know it was zero. Leave unknown values blank. You can also fill in a blank work log from the report. Later edits to your work log won't rewrite that report.
 
-The comparison includes all pairs whose two deadlines have passed, independently of the history time filter. Skipped and unreported days stay in the totals. The comparison and reports are local and included in export and deletion. See the [original comparison design](NEXT_PHASE.md) for background.
+The comparison includes all pairs whose two deadlines have passed, independently of the history time filter. Skipped and unreported days stay in the totals. The comparison and reports are local and included in export and deletion. See the [original comparison design](PHASE_HISTORY.md) for background.
 
 ## Recovery, verification, and removal
 
