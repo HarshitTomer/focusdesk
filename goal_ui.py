@@ -199,10 +199,12 @@ class GoalsPage(Gtk.ScrolledWindow):
         top.pack_start(label(g['name'], 'fd-section'), True, True, 0)
         if g['current']:
             actions = [
-                ('Log work', lambda: self.win._work_dialog(goal=g)),
                 ('Edit goal', lambda: self.edit(g)),
             ]
             top.pack_end(action_menu('…', actions, description=f"Actions for {g['name']}"), False, False, 0)
+            log_btn = button('Log work', lambda: self.win._work_dialog(goal=g), 'fd-mini')
+            log_btn.get_accessible().set_name(f"Log work for {g['name']}")
+            top.pack_end(log_btn, False, False, 0)
             if not self.app.state:
                 can_finish = g['unit'] == 'results' and not g['met']
                 if can_finish:

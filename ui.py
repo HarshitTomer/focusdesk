@@ -911,18 +911,19 @@ class DashboardWindow(Gtk.Window):
         area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         area.set_border_width(20)
         for title, description in (
-            ('Task  ·  Ctrl+N', 'Name one result and press Enter. On Focus, the new task is ready to start or schedule.'),
-            ('Day  ·  Alt+0', 'Set sleep and meals in Daily routine. Pick an open gap for a task or repeating commitment.'),
-            ('Reminder', 'Choose Set reminder, then pick a preset or set a date and time. Open it again to reschedule or clear it.'),
-            ('Focus  ·  Ctrl+Enter', 'Start the featured task. Open Custom timer to choose a task, duration, break or work mode.'),
-            ('Next Up  ·  Ctrl+Shift+Enter', 'Drag the handles to reorder ready items. With a handle focused, use Alt+Up or Alt+Down. The first item starts, and its timer can shorten to fit a daily target or the gap before class.'),
-            ('Pause or resume  ·  Ctrl+Space', 'Use Focusdesk or the floating timer to pause or resume focus and blocking. Pause tracking stops activity recording. Alt+E focuses Emergency stop. Press Space to release.'),
-            ('Break', 'Choose Done, Progress or Blocked. In the dashboard, 1, 2 or 3 also work when you’re outside a text field. On Wayland, click a transition prompt to interact with it.'),
-            ('Classes', 'Save an exam or quiz as an assessment. Start prep to create its linked task once.'),
-            ('Study suggestions', 'Expand this under Next Up for optional ideas in free time. Nothing here is booked or starts automatically.'),
-            ('Goals', 'Optional targets for repeated work, such as three hours of reading per week.'),
-            ('Saved thoughts  ·  Ctrl+P', 'Capture an interruption now. Use Make task later if it needs action.'),
-            ('Review', 'Check this week’s coverage, attendance and deadlines. Log offline work from Today’s log.'),
+            ('Start immediately  ·  Enter', 'Type a task on Focus and press Enter to start. Leaving it blank starts an untitled timer without renaming saved work. Presets (10 one-shot, 25, 60), minutes, and mode stay visible; open Options ▾ for 120/240/360, default duration, break, goal and browser settings.'),
+            ('Save a task  ·  Ctrl+N', 'Name one result and press Enter. On Focus, the new task is bound and ready to start or schedule. Choose New task to clear the binding.'),
+            ('Day  ·  Alt+0', 'Set sleep and meals in Daily routine. Pick an open gap for a task or repeating commitment. Unstarted bookings hold their full remaining interval until end, move or skip.'),
+            ('Reminder & late starts', 'Choose Set reminder to schedule a date and time. Starting late offers whole remaining minutes (floor) clamped to the next hard boundary. Dismissing a popup never skips or deletes the task.'),
+            ('During a booking', 'Typing different work shows an inline choice: Start mine anyway (leaves the reservation intact) or Move booking. Held or missed reminders open anchored review for that occurrence.'),
+            ('Focus  ·  Ctrl+Enter', 'Runs your typed/selected form first. With untouched blank input and one current eligible booking, starts that booking. Never starts a suggestion or future booking implicitly.'),
+            ('Next Up  ·  Ctrl+Shift+Enter', 'Drag handles to reorder ready items (or Alt+Up / Alt+Down). The first eligible item starts and can shorten before class, travel or a booking.'),
+            ('Pause or resume  ·  Ctrl+Space', 'Pause or resume focus and blocking. Alt+E focuses Emergency stop; press Space to release. Use Stuck? to shrink the next step directly, or Waiting on… to record a blocker.'),
+            ('Break', 'Done, Progress and Blocked are optional (1, 2 or 3 outside text fields); extra notes, topics and reminders sit under Details. Rest suppresses repeated suggestions; use Choose another (Ctrl+K) to pick work. On Wayland, click a transition prompt to interact with it.'),
+            ('Classes & Goals', 'Start prep creates a linked assessment task once. Goals show Start 10 min, Mark done (when applicable) and direct Log work.'),
+            ('Study suggestions', 'Expand under Next Up for optional free-time ideas. Nothing here is booked or starts automatically.'),
+            ('Saved thoughts  ·  Ctrl+P', 'Capture an interruption without losing focus. Use Make task later if it needs action.'),
+            ('Review', 'Separates unresolved plans from actual work. Check coverage, attendance and deadlines; log offline work from Today’s log.'),
         ):
             area.add(styled(Gtk.Label(label=title, xalign=0), 'fd-section'))
             area.add(styled(Gtk.Label(label=description, xalign=0, wrap=True, max_width_chars=52), 'fd-muted'))

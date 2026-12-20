@@ -1092,6 +1092,8 @@ class CoursesPage(Gtk.ScrolledWindow):
             meta.append(f"{c['start_day'] or '…'} → {c['end_day'] or '…'}")
         if meta:
             card.add(label(' · '.join(meta)))
+        if not c['archived'] and c['topic_summary']['next_topic']:
+            card.add(label(f"Next topic · {c['topic_summary']['next_topic']['title']}", 'fd-muted'))
 
         att = c['attendance']
         card.add(label(attendance_line(att), 'fd-goal-line'))
