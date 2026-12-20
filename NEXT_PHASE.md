@@ -138,6 +138,8 @@ Names introduced below are proposed private helpers, not APIs already present. P
 | Ctrl+K, Esc | Open search, then restore cursor, selection and scroll exactly on cancel. |
 | Ctrl+P, Ctrl+Space, Alt+E | Preserve thought capture, pause/resume, and keyboard access to emergency stop. Do not repurpose editing shortcuts. |
 
+**Status · Implemented locally on `next-phase` (compile/CSS checks run; runtime/native COSMIC/browser/Wayland checks pending)** — `ui.py`: removed `timer_expand` expander, mounted persistent `ready_box` above `focus_split` (with `focus_booking_box` above composer only for active bookings), reparented inline `10` (one-shot) / `25` / `60` presets, `minutes_spin`, mode toggle and `Options ▾` popover (120/240/360, save default duration, break, goal, minimize browsers), defaulted ready mode to blank new-task (`_select_work(None)`), split `_submit_ready_form` from `Ctrl+Enter` dispatch in `_on_start_clicked`, used neutral `'Focus session'` (`Start untitled`) without overwriting `cfg['task']`, expanded `_has_active_user_draft`, added concurrent-edit conflict detection (`Task changed · Review`), and focused `goal_entry` only on initial blank ready open. Limitations: `_morning_candidate` retained unused pending S2 audit; late-booking override/duration threading deferred to S2; runtime/native COSMIC/Wayland/browser/narrow-window checks pending.
+
 **Finish when** starting a fresh title needs only typing and Enter. A just-captured task keeps its ID, existing titles never change by accident, tabbing through the page never changes the next target, and the form survives a failed start. During S1 keep existing validated booking buttons functional until S2.
 
 <a id="t1"></a>
