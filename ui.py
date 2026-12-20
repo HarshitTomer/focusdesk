@@ -655,6 +655,7 @@ class DashboardWindow(Gtk.Window):
         self._filling_form = False
         self._day = dt.date.today()
         self._display_minute = int(time.time() // 60)
+        self._next_change_at = None
         self._dirty_pages = set()
         self._unmarked_cache = None
         self._clients_due = 0
@@ -1092,6 +1093,15 @@ class DashboardWindow(Gtk.Window):
         self.task_conflict_row.pack_start(self.task_conflict_label, True, True, 0)
         self.task_conflict_row.pack_end(make_button('Review', self._review_selected_conflict, 'fd-mini'), False, False, 0)
         form.add(self.task_conflict_row)
+        self.booking_conflict_row = styled(Gtk.Box(spacing=8), 'fd-focus-alert')
+        self.booking_conflict_row.set_no_show_all(True)
+        self.booking_conflict_label = styled(Gtk.Label(label='', xalign=0, wrap=True), 'fd-goal-line')
+        self.booking_conflict_row.pack_start(self.booking_conflict_label, True, True, 0)
+        self.booking_move_btn = make_button('Move booking', self._move_active_booking_from_form, 'fd-mini')
+        self.booking_override_btn = make_button('Start mine anyway', lambda: self._submit_ready_form(override_booking=True), 'fd-mini')
+        self.booking_conflict_row.pack_end(self.booking_move_btn, False, False, 0)
+        self.booking_conflict_row.pack_end(self.booking_override_btn, False, False, 0)
+        form.add(self.booking_conflict_row)
 
         self.ready_box.pack_start(form, False, False, 0)
         self.goal_entry = styled(Gtk.Entry(text='', placeholder_text='What will you work on?'), 'fd-goal')
@@ -1877,10 +1887,18 @@ class DashboardWindow(Gtk.Window):
     def tick_update(self):
         page = self.notebook.get_current_page()
         now = time.time()
-        if self._day != dt.date.today():
-            self._day = dt.date.today()
+        now_dt = dt.datetime.fromtimestamp(now)
+        if self._day != now_dt.date():
+            self._day = now_dt.date()
+            self._next_change_at = None
             self.refresh_all()
             return
+        boundary_crossed = self._next_change_at is not None and now_dt >= self._next_change_at
+        if boundary_crossed:
+            self._next_change_at = None
+            self._dirty_pages.update((0, 8, 9))
+            if page in (0, 8, 9) and not self.app.state:
+                self._refresh_page(page)
         if int(now // 60) != self._display_minute:
             self._display_minute = int(now // 60)
             self._dirty_pages.update((0, 2, 3, 5, 6, 7, 8, 9))
@@ -2337,24 +2355,11 @@ class DashboardWindow(Gtk.Window):
         elif item:
             self._work_dialog(item)
 
-    def _morning_candidate(self):
-        recovered = worklog.get(self.app.db, self.app.recovered_id)
-        if recovered and not recovered['archived'] and recovered['outcome'] != 'Done' and not recovered['waiting_on']:
-            return recovered
-        now_dt = dt.datetime.now()
-        due = worklog.due_commitment(self.app.db, now_dt)
-        if due:
-            return due
-        ready = worklog.next_up(self.app.db, now=now_dt, limit=1, ready_only=True,
-                                **planning.options_from_config(self.app.cfg))
-        if ready and ready[0].get('work_id'):
-            item = worklog.get(self.app.db, ready[0]['work_id'])
-            if item and not item['archived'] and item['outcome'] != 'Done' and not item['waiting_on']:
-                return item
-        resume = worklog.get(self.app.db, self.app.resume_id)
-        if resume and not resume['archived'] and resume['outcome'] != 'Done' and not resume['waiting_on']:
-            return resume
-        return None
+    def _move_active_booking_from_form(self):
+        dash = getattr(self, '_focus_dashboard', None) or {}
+        feat = dash.get('featured')
+        if feat and feat.get('kind') == 'due_booking' and hasattr(self, 'day_page'):
+            self.day_page.move(feat['event'], day=feat['day'])
 
     def _has_ready_draft(self):
         if not hasattr(self, '_original_form'):
@@ -2499,8 +2504,29 @@ class DashboardWindow(Gtk.Window):
             button.set_sensitive(bool(minutes))
             button.set_visible(bool(minutes))
 
+    def _sync_booking_conflict_row(self):
+        if not hasattr(self, 'booking_conflict_row'):
+            return
+        dash = getattr(self, '_focus_dashboard', None) or {}
+        feat = dash.get('featured')
+        show = bool(
+            not self.app.state
+            and feat
+            and feat.get('kind') == 'due_booking'
+            and self._has_active_user_draft()
+            and self.selected_work != feat.get('work_id')
+        )
+        if show:
+            end_dt = feat['event'].get('until', feat['event']['end'])
+            end_text = '24:00' if end_dt.date() > dash.get('day', dt.date.today()) and end_dt.time() == dt.time(0, 0) else f'{end_dt:%H:%M}'
+            self.booking_conflict_label.set_text(f"Reserved for {feat['title']} until {end_text}")
+            self.booking_conflict_row.show_all()
+        else:
+            self.booking_conflict_row.hide()
+
     def _sync_ready_pills(self):
         self._sync_suggestion_buttons()
+        self._sync_booking_conflict_row()
         # Keep the featured timer's label, fit explanation and callback in sync.
         dash = getattr(self, '_focus_dashboard', None)
         if (dash and not self.app.state and not self._filling_form
@@ -2778,12 +2804,20 @@ class DashboardWindow(Gtk.Window):
         self.first_entry.grab_focus()
         self.app.toggle_park(item['id'])
 
-    def _submit_ready_form(self, minutes=None):
+    def _submit_ready_form(self, minutes=None, *, override_booking=False):
         if self.app.state or self.app.starting:
             return
         if self.selected_profile == 'closed' and not self.app._closed_ready():
             self._sync_mode_hint()
             self.feedback('Closed work needs setup', 'Connect the browser and desktop, or choose Research.')
+            return
+        dash = getattr(self, '_focus_dashboard', None) or {}
+        feat = dash.get('featured')
+        if (not override_booking and feat and feat.get('kind') == 'due_booking'
+                and self._has_active_user_draft()
+                and self.selected_work != feat.get('work_id')):
+            self._sync_booking_conflict_row()
+            self.booking_override_btn.grab_focus()
             return
         raw_title = self.goal_entry.get_text().strip()
         action = self.first_entry.get_text().strip()
@@ -3077,7 +3111,7 @@ class DashboardWindow(Gtk.Window):
         events = agenda.day_events(self.app.db, rem_day, self.app.cfg, now, self.app.state)
         event = next((e for e in events if e['kind'] == 'focus' and agenda.event_key(e) == key), None)
         appt = (event or {}).get('appointment') or {}
-        minutes = appt.get('minutes') or (10 if '/goal-' in key else self.app.cfg['minutes'])
+        minutes = agenda.appointment_minutes(self.app.db, appt, self.app.cfg['minutes']) if appt else 0
         if (not event or not appt
                 or appt.get('due') != item.get('reminder_due')
                 or appt.get('work_id') != item.get('work_id')
@@ -3085,16 +3119,26 @@ class DashboardWindow(Gtk.Window):
                 or bool(appt.get('automatic')) != bool(item.get('reminder_automatic'))):
             self.feedback('Booking changed', 'This booking changed. Review the new time.')
             return True
-        ok, reason = self.app.act_on_event(event, rem_day, 'requested', replace_break=on_break)
+        raw_start = event.get('raw_start', event['start'])
+        until = event.get('until', event['end'])
+        if now >= until:
+            self.feedback('Booking ended', 'This booking has ended. Move it or start a fresh timer.')
+            return True
+        run_mins = agenda.remaining_booking_minutes(event, now, cfg_minutes=self.app.cfg['minutes'])
+        if raw_start <= now < until and run_mins < 1:
+            self.feedback('Less than 1 minute left', 'Move this booking or start a fresh timer.')
+            return True
+        ok, reason = self.app.act_on_event(
+            event, rem_day, 'requested', replace_break=on_break, minutes=run_mins,
+        )
         if ok:
             return True
         if reason == 'busy':
             self.feedback('Timer busy', 'Finish the current timer before starting this reminder.')
         elif reason == 'needs_review':
-            self.notebook.set_current_page(0)
-            if hasattr(self, 'log_expand'):
-                self.log_expand.set_expanded(True)
-                self.log_expand.grab_focus()
+            if hasattr(self, 'day_page'):
+                proj = agenda.project_event(event, rem_day, self.app.cfg, now, state=self.app.state)
+                self.day_page.review_occurrence(proj)
         else:
             self.feedback('Booking changed', 'This booking changed. Review the new time.')
         return True
@@ -4158,9 +4202,9 @@ class DashboardWindow(Gtk.Window):
         else:
             self.notebook.set_current_page(8)
 
-    def _act_on_focus_event(self, event, day, decision):
+    def _act_on_focus_event(self, event, day, decision, *, allow_review=False, minutes=None):
         if hasattr(self, 'day_page'):
-            return self.day_page.act(event, decision, day=day)
+            return self.day_page.act(event, decision, day=day, allow_review=allow_review, minutes=minutes)
         return False
 
     def _open_focus_work_details(self, wid):
@@ -4210,14 +4254,18 @@ class DashboardWindow(Gtk.Window):
                 xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=46,
             ), 'fd-goal-line')
             bar.pack_start(lbl, True, True, 0)
-            start_btn = make_button(
-                f"Start {first_due['duration_minutes']} min",
-                lambda e=first_due['event'], d=dash['day']: self._act_on_focus_event(e, d, 'requested'),
-                'fd-mini',
+            rem_mins = agenda.remaining_booking_minutes(
+                first_due['event'], dash['now'], view=dash.get('view'), cfg_minutes=self.app.cfg['minutes']
             )
-            start_btn.get_accessible().set_name(f"Start {first_due['title']}, {first_due['duration_minutes']} minutes")
-            controls[('alert_start', first_due['id'])] = start_btn
-            bar.pack_end(start_btn, False, False, 0)
+            if rem_mins >= 1:
+                start_btn = make_button(
+                    f'Start {rem_mins} min',
+                    lambda e=first_due['event'], d=dash['day'], m=rem_mins: self._act_on_focus_event(e, d, 'requested', minutes=m),
+                    'fd-mini',
+                )
+                start_btn.get_accessible().set_name(f"Start {first_due['title']}, {rem_mins} minutes")
+                controls[('alert_start', first_due['id'])] = start_btn
+                bar.pack_end(start_btn, False, False, 0)
             alert_items.append(bar)
 
         if len(sim_due) > 1:
@@ -4233,14 +4281,22 @@ class DashboardWindow(Gtk.Window):
             alert_items.append(bar)
 
         if dash.get('needs_review'):
-            count = len(dash['needs_review'])
+            review_rows = dash['needs_review']
+            count = len(review_rows)
             noun = 'reminder needs' if count == 1 else 'reminders need'
             bar = styled(Gtk.Box(spacing=8), 'fd-focus-alert')
             bar.pack_start(
                 styled(Gtk.Label(label=f'{count} {noun} review', xalign=0, wrap=True), 'fd-goal-line'),
                 True, True, 0,
             )
-            rev_btn = make_button('Review', lambda: self.day_page._open_review() if hasattr(self, 'day_page') else self._open_today_in_day(), 'fd-mini')
+            def open_rev():
+                if hasattr(self, 'day_page') and count == 1:
+                    self.day_page.review_occurrence(review_rows[0])
+                elif hasattr(self, 'day_page'):
+                    self.day_page._open_review()
+                else:
+                    self._open_today_in_day()
+            rev_btn = make_button('Review', open_rev, 'fd-mini')
             controls[('alert_review', None)] = rev_btn
             bar.pack_end(rev_btn, False, False, 0)
             alert_items.append(bar)
@@ -4332,7 +4388,14 @@ class DashboardWindow(Gtk.Window):
 
             kind = feat['kind']
             if kind in ('due_booking', 'future_booking'):
-                ev, ev_day, mins = feat['event'], feat['day'], feat['duration_minutes']
+                ev, ev_day = feat['event'], feat['day']
+                mins = (
+                    feat.get('remaining_minutes')
+                    if kind == 'due_booking' and type(feat.get('remaining_minutes')) is int
+                    else (agenda.remaining_booking_minutes(ev, dash['now'], view=dash.get('view'),
+                                                           cfg_minutes=self.app.cfg['minutes'])
+                          if kind == 'due_booking' else feat['duration_minutes'])
+                )
                 more_items = [
                     ('Skip this occurrence', lambda e=ev, d=ev_day: self._act_on_focus_event(e, d, 'skipped')),
                     ('Open Day', self._open_today_in_day),
@@ -4341,24 +4404,27 @@ class DashboardWindow(Gtk.Window):
                     more_items.append(('Task details', lambda w=feat['work_id']: self._open_focus_work_details(w)))
                 more_btn = academics_ui.action_menu('More', more_items, description=f"More actions for {feat['title']}")
                 move_btn = make_button('Move…', lambda e=ev, d=ev_day: self.day_page.move(e, day=d) if hasattr(self, 'day_page') else None)
-                start_label = f'Start {mins} min' if kind == 'due_booking' else f'Start early · {mins} min'
-                start_cls = 'suggested-action' if kind == 'due_booking' and not has_draft else 'fd-options'
-                start_btn = make_button(
-                    start_label,
-                    lambda e=ev, d=ev_day: self._act_on_focus_event(e, d, 'requested'),
-                    start_cls,
-                )
-                start_btn.set_tooltip_text(
-                    'Start this booked reminder now' if kind == 'due_booking'
-                    else 'Start this upcoming reminder early and update its appointment'
-                )
-                start_btn.get_accessible().set_name(f"{start_label}, {feat['title']}, {prof_name}")
-                controls[('primary_start', feat['key'])] = start_btn
                 controls[('primary_move', feat['key'])] = move_btn
                 controls[('primary_more', feat['key'])] = more_btn
                 bottom.pack_end(more_btn, False, False, 0)
                 bottom.pack_end(move_btn, False, False, 0)
-                bottom.pack_end(start_btn, False, False, 0)
+                if kind == 'due_booking' and mins < 1:
+                    move_btn.get_style_context().add_class('suggested-action')
+                else:
+                    start_label = f'Start {mins} min' if kind == 'due_booking' else f'Start early · {mins} min'
+                    start_cls = 'suggested-action' if kind == 'due_booking' and not has_draft else 'fd-options'
+                    start_btn = make_button(
+                        start_label,
+                        lambda e=ev, d=ev_day, m=mins: self._act_on_focus_event(e, d, 'requested', minutes=m),
+                        start_cls,
+                    )
+                    start_btn.set_tooltip_text(
+                        'Start this booked reminder now (remaining time)' if kind == 'due_booking'
+                        else 'Start this upcoming reminder early and update its appointment'
+                    )
+                    start_btn.get_accessible().set_name(f"{start_label}, {feat['title']}, {prof_name}")
+                    controls[('primary_start', feat['key'])] = start_btn
+                    bottom.pack_end(start_btn, False, False, 0)
             elif kind == 'recovery':
                 wid = feat['work_id']
                 mins = self.selected_minutes
@@ -4552,7 +4618,9 @@ class DashboardWindow(Gtk.Window):
                 self.class_banner.show()
             self._suggestion_window = fw
             self._focus_dashboard = dash
+            self._next_change_at = (dash.get('snapshot') or {}).get('next_change_at')
             self._render_focus_dashboard(dash, fw, notice, focus_key=dash_focus_key)
+            self._sync_booking_conflict_row()
             candidates = queue[:3]
             urgent = next((item for item in queue[3:] if item['urgency'] == 'high'), None)
             if urgent:

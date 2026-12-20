@@ -102,6 +102,7 @@ class DayPage(Gtk.Box):
         self._empty = label('')
         self.gaps = []
         self._render_key = None
+        self._next_change_at = None
 
     @property
     def day(self):
@@ -119,6 +120,8 @@ class DayPage(Gtk.Box):
     def is_stale(self, now=None):
         now = now or dt.datetime.now()
         today = now.date()
+        if self._next_change_at is not None and now >= self._next_change_at:
+            return True
         return self._render_key != self._render_fingerprint(self.selected or today, now)
 
     def navigate(self, offset):
@@ -240,6 +243,8 @@ class DayPage(Gtk.Box):
         if replacement:
             replacement.grab_focus()
         self._render_key = self._render_fingerprint(day, now)
+        snap = agenda.snapshot_from_view(view, now, cfg=self.app.cfg)
+        self._next_change_at = snap['next_change_at']
 
     def _sync_rows(self, container, rows, now, focused, offset=0):
         # Keep widgets and callbacks together. A changed booking must never use
@@ -303,7 +308,7 @@ class DayPage(Gtk.Box):
             start_btn = button(f'Start remaining ({mins_left} min)', None, 'suggested-action')
             def do_start(_b):
                 dialog.response(Gtk.ResponseType.CLOSE)
-                self.act(event, 'requested', day=row_day)
+                self.act(event, 'requested', day=row_day, allow_review=True, minutes=mins_left)
             start_btn.connect('clicked', do_start)
             actions.pack_start(start_btn, False, False, 0)
         if row_data.get('movable') and not row_data.get('continued'):
@@ -419,13 +424,19 @@ class DayPage(Gtk.Box):
             if row_data['needs_review']:
                 row.add(button('Review', lambda rd=row_data: self.review_occurrence(rd), 'fd-mini'))
             elif current and row_data['can_start']:
-                row.add(button(f"Start {row_data['duration_minutes']} min",
-                               lambda: self.act(event, 'requested', day=row_day), 'fd-pill-active'))
+                rem_mins = agenda.remaining_booking_minutes(event, now, cfg_minutes=self.app.cfg['minutes'])
+                if rem_mins >= 1:
+                    row.add(button(f'Start {rem_mins} min',
+                                   lambda m=rem_mins: self.act(event, 'requested', day=row_day, minutes=m),
+                                   'fd-pill-active'))
+                elif row_data.get('movable') and not row_data['continued']:
+                    row.add(button('Move…', lambda: self.move(event, day=row_day), 'fd-mini'))
             elif not current and row_data.get('movable') and start.date() >= now.date() and not row_data['continued']:
                 row.add(button('Move…', lambda: self.move(event, day=row_day), 'fd-mini'))
             elif row_data['can_start']:
                 row.add(button(f"Start {row_data['duration_minutes']} min",
-                               lambda: self.act(event, 'requested', day=row_day), 'fd-pill-active'))
+                               lambda m=row_data['duration_minutes']: self.act(event, 'requested', day=row_day, minutes=m),
+                               'fd-pill-active'))
         else:
             meta.append(row_data['label'])
         if block and block['weekdays']:
@@ -568,18 +579,21 @@ class DayPage(Gtk.Box):
         self.win.notebook.set_current_page(6)
         page.refresh()
 
-    def act(self, event, decision, *, day=None):
+    def act(self, event, decision, *, day=None, allow_review=False, minutes=None):
         target_day = day if day is not None else event['start'].date()
         if hasattr(self.app, 'act_on_event'):
-            ok, reason = self.app.act_on_event(event, target_day, decision)
+            ok, reason = self.app.act_on_event(
+                event, target_day, decision, allow_review=allow_review, minutes=minutes,
+            )
         else:
             live, reason = agenda.validate_schedule_action(
                 self.db, event, target_day, decision, self.app.cfg, dt.datetime.now(), self.app.state,
                 starting=bool(getattr(self.app, 'starting', False)),
+                allow_review=allow_review,
             )
             ok = bool(live)
             if ok:
-                self.app.schedule_action(agenda.event_key(live), decision, live.get('slot'))
+                self.app.schedule_action(agenda.event_key(live), decision, live.get('slot'), minutes=minutes)
         if ok:
             return True
         if reason == 'busy':
@@ -587,7 +601,9 @@ class DayPage(Gtk.Box):
             self.win.feedback('Finish or pause first', 'A timer or queued start is already active.')
         elif reason == 'needs_review':
             self.refresh()
-            self._open_review()
+            now_dt = dt.datetime.now()
+            proj = agenda.project_event(event, target_day, self.app.cfg, now_dt, state=self.app.state)
+            self.review_occurrence(proj)
         else:
             self._stale()
         return False

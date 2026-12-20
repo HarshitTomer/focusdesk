@@ -2242,7 +2242,7 @@ class TasksPage(Gtk.ScrolledWindow):
             start_btn = button(f'Start remaining ({mins_left} min)', None, 'suggested-action')
             def do_start(_b):
                 dialog.response(Gtk.ResponseType.CLOSE)
-                self._start_booked_event(event, row_day)
+                self._start_booked_event(event, row_day, allow_review=True, minutes=mins_left)
             start_btn.connect('clicked', do_start)
             actions.pack_start(start_btn, False, False, 0)
         if row_data.get('movable') and not row_data.get('continued'):
@@ -2270,10 +2270,10 @@ class TasksPage(Gtk.ScrolledWindow):
         else:
             self.win.notebook.set_current_page(0)
 
-    def _start_booked_event(self, event, day):
+    def _start_booked_event(self, event, day, *, allow_review=False, minutes=None):
         if not event or not hasattr(self.win, 'day_page'):
             return False
-        return self.win.day_page.act(event, 'requested', day=day)
+        return self.win.day_page.act(event, 'requested', day=day, allow_review=allow_review, minutes=minutes)
 
     def _start_booked_task(self, item, day):
         key = item.get('appointment')
@@ -2412,7 +2412,7 @@ class TasksPage(Gtk.ScrolledWindow):
             elif row_data['can_start'] and not self.app.state and mins >= 1:
                 primary_btn = button(
                     f'Start {mins} min',
-                    lambda e=event, d=row_day: self._start_booked_event(e, d),
+                    lambda e=event, d=row_day, m=mins: self._start_booked_event(e, d, minutes=m),
                     'fd-pill-active',
                 )
             elif row_data['continued']:

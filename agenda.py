@@ -92,6 +92,37 @@ def quiet_at(db, when, routine=None):
         (b['title'] for start, end, b in quiet_blocks(db, when.date()) if start <= when < end), None)
 
 
+def remaining_booking_minutes(event, now=None, *, view=None, cfg_minutes=25):
+    """Return whole minutes fitting a booking from `now` (floor on remaining seconds).
+
+    - Future booking: returns resolved full duration.
+    - Current booking: returns floor((until - now) / 60), clamped to any harder
+      boundary (class leave_by, fixed, meal, sleep, break) starting inside (now, until).
+    - Elapsed booking: returns 0 (never passes 0 or negative to the guard).
+    """
+    if not event:
+        return 0
+    now = now or dt.datetime.now()
+    raw_start = event.get('raw_start', event['start'])
+    until = event.get('until', event['end'])
+    if now >= until:
+        return 0
+    if now < raw_start:
+        resolved = event.get('minutes_resolved')
+        if type(resolved) is int and resolved > 0:
+            return resolved
+        return max(0, int((until - raw_start).total_seconds() // 60))
+    end_limit = until
+    if view is not None:
+        for row in view.get('rows', ()):
+            if row['kind'] not in ('class', 'fixed', 'meal', 'sleep', 'break'):
+                continue
+            b_start = row.get('leave_by') or row.get('raw_start', row['start'])
+            if now < b_start < end_limit:
+                end_limit = b_start
+    return max(0, int((end_limit - now).total_seconds() // 60))
+
+
 def _study_minutes_map(db, work_ids):
     """Batch-load original study-pair durations (deadline - planned) for legacy appointments."""
     ids = sorted({wid for wid in work_ids if wid is not None})
@@ -1462,8 +1493,10 @@ def focus_dashboard_view(db, cfg, now=None, state=None, *, recovered_id=None, re
     featured = None
     if due_rows:
         row = due_rows[0]
+        rem_mins = remaining_booking_minutes(row['event'], now, view=view, cfg_minutes=cfg['minutes'])
         featured = dict(
             kind='due_booking',
+            remaining_minutes=rem_mins,
             key=row['id'],
             eyebrow='AUTO-START NOW' if row['automatic'] else 'REMINDER NOW',
             title=row['title'],
