@@ -137,8 +137,8 @@ label { color: @fd_text; text-shadow: none; }
 .fd-badge-focus { color: @fd_accent; }
 .fd-badge-break { color: @fd_rest; }
 .fd-footer { background: @fd_surface; border-top: 1px solid @fd_line; padding: 5px 12px; }
-.fd-nav { padding: 3px; background: @fd_soft; border-radius: 11px; }
-.fd-subnav { padding: 8px; }
+.fd-nav { padding: 3px; margin: 5px 0; background: @fd_soft; border-radius: 11px; }
+.fd-subnav { padding: 10px 8px 0; }
 button, button.text-button {
     border: 1px solid @fd_edge;
     background: @fd_surface;
@@ -168,9 +168,14 @@ button.fd-pill, button.fd-mini, button.fd-plain, button.fd-nav-item {
     min-height: 21px;
     font-size: 13px;
 }
+button.fd-pill { border-color: @fd_line; }
+.linked.horizontal > button { border-radius: 0; }
+.linked.horizontal > button:first-child { border-radius: 9px 0 0 9px; }
+.linked.horizontal > button:last-child { border-radius: 0 9px 9px 0; }
+.linked.horizontal > button + button { margin-left: -1px; }
 button.fd-mini { padding: 3px 8px; color: @fd_accent; }
 button.fd-emergency { padding: 4px 6px; }
-button.fd-nav-item { padding: 4px 2px; min-width: 0; font-size: 13px; border-radius: 8px; }
+button.fd-nav-item { padding: 4px 6px; min-width: 0; font-size: 13px; border-radius: 8px; }
 button.fd-options { background: @fd_soft; border-color: @fd_edge; color: @fd_accent; }
 button.fd-options:hover, button.fd-options:checked { background: @fd_tint; border-color: @fd_edge; }
 .fd-dayline { background: @fd_soft; border-radius: 8px; padding: 2px 8px; margin-bottom: 4px; }
@@ -182,7 +187,7 @@ button.fd-options:hover, button.fd-options:checked { background: @fd_tint; borde
 .fd-tools .fd-card, .fd-tools .fd-hero-ready { border: none; padding: 6px 0; }
 .fd-tools .fd-section-row > title > label { color: @fd_text; font-weight: 500; }
 .fd-tools .fd-section-row > title:hover > label { color: @fd_accent; }
-.fd-tools > .fd-section-row:first-child { border-top: none; }
+.fd-section-row:first-child, .fd-row:first-child, .fd-focus-later-row:first-child { border-top: none; }
 .fd-action-row { border-top: 1px solid @fd_line; padding-top: 12px; }
 .fd-focus-clock { font-family: "Fira Mono", monospace; font-size: 14px; font-weight: 600; color: @fd_text;
     font-feature-settings: "tnum"; }
@@ -209,8 +214,11 @@ button.fd-date:hover { background: @fd_soft; }
 .fd-task-row { padding: 9px 6px; border-top: 1px solid @fd_line; }
 .fd-time-col { min-width: 96px; font-feature-settings: "tnum"; }
 .fd-time-col .fd-goal-line { color: @fd_text; font-weight: 600; font-size: 13px; }
-.fd-task-current { background: @fd_rest_bg; border-left: 3px solid @fd_rest_edge; border-radius: 6px; padding-left: 9px; }
-.fd-task-warn { background: @fd_warning_bg; border-left: 3px solid @fd_warning; border-radius: 6px; padding-left: 9px; }
+.fd-task-current, .fd-task-warn {
+    border: 1px solid @fd_line; border-left-width: 4px; border-radius: 10px; padding: 10px 12px;
+}
+.fd-task-current { background: @fd_rest_bg; border-left-color: @fd_rest_edge; }
+.fd-task-warn { background: @fd_warning_bg; border-left-color: @fd_warning; }
 .fd-today-banner { background: @fd_soft; border-radius: 8px; padding: 5px 10px; }
 .fd-day { background: @fd_soft; border-radius: 8px; padding: 7px 1px; }
 .fd-day label { color: @fd_muted; font-size: 13px; }
@@ -259,7 +267,9 @@ entry:focus, spinbutton:focus { border-color: @fd_ring; box-shadow: 0 0 0 2px @f
 entry placeholder { color: @fd_muted; font-weight: 400; }
 entry selection, label selection, textview text selection { color: white; background-color: @fd_selection; }
 spinbutton { padding: 0; }
-spinbutton entry { border: none; padding: 4px 8px; }
+spinbutton entry, spinbutton entry:focus { border: none; padding: 4px 8px; box-shadow: none; }
+spinbutton.horizontal entry { border-radius: 8px 0 0 8px; }
+spinbutton.horizontal button:last-child { border-radius: 0 8px 8px 0; }
 spinbutton button { padding: 0 6px; min-height: 22px; border: none;
     border-left: 1px solid @fd_line; border-radius: 0; background: @fd_soft; }
 checkbutton check, radiobutton radio {
@@ -284,6 +294,19 @@ progressbar trough { background: @fd_track; border: none; border-radius: 5px; mi
 progressbar progress { background: @fd_ring; border: none; border-radius: 5px; min-height: 5px; }
 .fd-hero-break progressbar progress { background: #229884; }
 .fd-hero-break .fd-timer { color: @fd_rest; }
+.fd-stage {
+    background: radial-gradient(ellipse at center, #36365f, #151728);
+    font-family: "Fira Sans", sans-serif;
+}
+.fd-invitation {
+    background: @fd_surface; border: 1px solid @fd_line; border-radius: 20px;
+    padding: 32px; box-shadow: 0 12px 32px rgba(7, 8, 22, 0.25);
+}
+.fd-invitation .fd-title { font-size: 30px; }
+.fd-invitation .fd-section { color: @fd_accent; font-size: 16px; }
+.fd-invitation .fd-note-box { font-size: 16px; }
+.fd-invitation button.fd-plain { border-color: @fd_line; color: @fd_text; }
+.fd-invitation button.fd-close { border-color: transparent; font-size: 20px; padding: 2px 8px; }
 .fd-toast { background: @fd_surface; border: 1px solid @fd_line; border-radius: 15px; }
 .fd-curtain { background: @fd_page; border: 2px solid @fd_edge; }
 .fd-curtain .fd-note-box { font-size: 17px; }
@@ -320,8 +343,9 @@ calendar:selected { background-color: @fd_selection; color: white; border-radius
 calendar:indeterminate { color: @fd_muted; }
 list, listbox { background-color: @fd_surface; color: @fd_text; }
 entry.fd-search { font-size: 16px; padding: 8px 12px; }
-.fd-palette-list { background: @fd_surface; border: 1px solid @fd_line; border-radius: 12px; }
-.fd-palette-row { padding: 7px 12px; border-left: 3px solid transparent; }
+.fd-palette-frame { background: @fd_surface; border: 1px solid @fd_line; border-radius: 10px; padding: 4px; }
+.fd-palette-frame viewport, .fd-palette-list { background: @fd_surface; }
+.fd-palette-row { border-radius: 6px; padding: 7px 9px; border-left: 3px solid transparent; }
 .fd-palette-row:hover { background: @fd_soft; }
 .fd-palette-row:selected { background: @fd_tint; border-left-color: @fd_ring; }
 .fd-palette-row:selected label { color: @fd_text; }
@@ -497,21 +521,33 @@ def dismiss_popup():
 
 
 def overlay(title, message, actions=(), duration=7, *, detail='', center=False,
-            transition=False, step='', warning='', shortcuts=()):
+            transition=False, step='', warning='', shortcuts=(), fullscreen=False):
     """One bounded prompt at a time. No modal loop or persistent keyboard grab."""
     global _current_popup
     dismiss_popup()
     w = Gtk.Window(title='Focusdesk')
     _current_popup = w
-    layer_backed = _place_overlay(w, center=center, transition=center and transition)
-    w.set_size_request(510 if center else 370, -1)
-    w.get_style_context().add_class('fd-toast')
-    if center:
-        w.get_style_context().add_class('fd-curtain')
-
+    center = center or fullscreen
+    layer_backed = _place_overlay(w, center=center, transition=center and transition, fullscreen=fullscreen)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14 if center else 9)
-    box.set_border_width(26 if center else 15)
-    w.add(box)
+    if fullscreen:
+        if not layer_backed:
+            w.fullscreen()
+        styled(w, 'fd-stage')
+        styled(box, 'fd-invitation')
+        box.set_size_request(480, -1)
+        reveal = Gtk.Revealer(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+                              transition_type=Gtk.RevealerTransitionType.CROSSFADE,
+                              transition_duration=420 if w.get_settings().get_property('gtk-enable-animations') else 0)
+        reveal.add(box)
+        w.add(reveal)
+    else:
+        box.set_border_width(26 if center else 15)
+        w.set_size_request(510 if center else 370, -1)
+        styled(w, 'fd-toast')
+        if center:
+            styled(w, 'fd-curtain')
+        w.add(box)
     top = Gtk.Box(spacing=9)
     top.pack_start(logo(23), False, False, 0)
     head = styled(Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.END,
@@ -530,7 +566,9 @@ def overlay(title, message, actions=(), duration=7, *, detail='', center=False,
                                      max_width_chars=width, wrap_mode=Pango.WrapMode.WORD_CHAR,
                                      lines=lines, ellipsize=Pango.EllipsizeMode.END), style))
 
-    line(message, 'fd-title' if center else 'fd-body', 32 if center else 40, 3 if center else 4)
+    if fullscreen:
+        line('Take a breath. One thing at a time.', 'fd-eyebrow')
+    line(message, 'fd-title' if center else 'fd-body', 26 if fullscreen else 32 if center else 40, 3 if center else 4)
     line(step, 'fd-note-box' if center else 'fd-body', 46 if center else 40)
     line(warning, 'fd-body', 50, 3)
     line(detail, 'fd-muted', 54 if center else 40)
@@ -618,13 +656,20 @@ def overlay(title, message, actions=(), duration=7, *, detail='', center=False,
             sync_timer()
         return False
 
-    w.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
-    w.connect('enter-notify-event', pointer_crossing)
-    w.connect('leave-notify-event', pointer_crossing)
-    w.connect('notify::is-active', sync_timer)
+    # A full-screen surface is always under the pointer. Keep a bounded lifetime.
+    if not fullscreen:
+        w.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        w.connect('enter-notify-event', pointer_crossing)
+        w.connect('leave-notify-event', pointer_crossing)
+        w.connect('notify::is-active', sync_timer)
     w.connect('destroy', cleanup)
     w.show_all()
-    sync_timer()
+    if fullscreen:
+        reveal.set_reveal_child(True)
+        if timeout_sec:
+            timeout = GLib.timeout_add(timeout_sec * 1000, expire)
+    else:
+        sync_timer()
     return w
 
 
@@ -747,13 +792,13 @@ class DashboardWindow(Gtk.Window):
         more.get_style_context().add_class('fd-nav-item')
         nav.add(more)
 
-        def fit_header(_, allocation):
-            compact = allocation.width < 760
+        def fit_header(_, width):
+            compact = width < 760
             more.set_visible(compact)
             for page in secondary:
                 self.nav_buttons[page].set_visible(not compact)
 
-        self.connect('size-allocate', fit_header)
+        goal_ui.on_layout(self, fit_header)
         self.more_nav = more
         titlebar.set_custom_title(nav)
         self.emergency_btn = make_button('Emergency stop', self.app.stop, 'destructive-action')
@@ -934,15 +979,21 @@ class DashboardWindow(Gtk.Window):
         dialog.run()
         dialog.destroy()
 
+    @staticmethod
+    def _mark_selected(button, selected):
+        ctx = button.get_style_context()
+        if selected:
+            ctx.add_class('fd-current')
+        else:
+            ctx.remove_class('fd-current')
+
     def _select_nav(self, page):
         section = {3: 2, 4: 1, 7: 6}.get(page, page)
+        secondary = section in (5, 2, 1)
+        self.more_nav.set_label(self.nav_buttons[section].get_label() if secondary else 'More')
         for target, button in self.nav_buttons.items():
-            ctx = button.get_style_context()
-            if target == section:
-                ctx.add_class('fd-current')
-            else:
-                ctx.remove_class('fd-current')
-        self.more_nav.set_label(self.nav_buttons[section].get_label() if section in (5, 2, 1) else 'More')
+            self._mark_selected(button, target == section)
+        self._mark_selected(self.more_nav, secondary)
         clear_children(self.subnav)
         if section in (0, 5, 8, 9):
             self.subnav.hide()
@@ -989,8 +1040,7 @@ class DashboardWindow(Gtk.Window):
     def _scrolled_tab(self):
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_border_width(18)
+        box = goal_ui.PageContent()
         scroll.add(box)
         return scroll, box
 
@@ -999,13 +1049,8 @@ class DashboardWindow(Gtk.Window):
 
         self.focus_scroll = scroll
 
-        def center_content(_, allocation):
-            wide = allocation.width > 1000
-            max_w = 1080 if wide else 850
-            gutter = max(0, (allocation.width - max_w) // 2)
-            if box.get_margin_start() != gutter:
-                box.set_margin_start(gutter)
-                box.set_margin_end(gutter)
+        def center_content(_, width):
+            wide = width > 1000
             paired = wide and self.focus_booking_box.get_visible()
             self.focus_split.set_orientation(Gtk.Orientation.HORIZONTAL if wide else Gtk.Orientation.VERTICAL)
             parent = self.focus_split if paired else self.focus_dashboard_box
@@ -1020,11 +1065,11 @@ class DashboardWindow(Gtk.Window):
             later.set_size_request(320 if paired else -1, -1)
             later.set_hexpand(not paired)
             for group, limit in responsive:
-                horizontal = allocation.width > limit
+                horizontal = width > limit
                 group.set_orientation(Gtk.Orientation.HORIZONTAL if horizontal else Gtk.Orientation.VERTICAL)
 
         responsive = []
-        scroll.connect('size-allocate', center_content)
+        goal_ui.on_layout(scroll, center_content)
 
         # Keep secondary controls together below the start composer.
         self.focus_tools = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), 'fd-tools')
@@ -1040,7 +1085,7 @@ class DashboardWindow(Gtk.Window):
         self.focus_summary_row = styled(Gtk.Box(spacing=8), 'fd-focus-summary')
         responsive.append((self.focus_summary_row, 760))
         summary = Gtk.Box(spacing=8)
-        header_actions = Gtk.Box(spacing=8)
+        header_actions = Gtk.Box(spacing=8, halign=Gtk.Align.END)
         self.focus_summary_row.pack_start(summary, True, True, 0)
         self.focus_summary_row.add(header_actions)
         self.focus_date_label = styled(Gtk.Label(label='Today', xalign=0), 'fd-section')
@@ -1124,7 +1169,7 @@ class DashboardWindow(Gtk.Window):
         self.goal_entry.connect('activate', lambda *_: self._submit_ready_form())
         self.goal_entry.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, 'document-edit-symbolic')
         title_row = Gtk.Box(spacing=8)
-        responsive.append((title_row, 700))
+        responsive.append((title_row, 640))
         title_actions = Gtk.Box(spacing=8)
         title_row.pack_start(self.goal_entry, True, True, 0)
         self.new_result = make_button('New task', self._new_result, 'fd-plain')
@@ -1207,7 +1252,7 @@ class DashboardWindow(Gtk.Window):
         controls = styled(Gtk.Box(spacing=8), 'fd-ready-controls')
         controls.add(dur_group)
         controls.add(mode_group)
-        responsive.append((controls, 880))
+        responsive.append((controls, 700))
         form.add(controls)
 
         hint_row = Gtk.Box(spacing=8)
@@ -1343,12 +1388,12 @@ class DashboardWindow(Gtk.Window):
         active_btns_wrap = Gtk.Box(spacing=8)
         active_btns_wrap.pack_start(active_btns, True, True, 0)
         active_btns_wrap.add(active_btns_extra)
-        responsive.append((active_btns_wrap, 760))
+        responsive.append((active_btns_wrap, 640))
         active_btns_extra.pack_end(self.finish_btn, False, False, 0)
         self.stop_btn = make_button('Stop', self._request_stop, 'fd-plain')
         self.stop_btn.set_tooltip_text('Stop without a break (uses cooldown if enabled). Elapsed time stays in history.')
         active_btns_extra.pack_end(self.stop_btn, False, False, 0)
-        active_btns.get_style_context().add_class('fd-action-row')
+        active_btns_wrap.get_style_context().add_class('fd-action-row')
         self.active_box.pack_start(active_btns_wrap, False, False, 0)
         self.active_box.add(goal_ui.label(
             f'Finish saves time and gives a break after {core.BREAK_THRESHOLD_MINUTES} active minutes. '
@@ -1636,7 +1681,7 @@ class DashboardWindow(Gtk.Window):
             nudge_row.add(chk)
             chk.get_parent().set_can_focus(False)
         behavior.add(nudge_row)
-        self.overlay_chk = Gtk.CheckButton(label='Center timer transitions, invitations and drift alerts')
+        self.overlay_chk = Gtk.CheckButton(label='Full-screen reminders and centered timer alerts')
         behavior.add(self.overlay_chk)
         self.quiet_chk = Gtk.CheckButton(label='Quiet popups')
         self.overlay_chk.set_active(self.app.cfg.get('focus_overlays', core.BASE['focus_overlays']))
@@ -2100,6 +2145,7 @@ class DashboardWindow(Gtk.Window):
         self.break_box.set_visible(phase == 'break')
 
         self.today_card.set_visible(phase == 'ready')
+        self.focus_tools.set_visible(phase != 'break')
         self.steps_expand.set_visible(phase != 'break')
         self.park_expand.set_visible(phase == 'ready')
         # Keep capture visible while working and fold it into Saved otherwise.
@@ -3251,6 +3297,9 @@ class DashboardWindow(Gtk.Window):
                 or bool(appt.get('automatic')) != bool(item.get('reminder_automatic'))):
             self.feedback('Booking changed', 'This booking changed. Review the new time.')
             return True
+        if rem_day < now.date() and now < event['until']:
+            self.day_page._jump_to_day(rem_day)
+            return True
         if appt['decision'] in ('held', 'missed') or item.get('reminder_decision') in ('held', 'missed'):
             self.day_page.review_occurrence(next(row for row in view['rows'] if row['event'] is event))
             return True
@@ -3259,15 +3308,20 @@ class DashboardWindow(Gtk.Window):
         if now >= until:
             self.feedback('Booking ended', 'This booking has ended. Move it or start a fresh timer.')
             return True
-        run_mins = agenda.remaining_booking_minutes(event, now, view=view, cfg_minutes=self.app.cfg['minutes'])
+        run_mins, reason = agenda.booking_window(event, now, view=view)
         if raw_start <= now < until and run_mins < 1:
-            self.feedback('Less than 1 minute left', 'Move this booking or start a fresh timer.')
+            self.feedback(reason, 'Open Day to review this booking.')
             return True
         ok, reason = self.app.act_on_event(
             event, rem_day, 'requested', replace_break=on_break, minutes=run_mins,
         )
         if ok:
             return True
+        if reason == 'wrong_day':
+            self.day_page._jump_to_day(rem_day)
+            return True
+        if reason == 'start_failed':
+            return True  # start() already displayed the setup prompt.
         if reason == 'busy':
             self.feedback('Timer busy', 'Finish the current timer before starting this reminder.')
         elif reason == 'needs_review':
@@ -3732,7 +3786,8 @@ class DashboardWindow(Gtk.Window):
         selected = suggested or (dt.datetime.fromtimestamp(current['due']) if current else
                     (now + dt.timedelta(minutes=30)).replace(second=0, microsecond=0))
         dlg = Gtk.Dialog(title='Set reminder', transient_for=self, modal=True)
-        dlg.set_default_size(410, -1)
+        # GTK confines popovers to the dialog on X11. Leave room beside the date button.
+        dlg.set_default_size(540, -1)
         dlg.add_button('Cancel', Gtk.ResponseType.CANCEL)
         if current:
             dlg.add_button('Clear reminder', Gtk.ResponseType.REJECT)
@@ -3752,13 +3807,15 @@ class DashboardWindow(Gtk.Window):
 
         date = DatePicker(selected.date().isoformat(), activates_default=True)
         clock = TimePicker(selected.strftime('%H:%M'), activates_default=True)
-        fields = Gtk.Box(spacing=8)
+        fields = Gtk.Box(spacing=8, homogeneous=True)
         fields.pack_start(date, True, True, 0)
         fields.pack_start(clock, True, True, 0)
         area.add(fields)
         presets = Gtk.Grid(column_spacing=6, row_spacing=6, column_homogeneous=True)
         area.add(presets)
         error = styled(Gtk.Label(xalign=0, wrap=True, max_width_chars=46), 'fd-error')
+        error.set_no_show_all(True)
+        error.connect('notify::label', lambda label, *_: label.set_visible(bool(label.get_text())))
 
         def later_today(at):
             return min(at.replace(hour=23, minute=59),
@@ -4169,7 +4226,7 @@ class DashboardWindow(Gtk.Window):
                             row.add(make_button(f'Start · {mins} min', lambda e=ev, d=day, m=mins:
                                                 self._act_on_focus_event(e, d, 'requested', minutes=m), 'fd-pill'))
                         elif not mins and now < booked['until']:
-                            text.add(goal_ui.label('Under 1 min left'))
+                            text.add(goal_ui.label(booked['booking_reason']))
                 else:
                     row.pack_end(make_button('Continue', lambda w=item: self._resume(w), 'fd-pill'), False, False, 0)
             box.pack_start(row, False, False, 0)
@@ -4477,7 +4534,7 @@ class DashboardWindow(Gtk.Window):
                 status = 'From yesterday'
             elif row['needs_review']:
                 status = 'Reminder ' + event['appointment']['decision']
-            time_left = f'{mins} min left' if mins else 'Under 1 min left'
+            time_left = f'{mins} min left' if mins else row['booking_reason']
             card.add(goal_ui.label(f"{status} {row['range_text']} · {time_left}", 'fd-muted'))
             title = styled(Gtk.Label(label=row['title'], xalign=0, wrap=True, max_width_chars=32, wrap_mode=Pango.WrapMode.WORD_CHAR,
                                      lines=2, ellipsize=Pango.EllipsizeMode.END), 'fd-focus-title')
@@ -4510,9 +4567,10 @@ class DashboardWindow(Gtk.Window):
                 btn.set_sensitive(not starting)
                 controls['primary_start', ident] = btn
                 actions.add(btn)
-            move = make_button('Move…', lambda e=event: self.day_page.move(e, day=day), 'fd-mini')
-            controls['primary_move', ident] = move
-            actions.add(move)
+            if row['movable']:
+                move = make_button('Move…', lambda e=event: self.day_page.move(e, day=day), 'fd-mini')
+                controls['primary_move', ident] = move
+                actions.add(move)
             actions.add(make_button('Skip', lambda e=event: self._act_on_focus_event(e, day, 'skipped'), 'fd-mini'))
             if mins and not row['needs_review'] and len(due_rows) == 1:
                 options = [('Open Day', self._open_today_in_day)]

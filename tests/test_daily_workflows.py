@@ -1,7 +1,7 @@
 """Regression checks for the Focus → Tasks → Review workflow."""
 import datetime as dt
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import academics
 import agenda
@@ -194,6 +194,61 @@ class DailyWorkflows(unittest.TestCase):
             self.app.stop()
             self.clock.return_value += 10
 
+    def test_closed_rejection_keeps_decision_and_reports_failure(self):
+        with patch.object(self.app, '_closed_ready', return_value=False):
+            for decision in ('planned', 'snoozed', 'held', 'missed'):
+                wid = worklog.create(self.db, decision, 'closed')
+                key = worklog.book(self.db, wid, self.stamp, False, minutes=25)
+                worklog.decide(self.db, key, decision)
+                before = worklog.appointment(self.db, key)
+                day = self.now.date()
+                event = next(e for e in agenda.day_events(self.db, day, self.app.cfg, self.now)
+                             if e['kind'] == 'focus' and agenda.event_key(e) == key)
+                self.assertEqual(self.app.act_on_event(event, day, 'requested', allow_review=True),
+                                 (False, 'start_failed'))
+                self.assertEqual(worklog.appointment(self.db, key), before)
+                self.assertFalse(self.app.is_starting_key(key))
+                with patch.object(worklog, 'decide_if', return_value=False):
+                    self.assertEqual(self.app.act_on_event(event, day, 'skipped'), (False, 'stale'))
+
+    def test_waiting_appointment_does_not_block_plan(self):
+        wid = self.task(waiting_on='Notes')
+        worklog.book(self.db, wid, self.stamp, False, minutes=25)
+        day = self.now.date()
+        self.assertFalse(planning._pending_appointments_by_day(self.db, day, day, 25))
+
+    def test_fixed_prompt_respects_interruption_limits(self):
+        agenda.save_block(self.db, self.now.date(), 'Lab meeting', '09:00', 30, 'fixed')
+        with patch('desk.locked', return_value=True):
+            self.app.schedule(self.now, 1)
+        self.app.desktop.idle = True
+        self.app.schedule(self.now + dt.timedelta(seconds=10), 1)
+        self.app.desktop.idle = False
+        with patch.dict(self.app.state, phase='focus'):
+            self.app.schedule(self.now + dt.timedelta(seconds=20), 1)
+        with patch.object(routines, 'quiet_at', return_value='Sleep'):
+            self.app.schedule(self.now + dt.timedelta(seconds=30), 1)
+        self.app.schedule(self.now + dt.timedelta(minutes=1), 30)
+        self.popup.assert_not_called()
+
+    def test_fixed_prompt_once_and_reminder_modes(self):
+        agenda.save_block(self.db, self.now.date(), 'Lab meeting', '09:00', 30, 'fixed')
+        self.app.schedule(self.now, 1)
+        self.assertTrue(self.popup.call_args.kwargs['fullscreen'])
+        self.assertEqual(self.popup.call_args.args[1], 'Lab meeting')
+        self.app._reminder_until = 0
+        self.app.schedule(self.now + dt.timedelta(seconds=30), 1)
+        self.popup.assert_called_once()
+        key = worklog.book(self.db, self.task(), self.stamp, False)
+        appt = worklog.appointment(self.db, key)
+        self.app._offer(appt, 'Ready?')
+        self.assertTrue(self.popup.call_args.kwargs['fullscreen'])
+        self.app._offer(appt, 'Soon', preview=True)
+        self.assertFalse(self.popup.call_args.kwargs['fullscreen'])
+        self.app.cfg['focus_overlays'] = False
+        self.app._offer(appt, 'Ready?')
+        self.assertFalse(self.popup.call_args.kwargs['fullscreen'])
+
     def test_switch_insert_failure_rolls_back_work_and_checkpoint(self):
         wid = self.task()
         start = self.launch(wid)
@@ -202,6 +257,7 @@ class DailyWorkflows(unittest.TestCase):
         with self.db:
             self.db.execute("CREATE TEMP TRIGGER reject_attempt BEFORE INSERT ON sessions "
                             "BEGIN SELECT RAISE(ABORT, 'no space'); END")
+        prompt = self.app.intervention = Mock()
         self.app.switch_task(None, start, new_task='Rollback', checkpoint='Not committed')
         self.flush()
         self.assertEqual(self.app.state['paused_at'], self.clock.return_value)
@@ -209,7 +265,10 @@ class DailyWorkflows(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT status FROM sessions').fetchall(), [('active',)])
         self.assertFalse(worklog.get(self.db, wid)['result'])
         self.assertEqual(self.case.guard_end, 0)
+        prompt.destroy.assert_not_called()
+        self.assertIs(self.app.intervention, prompt)
         self.assertTrue(self.app.resume_focus())
+        prompt.destroy.assert_called_once()
 
     def test_recover_requested_checks_window_and_identity(self):
         wid = self.task()
@@ -1078,6 +1137,33 @@ class DailyWorkflows(unittest.TestCase):
         appt = worklog.pending_for(self.db, wid)
         self.assertEqual(dt.datetime.fromtimestamp(appt['due']), dt.datetime.combine(tomorrow, dt.time(9)))
         self.assertEqual((appt['minutes'], appt['automatic']), (40, 1))
+
+    def test_reminder_pickers_fit_inside_editor(self):
+        from date_time_ui import DatePicker, TimePicker
+        from test_ui_smoke import _find_widgets
+        win, wid = self.window(), self.task('Slides')
+        from gi.repository import Gtk
+
+        def inspect(dialog):
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            for kind in (DatePicker, TimePicker):
+                picker = _find_widgets(dialog, kind)[0]
+                picker.menu.set_active(True)
+                while Gtk.events_pending():
+                    Gtk.main_iteration_do(False)
+                popover = picker.popover
+                self.assertTrue(popover.get_mapped())
+                x, y = popover.translate_coordinates(dialog, 0, 0)
+                self.assertGreaterEqual(x, 0)
+                self.assertGreaterEqual(y, 0)
+                self.assertLessEqual(x + popover.get_allocated_width(), dialog.get_allocated_width())
+                self.assertLessEqual(y + popover.get_allocated_height(), dialog.get_allocated_height())
+                picker.menu.set_active(False)
+            return Gtk.ResponseType.CANCEL
+
+        with patch.object(Gtk.Dialog, 'run', inspect):
+            win._reminder_dialog(worklog.get(self.db, wid))
 
     def test_time_picker_spins_sync_apply_and_clear(self):
         from date_time_ui import TimePicker

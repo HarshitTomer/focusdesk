@@ -1485,8 +1485,10 @@ def next_class_overview(db, now=None, buffer_minutes=CLASS_BUFFER_MINUTES):
     assessments = [a for a in list_assessments(db) if a['course_id'] in courses]
     upcoming_assessments = []
     for a in assessments:
+        if a.get('score') is not None or a.get('work_outcome') == 'Done':
+            continue
         due_day = _parse_day(a['due_day'])
-        if due_day is None or due_day < today.isoformat():
+        if not due_day or due_day < today.isoformat():
             continue
         due_ts = _assessment_timestamp(a['due_day'], a['due_time'])
         if due_ts and due_ts < now_dt.timestamp():

@@ -129,12 +129,13 @@ def _format_reminder_meta(appt, now_dt, default_minutes, studies=None, view=None
         kind_part = 'Auto-start'
     else:
         kind_part = 'Reminder'
+    reason = None
     if now_dt < start:
         timing = 'future'
         remaining_minutes = minutes
     elif now_dt < end:
-        timing = 'current'
-        remaining_minutes = agenda.remaining_booking_minutes(dict(start=start, end=end), now_dt, view=view)
+        timing = 'current' if start.date() == today else 'continued'
+        remaining_minutes, reason = agenda.booking_window(dict(start=start, end=end), now_dt, view=view)
     else:
         timing = 'elapsed'
         remaining_minutes = 0
@@ -146,6 +147,7 @@ def _format_reminder_meta(appt, now_dt, default_minutes, studies=None, view=None
         reminder_minutes=minutes,
         reminder_remaining_minutes=remaining_minutes,
         reminder_timing=timing,
+        reminder_reason=reason,
         reminder_automatic=bool(appt.get('automatic')),
         reminder_decision=decision,
         reminder_day=start.date().isoformat(),
@@ -161,6 +163,7 @@ def _empty_reminder_meta():
         reminder_minutes=None,
         reminder_remaining_minutes=None,
         reminder_timing=None,
+        reminder_reason=None,
         reminder_automatic=False,
         reminder_decision=None,
         reminder_day=None,
@@ -207,6 +210,8 @@ def enter_hint(item, *, phase=None, active_work_id=None):
         if item.get('waiting_on'):
             return 'view waiting item'
         if item.get('reminder_key'):
+            if item.get('reminder_timing') == 'continued':
+                return 'open original day'
             if item.get('reminder_decision') in ('held', 'missed'):
                 return 'review reminder'
             timing = item.get('reminder_timing')
@@ -216,7 +221,7 @@ def enter_hint(item, *, phase=None, active_work_id=None):
                 use_mins = rem_mins if type(rem_mins) is int else mins
                 if type(use_mins) is int and use_mins >= 1:
                     return f'start {use_mins} min reminder'
-                return 'open booking (under 1 min left)'
+                return item.get('reminder_reason') or 'open booking'
             if timing == 'elapsed':
                 return 'not started · open booking'
             return f'start early · {mins} min'

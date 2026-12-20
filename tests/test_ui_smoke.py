@@ -395,6 +395,27 @@ class UiSmokeTests(unittest.TestCase):
         self.assertFalse(second.get_visible())
         self.assertIsNone(ui._current_popup)
 
+    def test_fullscreen_invitation_actions_and_timeout(self):
+        if not Gtk.init_check([])[0]:
+            self.skipTest('No graphical display available')
+        self.addCleanup(ui.dismiss_popup)
+        start = MagicMock()
+        with patch.object(ui, '_place_overlay', return_value=False), patch.object(Gtk.Window, 'fullscreen') as full, \
+             patch.object(GLib, 'timeout_add', return_value=0) as timer:
+            w = ui.overlay('Ready?', 'Read', [('Start', start)], duration=25, fullscreen=True)
+            full.assert_called_once()
+            self.assertTrue(w.get_child().get_reveal_child())
+            self.assertEqual(w.get_child().get_transition_duration(),
+                             420 if w.get_settings().get_property('gtk-enable-animations') else 0)
+            self.assertEqual(timer.call_args.args[0], 25000)
+            timer.call_args.args[1]()
+            self.assertFalse(w.get_visible())
+            start.assert_not_called()
+            w = ui.overlay('Ready?', 'Read', [('Start', start)], fullscreen=True)
+            next(b for b in _find_widgets(w, Gtk.Button) if 'Start' in b.get_label()).clicked()
+            start.assert_called_once()
+            self.assertFalse(w.get_visible())
+
     def test_centered_prompt_keybindings_and_timeout(self):
         if not Gtk.init_check([])[0]:
             self.skipTest('No graphical display available')
@@ -454,7 +475,14 @@ class UiSmokeTests(unittest.TestCase):
         with patch.object(gi_repo, 'GtkLayerShell', fake_layer, create=True), \
              patch('gi.require_version'):
             ui._place_overlay(w, center=True, transition=True)
-        fake_layer.set_keyboard_mode.assert_called_with(w, fake_layer.KeyboardMode.ON_DEMAND)
+            fake_layer.set_keyboard_mode.assert_called_with(w, fake_layer.KeyboardMode.ON_DEMAND)
+            stage = Gtk.Window()
+            self.addCleanup(stage.destroy)
+            ui._place_overlay(stage, center=True, fullscreen=True)
+            for edge in (fake_layer.Edge.TOP, fake_layer.Edge.RIGHT, fake_layer.Edge.BOTTOM, fake_layer.Edge.LEFT):
+                fake_layer.set_anchor.assert_any_call(stage, edge, True)
+            fake_layer.set_exclusive_zone.assert_called_with(stage, -1)
+            fake_layer.set_keyboard_mode.assert_called_with(stage, fake_layer.KeyboardMode.ON_DEMAND)
 
     def test_timer_bar_and_dialog_viewport(self):
         if not Gtk.init_check([])[0]:
@@ -2064,7 +2092,15 @@ class UiSmokeTests(unittest.TestCase):
                             and abs(alloc_w - width) <= 24
                             and abs(scroll_w - width) <= 24
                         ):
-                            drain()
+                            # The new width triggers a second layout for the child rows.
+                            # Wait for their next frame before checking the scroll bounds.
+                            clock = win.get_frame_clock()
+                            frame = clock.get_frame_counter()
+                            while clock.get_frame_counter() == frame and time.monotonic() < deadline:
+                                win.queue_draw()
+                                time.sleep(0.01)
+                                drain()
+                            self.assertGreater(clock.get_frame_counter(), frame)
                             return
                         time.sleep(0.01)
                     self.fail(
@@ -2089,6 +2125,15 @@ class UiSmokeTests(unittest.TestCase):
                             self.assertEqual(win.focus_split.get_orientation(), Gtk.Orientation.VERTICAL)
                         h_adj = win.focus_scroll.get_hadjustment()
                         self.assertLessEqual(h_adj.get_upper(), h_adj.get_page_size() + 1)
+                        page = win.focus_dashboard_box.get_parent()
+                        self.assertLessEqual(page.get_allocated_width(), 1080)
+                        self.assertGreaterEqual(page.get_allocated_width(), min(width, 1080) - 40)
+                        if compact:
+                            self.assertGreater(win.more_nav.get_allocated_width(), 1)
+                            win.notebook.set_current_page(5)
+                            self.assertTrue(win.more_nav.get_style_context().has_class('fd-current'))
+                            win.notebook.set_current_page(0)
+                            self.assertFalse(win.more_nav.get_style_context().has_class('fd-current'))
 
                 # Goals shows weekly progress, remaining target, and next linked task
                 win.notebook.set_current_page(5)

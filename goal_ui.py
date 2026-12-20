@@ -2,12 +2,56 @@
 import datetime as dt
 import time
 
-from gi.repository import Gdk, Gtk, Pango
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 import goals
 import worklog
 from core import format_duration
 from date_time_ui import DatePicker, TimePicker
+
+
+def on_layout(widget, apply):
+    """Change child layout after GTK finishes allocating the current frame."""
+    pending = None
+
+    def update():
+        nonlocal pending
+        pending = None
+        apply(widget, widget.get_allocated_width())
+        return GLib.SOURCE_REMOVE
+
+    def schedule(*_):
+        nonlocal pending
+        if pending is None:
+            pending = GLib.idle_add(update)
+
+    def cancel(*_):
+        nonlocal pending
+        if pending is not None:
+            GLib.source_remove(pending)
+            pending = None
+
+    widget.connect('size-allocate', schedule)
+    widget.connect('destroy', cancel)
+
+
+class PageContent(Gtk.Box):
+    """Center wide pages without making the gutters part of GTK's minimum width."""
+    MAX_WIDTH = 1080
+
+    def __init__(self, spacing=12):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
+        self.set_border_width(18)
+
+    def do_get_preferred_height_for_width(self, width):
+        return Gtk.Box.do_get_preferred_height_for_width(self, min(width, self.MAX_WIDTH))
+
+    def do_size_allocate(self, allocation):
+        if allocation.width > self.MAX_WIDTH:
+            allocation = allocation.copy()
+            allocation.x += (allocation.width - self.MAX_WIDTH) // 2
+            allocation.width = self.MAX_WIDTH
+        Gtk.Box.do_size_allocate(self, allocation)
 
 
 def wrap_dialog_content(dialog, widget, max_height=580):
@@ -54,7 +98,7 @@ def label(text, style='fd-muted'):
 
 
 def button(text, callback, style='fd-plain'):
-    widget = Gtk.Button(label=text)
+    widget = Gtk.Button(label=text, valign=Gtk.Align.CENTER)
     widget.get_style_context().add_class(style)
     widget.connect('clicked', lambda *_: callback())
     return widget
@@ -62,7 +106,7 @@ def button(text, callback, style='fd-plain'):
 
 def action_menu(caption, actions, *, description):
     """A keyboard-accessible list of secondary actions that closes before opening dialogs."""
-    menu = Gtk.MenuButton(label=caption)
+    menu = Gtk.MenuButton(label=caption, valign=Gtk.Align.CENTER)
     menu.get_accessible().set_name(description)
     menu.set_tooltip_text(description)
     menu.get_style_context().add_class('fd-plain')
@@ -128,8 +172,7 @@ class GoalsPage(Gtk.ScrolledWindow):
         self.show_archived = False
         self.show_templates = False
         self.expanded = set()
-        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.box.set_border_width(18)
+        self.box = PageContent()
         self.add(self.box)
         self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
@@ -221,8 +264,8 @@ class GoalsPage(Gtk.ScrolledWindow):
             edit_btn.get_accessible().set_name(f"Edit goal {g['name']}")
             buttons.pack_end(edit_btn, False, False, 0)
         top.add(buttons)
-        top.connect('size-allocate', lambda w, a: w.set_orientation(
-            Gtk.Orientation.VERTICAL if a.width < 760 else Gtk.Orientation.HORIZONTAL))
+        on_layout(top, lambda w, width: w.set_orientation(
+            Gtk.Orientation.VERTICAL if width < 760 else Gtk.Orientation.HORIZONTAL))
         box.pack_start(top, False, False, 0)
         daily = g['period'] == 'daily'
         result_unit = 'result' if g['target'] == 1 else 'results'

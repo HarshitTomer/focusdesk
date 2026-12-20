@@ -161,7 +161,7 @@ Pattern: `GET /v1/{collection}` (`?id=` or `?after=`, 20/page, `next_after`), `P
 
 | Type | Behavior | External agent rule |
 | --- | --- | --- |
-| Classes, `fixed` blocks, `break` blocks, daily routine | Quietly reserve time in Day (classes include travel buffer). No timer. | Add `fixed` blocks only for real owner-authorized commitments. Do not overwrite user/manual entries. |
+| Classes, `fixed` blocks, `break` blocks, daily routine | Reserve time in Day. Classes include travel time. Fixed blocks can show a start reminder. No timer. | Add `fixed` blocks only for real owner-authorized commitments. Do not overwrite user/manual entries. |
 | Task reminders | Individual focus appointments on an existing task. Never start blocking or timers automatically via API. | Reuse one task per deliverable. Schedule when wanted; never infer `Done` from elapsed time. |
 | `Study suggestions · optional` | Collapsed on Focus, computed on demand. Books nothing and starts nothing. | Informational only. Do not fill every small gap or split research into repeated 10-minute tasks. |
 | Routine proposals | Stored as `pending` in `routine_proposals`. | Submission does not change `settings.json`. Wait for local approval in Day. Respect rejections. |
@@ -260,7 +260,7 @@ curl -sS --max-redirect 0 -X POST \
   "https://YOUR-HOST/v1/tasks/42/step"
 ```
 
-### Reserve a quiet fixed commitment (`day_access`)
+### Reserve a fixed commitment (`day_access`)
 
 ```bash
 curl -sS --max-redirect 0 -X POST \

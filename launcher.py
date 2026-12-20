@@ -104,6 +104,7 @@ def open_palette_dialog(
 
     scroll = Gtk.ScrolledWindow()
     scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    scroll.get_style_context().add_class('fd-palette-frame')
     scroll.set_min_content_height(280)
     listbox = Gtk.ListBox()
     listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)

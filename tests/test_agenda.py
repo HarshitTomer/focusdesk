@@ -45,6 +45,33 @@ class AgendaDataTests(unittest.TestCase):
             self.db.set_trace_callback(None)
         return result, queries
 
+    def test_empty_routine_respects_planning_hours(self):
+        for hour, minute, outside in [(7, 59, True), (8, 0, False), (21, 59, False), (22, 0, True)]:
+            now = self.now.replace(hour=hour, minute=minute)
+            view = dict(day=self.day, now=now, rows=[])
+            snap = agenda.snapshot_from_view(view, cfg={'routine': {}})
+            self.assertEqual(snap['outside_planning_hours'], outside)
+            self.assertEqual(snap['open_until'] is None, outside)
+
+    def test_plan_choices_exclude_study_work_and_pairs(self):
+        cid = academics.save_course(self.db, 'Algorithms')
+        real = self._task(course_id=cid)
+        worklog.create(self.db, 'Study', 'research', source='study', course_id=cid)
+        pair = self._task('Study pair', course_id=cid)
+        self.db.execute('INSERT INTO study_days(work_id,pair,day,routine,planned,deadline) VALUES(?,?,?,?,?,?)',
+                        (pair, 'A', self.day.isoformat(), 'Focusdesk', 1, 2))
+        self.assertEqual([w['id'] for w in agenda.plan_task_choices(self.db)], [real])
+
+    def test_overview_skips_graded_done_and_undated(self):
+        cid = academics.save_course(self.db, 'Algorithms')
+        day = self.day.isoformat()
+        academics.save_assessment(self.db, cid, 'Undated')
+        academics.save_assessment(self.db, cid, 'Graded', due_day=day, score=0)
+        done = academics.save_assessment(self.db, cid, 'Finished', due_day=day)
+        worklog.update(self.db, academics.create_prep_task(self.db, done), outcome='Done')
+        expected = academics.save_assessment(self.db, cid, 'Next', due_day=day)
+        self.assertEqual(academics.next_class_overview(self.db, self.now)['relevant_assessment']['id'], expected)
+
     def test_hard_boundaries_are_half_open(self):
         minute = dt.timedelta(minutes=1)
         event = dict(start=self.now - minute, end=self.now + 30 * minute)
@@ -52,6 +79,7 @@ class AgendaDataTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 row = dict(kind=kind, start=self.now - minute, end=self.now + minute)
                 view = dict(rows=[row])
+                self.assertEqual(agenda.booking_window(event, self.now, view=view), (0, 'Blocked by ' + kind))
                 self.assertEqual(agenda.remaining_booking_minutes(event, self.now, view=view), 0)
                 self.assertEqual(agenda.remaining_booking_minutes(event, row['end'], view=view), 29)
 

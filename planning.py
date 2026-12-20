@@ -141,7 +141,7 @@ def _pending_appointments_by_day(db, first_day, last_day, default_minutes):
             LEFT JOIN study_days d ON d.work_id=a.work_id
             LEFT JOIN courses c ON c.id=w.course_id
             WHERE coalesce(c.archived,0)=0 AND a.decision IN {worklog.PENDING_SQL}
-              AND w.archived=0 AND w.outcome != 'Done'
+              AND w.archived=0 AND w.outcome != 'Done' AND coalesce(trim(w.waiting_on), '')=''
               AND coalesce(nullif(a.due, 0), a.planned) >= ?
               AND coalesce(nullif(a.due, 0), a.planned) < ?""",
         (*worklog.PENDING_DECISIONS, start_ts - MAX_FOCUS_MINUTES*60, end_ts),

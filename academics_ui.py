@@ -10,7 +10,7 @@ import academics
 import agenda
 import core
 import goal_ui
-from goal_ui import action_menu, wrap_dialog_content
+from goal_ui import action_menu, button, wrap_dialog_content
 import goals
 import worklog
 from core import format_duration
@@ -36,13 +36,6 @@ def label(text, style='fd-muted', max_chars=None):
     return widget
 
 
-def button(text, callback, style='fd-plain'):
-    widget = Gtk.Button(label=text)
-    widget.get_style_context().add_class(style)
-    widget.connect('clicked', lambda *_: callback())
-    return widget
-
-
 def starting(app, event):
     return bool(event and getattr(app, 'is_starting_key', lambda key: False)(agenda.event_key(event)))
 
@@ -53,7 +46,7 @@ def review_booking(win, row):
     appt = event['appointment']
     now = dt.datetime.now()
     view = agenda.day_view(win.app.db, event['start'].date(), win.app.cfg, now, win.app.state)
-    mins = agenda.remaining_booking_minutes(event, now, view=view)
+    mins, reason = agenda.booking_window(event, now, view=view)
     current = event['start'] <= now < event['until']
     dialog = Gtk.Dialog(title='Review booking', transient_for=win, modal=True)
     body = dialog.get_content_area()
@@ -62,7 +55,7 @@ def review_booking(win, row):
     body.add(label(row['title'], 'fd-section', 40))
     body.add(label(f"{row['start_text']}–{row['end_text']} · Reminder {appt['decision']}"))
     if current and not mins:
-        body.add(label('Under 1 min left'))
+        body.add(label(reason))
     dialog.add_button('Close', Gtk.ResponseType.CANCEL)
     if not row.get('continued'):
         if starting(win.app, event):
@@ -216,8 +209,7 @@ class TimetablePage(Gtk.ScrolledWindow):
         self._focus_target = None
         self._undo_mark = None
         self.view_mode = 'grid'
-        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.box.set_border_width(18)
+        self.box = goal_ui.PageContent()
         self.add(self.box)
         self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
@@ -466,7 +458,8 @@ class TimetablePage(Gtk.ScrolledWindow):
         grid.attach(corner, 0, 0, 1, 1)
 
         for day_idx, day_obj in enumerate(days):
-            hdr = Gtk.Label(label=day_obj.strftime('%a %d %b'), xalign=0.5)
+            hdr = Gtk.Label(label=day_obj.strftime('%a %d'), xalign=0.5)
+            hdr.set_tooltip_text(day_obj.strftime('%A %d %B'))
             hdr_box = Gtk.Box()
             hdr_box.set_hexpand(True)
             hdr_box.get_style_context().add_class('fd-day')
@@ -1014,8 +1007,7 @@ class CoursesPage(Gtk.ScrolledWindow):
         self.expanded_topics = set()
         self.expanded_assessments = set()
         self.course_cards = {}
-        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.box.set_border_width(18)
+        self.box = goal_ui.PageContent()
         self.add(self.box)
         self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
@@ -1124,8 +1116,8 @@ class CoursesPage(Gtk.ScrolledWindow):
                 study_btn.get_accessible().set_name(f"{c['short']} · {step} · {mins} min")
                 buttons.pack_end(study_btn, False, False, 0)
         top.add(buttons)
-        top.connect('size-allocate', lambda w, a: w.set_orientation(
-            Gtk.Orientation.VERTICAL if a.width < 760 else Gtk.Orientation.HORIZONTAL))
+        goal_ui.on_layout(top, lambda w, width: w.set_orientation(
+            Gtk.Orientation.VERTICAL if width < 760 else Gtk.Orientation.HORIZONTAL))
         card.pack_start(top, False, False, 0)
 
         meta = [m for m in (c['instructor'], c['room'], c['term']) if m]
@@ -1640,8 +1632,7 @@ class TasksPage(Gtk.ScrolledWindow):
         self._syncing_filters = False
         self._filters = None
 
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        content.set_border_width(18)
+        content = goal_ui.PageContent(spacing=10)
 
         # Persistent header and view bar so focus, menus and scroll survive refreshes.
         header = Gtk.Box(spacing=8)
@@ -2438,8 +2429,7 @@ class TasksPage(Gtk.ScrolledWindow):
         # Secondary actions menu + at most one primary next action.
         more = []
         appt = (event or {}).get('appointment')
-        block = (event or {}).get('block')
-        movable = row_data['kind'] == 'focus' and bool(block or (appt and '/' not in appt['key']))
+        movable = row_data.get('movable', False)
         primary_btn = None
 
         if group == 'active':
@@ -2447,7 +2437,7 @@ class TasksPage(Gtk.ScrolledWindow):
         elif group == 'reserved_now':
             mins = row_data['remaining_minutes']
             if not mins:
-                txt.add(label('Under 1 min left'))
+                txt.add(label(row_data['booking_reason']))
             if row_data.get('needs_review') and not row_data['continued']:
                 primary_btn = button('Review', lambda rd=row_data: self._review_occurrence(rd), 'fd-pill-active')
             elif row_data['can_start'] and not self.app.state and mins >= 1:
@@ -2781,7 +2771,7 @@ class TasksPage(Gtk.ScrolledWindow):
                         booked['event'], booked['day'], minutes=mins), 'fd-pill-active'))
                 elif booked and booked['movable']:
                     if booked['timing'] == 'current' and not booked['remaining_minutes']:
-                        txt.add(label('Under 1 min left'))
+                        txt.add(label(booked['booking_reason']))
                     row.add(button('Move…', lambda: self._move_event(booked['event'], booked['day']), 'fd-pill'))
                 else:
                     row.add(button('Open Day', lambda: self._open_day(rem_dt.date()), 'fd-mini'))

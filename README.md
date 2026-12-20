@@ -2,11 +2,13 @@
 
 Plan one result, protect time for it, and record what changed. Focusdesk connects a COSMIC panel timer, browser and app restrictions, recurring reminders, and a local work log. It runs offline. Opening a pinned web link uses your browser as usual.
 
-**[Daily guide — what to create and when](docs/daily-use.md)** · On **Focus**, press **Ctrl+N**, type a result and press **Enter**. Start it with **Ctrl+Enter** or choose **Set reminder**. The dashboard footer also has a **Quick guide**.
+**[Quick start · Your first session](docs/quick-start.md)** · [Daily guide](docs/daily-use.md)
+
+Open **Focus**, type a task, choose a duration and press **Enter** to start. For an existing booking, click **Start** on its card.
 
 **Set up your day** in **Day → Daily routine**. Set wake-up, bedtime and optional breaks once. Use **Sat & Sun** or **Only [date]** for a different schedule. The routine leaves room for sleep, meals and personal time in Day, Next Up and Study plan. It creates no tasks or completion prompts. Saving your first routine replaces the default planning hours and imports your existing lunch and snack times.
 
-Open **Day** with **Alt+0** to see classes, meals, commitments, reminders and recorded focus in time order. Choose **+ Plan** in a gap to schedule a task, or **+ Plan time** for a custom time. Daily CP practice can remind you to start. Fixed commitments and breaks quietly reserve time. Use **•••** on a routine to change one day, skip it or adjust future days.
+Open **Day** with **Alt+0** to see classes, meals, commitments, reminders and recorded focus in time order. Choose **+ Plan** in a gap to schedule a task, or **+ Plan time** for a custom time. Daily CP practice can remind you to start. Fixed commitments show a reminder at the start. Breaks reserve time quietly. Use **•••** on a routine to change one day, skip it or adjust future days.
 
 Earlier layout previews include the [start screen](docs/previews/ready.png), [active timer](docs/previews/focus.png), [long-term goals](docs/previews/goals.png), [app controls](docs/previews/rules.png), [reminder](docs/previews/popup.png) and [blocked tab](docs/previews/blocked.png) with sample data.
 
@@ -64,7 +66,7 @@ Expand **Next Up** to see up to three ready items. Drag a row by its handle to r
 
 The panel dot is green during focus, amber while paused and blue during breaks. If your panel hides the countdown label, open the menu to see the time or enable **Floating timer during focus and breaks**. The floating bar shows the task and remaining time. Click the time to open Focusdesk, use Pause or Resume to control focus, end a break with **End break**, or click × to hide the bar.
 
-The centered start card shows your task, next step, duration and mode. Click its action or **×** to dismiss it. On Wayland, the current app keeps keyboard focus until you focus the prompt. Disable **Centered focus transitions** in Rules to use compact notices.
+The centered start card shows your task, next step, duration and mode. Click its action or **×** to dismiss it. On Wayland, the current app keeps keyboard focus until you focus the prompt. Due reminders, class alerts and fixed commitments fill one screen with a brief fade. Turn off **Full-screen reminders and centered timer alerts** in Rules for compact notices. The fade respects the desktop animation setting.
 
 1. In **Focus**, name a result such as “Save a comparison plot.” Optionally add a first action such as “Load run 12.” Click **Research** or **Closed work** on the card. Focusdesk remembers the mode you chose. Choose **10** for a one-shot timer, **25**, **60**, or enter 1–360 minutes beside **min**. **Options ▾** contains longer presets, the saved default, break length and linked goal. Leave the title blank for **Start untitled**.
 2. Click **Set reminder** and choose a preset, or pick a date and type or select a time. Open the same dialog to reschedule or clear it. Reminders and deadlines use the same calendar and time controls, with **Clear** available for optional fields. Manage pinned files, folders and links in **Tasks → ••• → Edit task**. Enable **Open workspace on manual start** there to open them with the timer.

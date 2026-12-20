@@ -75,6 +75,8 @@ class FocusDashboardUiTests(unittest.TestCase):
                 self.guard_end[0] = 0
             return {'end': self.guard_end[0], 'domains': ['blocked.invalid'] if self.guard_end[0] else []}
 
+        # Initialize lazy GUI bindings before patching them so cleanup restores the real overlay.
+        desk._ensure_gui()
         p_time = patch('time.time', lambda: self.wall[0])
         p_lock = patch.object(desk, 'locked', lambda: False)
         p_ov = patch.object(desk, 'overlay', lambda *_a, **_k: None)
@@ -120,6 +122,56 @@ class FocusDashboardUiTests(unittest.TestCase):
     def _book(self, title, offset=0, minutes=60):
         wid = worklog.create(self.app.db, title, 'research')
         return worklog.book(self.app.db, wid, int(self.wall[0]) + offset, False, minutes=minutes)
+
+    def test_recurring_move_hidden_and_reschedule_guarded(self):
+        self._at(9, 40)
+        slot = dict(core.BASE['schedule'][0], days=[self.now.weekday()])
+        self.app.cfg['schedule'] = [slot]
+        win = self._window()
+        for materialized in (False, True):
+            if materialized:
+                self.app.prepare_slot(self.app.slot_key(self.now.date(), slot), slot)
+                win._refresh_today_card()
+            row = win._focus_dashboard['due_rows'][0]
+            self.assertFalse(row['movable'])
+            self.assertNotIn('Move…', _buttons(win.focus_booking_box))
+            with patch.object(win.day_page, '_stale') as stale, patch.object(win, '_reminder_dialog') as dlg:
+                win.day_page.reschedule(row['event'])
+                stale.assert_called_once()
+                dlg.assert_not_called()
+
+    def test_launcher_continuation_opens_owner_and_future_can_start(self):
+        import launcher_data
+        self._at(0, 10)
+        night = self._book('Overnight', -1800, 50)
+        future = self._book('Tomorrow', 86400, 25)
+        win = self._window()
+        items = {i.get('reminder_key'): i for i in launcher_data.palette_items(
+            self.app.db, cfg=self.app.cfg, now=self.now)}
+        self.assertEqual(items[night]['enter_hint'], 'open original day')
+        owner = self.now.date() - dt.timedelta(days=1)
+        event = next(e for e in agenda.day_events(self.app.db, owner, self.app.cfg, self.now)
+                     if e['kind'] == 'focus' and agenda.event_key(e) == night)
+        self.assertEqual(self.app.act_on_event(event, owner, 'requested'), (False, 'wrong_day'))
+        with patch.object(win.day_page, '_jump_to_day') as jump, patch.object(self.app, 'start', return_value=True) as start:
+            win._start_palette_booking(items[night])
+            jump.assert_called_once_with(self.now.date() - dt.timedelta(days=1))
+            start.assert_not_called()
+            win._start_palette_booking(items[future])
+            self.assertEqual(start.call_args.args[0]['appointment'], future)
+
+    def test_blocked_booking_explains_conflict_on_focus_and_launcher(self):
+        import launcher_data
+        self._at(11, 5)
+        key = self._book('Reading', -300, 60)
+        agenda.save_block(self.app.db, self.now.date(), 'Lunch', '11:00', 30, 'fixed')
+        win = self._window()
+        item = next(i for i in launcher_data.palette_items(self.app.db, cfg=self.app.cfg, now=self.now)
+                    if i.get('reminder_key') == key)
+        self.assertEqual(item['enter_hint'], 'Blocked by Lunch')
+        text = ' '.join(_labels(win.focus_booking_box))
+        self.assertIn('Blocked by Lunch', text)
+        self.assertNotIn('Under 1 min', text)
 
     def test_class_clamps_all_booking_actions_and_live_guard(self):
         self._at(9, 16)
@@ -522,6 +574,7 @@ class FocusDashboardUiTests(unittest.TestCase):
             _drain()
             self.assertEqual(self.app.state.get('phase'), 'break')
             self.assertTrue(win.break_box.get_visible())
+            self.assertFalse(win.focus_tools.get_visible())
             self.assertTrue(win.end_break_btn.get_visible())
             self.assertTrue(win.continue_btn.get_visible())
 

@@ -910,9 +910,6 @@ class App:
         task = overrides.get('task', slot.get('task', self.cfg['task']))
         task = task.strip() or 'Focus session'
         if profile == 'closed' and not self._closed_ready():
-            if requested:
-                worklog.decide(self.db, requested, 'offered')
-                self.refresh_dashboard()
             self._set_protection_alert()
             overlay(
                 'Closed work needs setup',
@@ -959,7 +956,6 @@ class App:
                 while self.db.execute('SELECT 1 FROM sessions WHERE start=?', (now,)).fetchone():
                     now += 1
                 wid = work_id
-                switch_state = self.state.copy() if switching is not None else None
                 try:
                     with self.db:
                         if not wid:
@@ -1012,10 +1008,6 @@ class App:
                             "INSERT INTO sessions(start, finish, task, profile, planned_minutes, work_id, status) VALUES(?,?,?,?,?,?,'active')",
                             (now, reply['end'], task, profile, planned, wid),
                         )
-                except sqlite3.Error:
-                    if switch_state:
-                        self.state = switch_state
-                    raise
                 except RuntimeError as exc:
                     if str(exc) == 'booking_changed':
                         try:
@@ -1028,6 +1020,8 @@ class App:
                             overlay('Booking changed', 'This booking changed before starting. Review the new time.')
                         return False
                     raise
+                if switching is not None:
+                    self._finish_pause(now)
                 self.recent_finish = None
                 if self.window:
                     self.window.preserve_ready_form(overrides.get('from_form'))
@@ -1147,11 +1141,17 @@ class App:
         return True
 
     def _close_pause(self, now):
-        paused = self.state.pop('paused_at', None)
+        paused = self.state.get('paused_at')
         if paused is None:
             return
         self.db.execute('UPDATE focus_pauses SET resumed=? WHERE session=? AND paused=?',
                         (now, self.state['start'], paused))
+
+    def _finish_pause(self, now):
+        # Apply UI and clock changes only after the pause record commits.
+        paused = self.state.pop('paused_at', None)
+        if paused is None:
+            return
         self.state['clock_start'] = self.state.get('clock_start', self.state['start']) + now - paused
         if self.intervention:
             self.intervention.destroy()
@@ -1176,6 +1176,7 @@ class App:
         with self.db:
             self._close_pause(now)
             self.db.execute('UPDATE sessions SET finish=? WHERE start=?', (reply['end'], self.state['start']))
+        self._finish_pause(now)
         self.state.update(phase='focus', end=reply['end'], domains=reply['domains'], heartbeat=now)
         self.guard_ok = True
         self._protection_alert_until = 0
@@ -1222,6 +1223,7 @@ class App:
                 self._close_pause(now)
                 self.db.execute('UPDATE sessions SET finish=max(start,?), status=? WHERE start=?',
                                 (now, status, self.state['start']))
+            self._finish_pause(now)
         return True
 
     def finish_early(self, *, take_break=False):
@@ -1752,30 +1754,26 @@ class App:
         return worklog.appointment(self.db, key)
 
     def schedule_action(self, key, action, slot=None, *, minutes=None):
+        """True means a decision committed or a start was accepted for asynchronous processing."""
         if action == 'requested' and key in self._starting_keys:
-            return
+            return False
         appt = self.prepare_slot(key, slot) if slot else worklog.appointment(self.db, key)
         if not appt or appt['decision'] not in worklog.PENDING_DECISIONS:
-            return
+            return False
         if action == 'requested' and (self.state.get('phase') in ('focus', 'paused') or self.starting):
-            return
+            return False
         if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= MAX_FOCUS_MINUTES):
-            return
+            return False
         item = worklog.get(self.db, appt['work_id'])
         if not item or item['archived'] or item['waiting_on'] or item['outcome'] == 'Done':
-            return
+            return False
         if action == 'requested' and item['course_id'] and (
                 academics.get_course(self.db, item['course_id']) or {}).get('archived'):
             worklog.decide_if(self.db, key, 'cancelled',
                               expected_decision=appt['decision'], expected_due=appt['due'])
             self.refresh_dashboard()
-            return
+            return False
         self._reminder_until = 0
-        if action == 'snoozed':
-            worklog.decide_if(self.db, key, action, expected_decision=appt['decision'],
-                              expected_due=appt['due'], due=int(time.time()) + 600)
-            self.refresh_dashboard()
-            return
         if action == 'requested':
             # Keep the appointment pending until guard acquisition and DB commit succeed.
             # Track in-memory starting state to prevent double starts or scheduler replay.
@@ -1789,9 +1787,12 @@ class App:
             if not started:
                 self._starting_keys.discard(key)
             self.refresh_dashboard()
-            return
-        worklog.decide_if(self.db, key, action, expected_decision=appt['decision'], expected_due=appt['due'])
+            return bool(started)
+        due = int(time.time()) + 600 if action == 'snoozed' else None
+        changed = worklog.decide_if(self.db, key, action, expected_decision=appt['decision'],
+                                    expected_due=appt['due'], due=due)
         self.refresh_dashboard()
+        return changed
 
     def act_on_event(self, event, day, action, *, require_same_day=False, allow_review=False,
                      replace_break=False, minutes=None):
@@ -1827,9 +1828,11 @@ class App:
         key = agenda.event_key(live)
         self._acting_keys.add(key)
         try:
-            self.schedule_action(key, action, live.get('slot'), minutes=minutes)
+            accepted = self.schedule_action(key, action, live.get('slot'), minutes=minutes)
         finally:
             self._acting_keys.discard(key)
+        if not accepted:
+            return False, 'start_failed' if action == 'requested' else 'stale'
         return True, None
 
     def _offer_is_current(self, shown, item):
@@ -1859,7 +1862,7 @@ class App:
             for slot in slots
         )
 
-    def _offer(self, appt, title, duration=45, *, group_size=1):
+    def _offer(self, appt, title, duration=45, *, group_size=1, preview=False):
         key = appt['key']
         item = worklog.get(self.db, appt['work_id'])
         message = item['task']
@@ -1902,7 +1905,8 @@ class App:
         ])
         task, _, step = message.partition('\n')
         overlay(title, task, actions, duration, detail=f'{profile}  ·  {mode}',
-                center=self.focus_overlays, step=step)
+                center=self.focus_overlays, step=step,
+                fullscreen=self.focus_overlays and not preview)
 
     def _class_occurrence_is_current(self, occ):
         if time.time() >= occ['end_ts']:
@@ -1920,6 +1924,29 @@ class App:
             and not c.get('attendance_status')
             for c in matches_now
         )
+
+    def _fixed_reminder(self, now):
+        # Only announce the start minute. Never replay a backlog on wake or restart.
+        due = [b for b in agenda.blocks_on(self.db, now.date())
+               if b['kind'] == 'fixed' and b['clock'] == now.strftime('%H:%M')]
+        if not due:
+            return
+        fresh = []
+        with self.db:
+            for block in due:
+                key = f"fixed:{now.date()}:{block['id']}"
+                if self.db.execute('INSERT OR IGNORE INTO slots VALUES(?)', (key,)).rowcount:
+                    fresh.append(block)
+        if not fresh:
+            return
+        start = agenda.at(now.date(), fresh[0]['clock'])
+        end = start + dt.timedelta(minutes=fresh[0]['minutes'])
+        detail = (f'{start:%H:%M}–{end:%H:%M}' if len(fresh) == 1
+                  else f'{len(fresh)} commitments starting at {start:%H:%M}')
+        self._reminder_until = now.timestamp() + 25
+        overlay('Fixed time', ' · '.join(b['title'] for b in fresh),
+                [('Got it', None), ('Open Day', self._show_day)], 25,
+                detail=detail, fullscreen=self.focus_overlays)
 
     def _class_reminder(self, now):
         block = academics.due_class_reminder(
@@ -1949,7 +1976,7 @@ class App:
                     ('Cancel today', cancel_if_current),
                 ],
                 25,
-                detail='Class timetable',
+                detail='Class timetable', fullscreen=self.focus_overlays,
             )
         else:
             overlay(
@@ -1957,7 +1984,7 @@ class App:
                 block['summary'],
                 [('Open Classes', self._show_classes)],
                 25,
-                detail=f"Classes {block['start_time']}–{block['end_time']}",
+                detail=f"Classes {block['start_time']}–{block['end_time']}", fullscreen=self.focus_overlays,
             )
 
     def _slots_on(self, day, now):
@@ -2006,12 +2033,16 @@ class App:
         routine = self.cfg.get('routine')
         quiet = routines.quiet_at(routine, now)
         meal = not routine and any(start <= now.time() < end for _, start, end in academics.meal_windows(self.cfg.get('meals')))
+        reserved = agenda.quiet_at(self.db, now, routine)
         allow_prompts = stamp >= self._protection_alert_until
         if allow_prompts and (not available or in_class_now or quiet) and stamp < self._reminder_until:
             dismiss_popup()
             self._reminder_until = 0
         if allow_prompts and available and not busy and not in_class_now and not quiet and stamp >= self._reminder_until:
-            self._class_reminder(now)
+            if reserved:
+                self._fixed_reminder(now)
+            if stamp >= self._reminder_until:
+                self._class_reminder(now)
 
         pending = worklog.rows(self.db, """SELECT * FROM appointments WHERE
             decision IN ('planned','snoozed','missed') AND due<=?
@@ -2024,7 +2055,6 @@ class App:
         changed = False
         heads_up = []
         offers = []
-        reserved = agenda.quiet_at(self.db, now, routine)
         for appt in pending:
             key = appt['key']
             if key in self._starting_keys:
@@ -2131,7 +2161,7 @@ class App:
             title = ('Focus in two minutes' if not offers else
                      'Ready to start?' if stamp - first['due'] < 15 else 'Pick up this task?')
             self._reminder_until = stamp + 45
-            self._offer(first, title, group_size=len(group))
+            self._offer(first, title, group_size=len(group), preview=not offers)
         if changed:
             self.refresh_dashboard()
 

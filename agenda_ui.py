@@ -14,7 +14,7 @@ import routines
 import worklog
 from academics_ui import action_menu, review_booking, short_minutes, starting
 from date_time_ui import DatePicker, TimePicker
-from goal_ui import button, label, wrap_dialog_content
+from goal_ui import PageContent, button, label, on_layout, wrap_dialog_content
 
 
 def stack(spacing=6):
@@ -36,12 +36,11 @@ def options(entries, selected):
     return combo
 
 
-class DayPage(Gtk.Box):
+class DayPage(PageContent):
     def __init__(self, win):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        super().__init__(spacing=8)
         self.win, self.app, self.db = win, win.app, win.app.db
         self.selected = None  # None follows the date through midnight.
-        self.set_border_width(16)
         nav = Gtk.Box(spacing=6)
         self.caption = compact('', 'fd-title')
         jump = Gtk.MenuButton()
@@ -87,10 +86,11 @@ class DayPage(Gtk.Box):
         for control in (routine, overflow):
             control.set_no_show_all(True)
             nav.add(control)
-        def reflow(_, allocation):
-            routine.set_visible(allocation.width >= 760)
-            overflow.set_visible(allocation.width < 760)
-        self.connect('size-allocate', reflow)
+        def reflow(_, width):
+            routine.set_visible(width >= 760)
+            overflow.set_visible(width < 760)
+
+        on_layout(self, reflow)
         nav.add(button('+ Plan time', self.edit, 'suggested-action'))
         self.add(nav)
         self.suggestion = stack()
@@ -408,7 +408,7 @@ class DayPage(Gtk.Box):
             if row_data.get('goal_name'):
                 meta.append('Goal · ' + row_data['goal_name'])
             if current and not row_data.get('remaining_minutes'):
-                meta.append('Under 1 min left')
+                meta.append(row_data['booking_reason'])
             if starting(self.app, event):
                 row.add(Gtk.Button(label='Starting…', sensitive=False))
             elif row_data['needs_review'] and not row_data['continued']:
@@ -491,7 +491,7 @@ class DayPage(Gtk.Box):
             self.selected = None if target_day == dt.date.today() else target_day
             self.refresh()
         live = self._live_event(event, now, day=target_day)
-        if not live:
+        if not agenda.can_move(live):
             self._stale()
             return
         options = agenda.move_options(self.db, self.app.cfg, self.app.state, live, now)
@@ -541,7 +541,7 @@ class DayPage(Gtk.Box):
         # The reminder may have changed while the menu or time chooser was open.
         target_day = day if day is not None else event['start'].date()
         live = self._live_event(event, dt.datetime.now(), day=target_day)
-        if not live:
+        if not agenda.can_move(live):
             self._stale('This booking changed. Review the new time.')
             return
         if live.get('block'):
@@ -586,7 +586,9 @@ class DayPage(Gtk.Box):
                 self.app.schedule_action(agenda.event_key(live), decision, live.get('slot'), minutes=minutes)
         if ok:
             return True
-        if reason == 'busy':
+        if reason == 'start_failed':
+            self.refresh()
+        elif reason == 'busy':
             self.refresh()
             self.win.feedback('Finish or pause first', 'A timer or queued start is already active.')
         elif reason == 'needs_review':

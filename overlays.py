@@ -14,17 +14,17 @@ def styled(widget, name):
 
 
 def make_button(text, fn, style_class=None):
-    btn = Gtk.Button(label=text)
+    btn = Gtk.Button(label=text, valign=Gtk.Align.CENTER)
     if style_class:
         btn.get_style_context().add_class(style_class)
     btn.connect('clicked', lambda _: fn())
     return btn
 
 
-def _place_overlay(w, *, center=False, transition=False, pill=False):
+def _place_overlay(w, *, center=False, transition=False, pill=False, fullscreen=False):
     """Layer shell positions surfaces on Wayland. Keep ordinary notices passive."""
     w.set_decorated(False)
-    w.set_resizable(False)
+    w.set_resizable(fullscreen)
     w.set_accept_focus(center)
     w.set_focus_on_map(transition)
     w.set_skip_taskbar_hint(True)
@@ -43,7 +43,11 @@ def _place_overlay(w, *, center=False, transition=False, pill=False):
         return
     Layer.init_for_window(w)
     Layer.set_layer(w, Layer.Layer.TOP if pill else Layer.Layer.OVERLAY)
-    if not center:
+    if fullscreen:
+        for edge in (Layer.Edge.TOP, Layer.Edge.RIGHT, Layer.Edge.BOTTOM, Layer.Edge.LEFT):
+            Layer.set_anchor(w, edge, True)
+        Layer.set_exclusive_zone(w, -1)
+    elif not center:
         Layer.set_anchor(w, Layer.Edge.TOP, True)
         Layer.set_margin(w, Layer.Edge.TOP, 12)
         if not pill:
