@@ -275,6 +275,56 @@ class DayPage(Gtk.Box):
                 row.destroy()
         return replacement
 
+    def review_occurrence(self, row_data):
+        """Open an anchored review dialog for one specific occurrence key (never the general log)."""
+        event = row_data.get('event')
+        appt = (event or {}).get('appointment')
+        if not event or not appt:
+            self._open_review()
+            return
+        decision = appt.get('decision', '')
+        status_text = 'Reminder held' if decision == 'held' else ('Reminder missed' if decision == 'missed' else 'Needs review')
+        secs_left = max(0, int(row_data.get('seconds_left') or 0))
+        mins_left = secs_left // 60
+        is_current = row_data.get('timing') == 'current' or row_data.get('is_current')
+        row_day = self.day
+        dialog = Gtk.Dialog(title='Review booking', transient_for=self.win, flags=Gtk.DialogFlags.MODAL)
+        dialog.add_button('Close', Gtk.ResponseType.CANCEL)
+        body = dialog.get_content_area()
+        body.set_spacing(10)
+        body.set_margin_start(16)
+        body.set_margin_end(16)
+        body.set_margin_top(14)
+        body.set_margin_bottom(10)
+        body.add(label(row_data['title'], 'fd-section'))
+        body.add(label(f"{row_data['start_text']}–{row_data['end_text']} · {status_text}", 'fd-muted'))
+        actions = Gtk.Box(spacing=8)
+        if is_current and mins_left >= 1 and not row_data.get('continued') and not self.app.state:
+            start_btn = button(f'Start remaining ({mins_left} min)', None, 'suggested-action')
+            def do_start(_b):
+                dialog.response(Gtk.ResponseType.CLOSE)
+                self.act(event, 'requested', day=row_day)
+            start_btn.connect('clicked', do_start)
+            actions.pack_start(start_btn, False, False, 0)
+        if row_data.get('movable') and not row_data.get('continued'):
+            move_btn = button('Move…', None)
+            def do_move(_b):
+                dialog.response(Gtk.ResponseType.CLOSE)
+                self.move(event, day=row_day)
+            move_btn.connect('clicked', do_move)
+            actions.pack_start(move_btn, False, False, 0)
+        if not row_data.get('continued'):
+            skip_btn = button('Skip occurrence', None)
+            def do_skip(_b):
+                dialog.response(Gtk.ResponseType.CLOSE)
+                self.act(event, 'skipped', day=row_day)
+            skip_btn.connect('clicked', do_skip)
+            actions.pack_start(skip_btn, False, False, 0)
+        body.add(actions)
+        dialog.show_all()
+        dialog.run()
+        dialog.destroy()
+
     def _open_review(self):
         self.win.notebook.set_current_page(0)
         if hasattr(self.win, 'log_expand'):
@@ -355,7 +405,11 @@ class DayPage(Gtk.Box):
             if not appt:
                 meta.append(row_data['mode_label'])
             elif row_data['needs_review']:
-                meta.append('In log' if appt['decision'] == 'held' else 'Missed')
+                meta.append('Reminder held' if appt['decision'] == 'held' else 'Reminder missed')
+                if current:
+                    meta.append('Not started')
+            elif row_data.get('timing') == 'elapsed':
+                meta.append('Not started')
             elif appt['decision'] == 'snoozed':
                 meta.append('Snoozed')
             meta.extend([f"{row_data['duration_minutes']} min",
@@ -363,7 +417,7 @@ class DayPage(Gtk.Box):
             if row_data.get('goal_name'):
                 meta.append('Goal · ' + row_data['goal_name'])
             if row_data['needs_review']:
-                row.add(button('Review', self._open_review, 'fd-mini'))
+                row.add(button('Review', lambda rd=row_data: self.review_occurrence(rd), 'fd-mini'))
             elif current and row_data['can_start']:
                 row.add(button(f"Start {row_data['duration_minutes']} min",
                                lambda: self.act(event, 'requested', day=row_day), 'fd-pill-active'))
@@ -383,7 +437,9 @@ class DayPage(Gtk.Box):
             text.add(label(details, 'fd-badge-warn' if row_data['conflict'] else 'fd-muted'))
         actions = []
         if row_data['continued'] and kind in ('focus', 'fixed', 'break'):
-            row.add(button('Previous day', lambda: self.navigate(-1), 'fd-mini'))
+            orig_day = (row_data.get('raw_start') or (start - dt.timedelta(days=1))).date()
+            offset = (orig_day - self.day).days
+            row.add(button('Open original day', lambda o=offset: self.navigate(o), 'fd-mini'))
         if start.date() >= now.date() and not row_data['continued']:
             movable = bool(row_data.get('movable'))
             has_primary_move = bool(kind == 'focus' and not row_data['needs_review'] and not current and movable)

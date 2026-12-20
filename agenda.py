@@ -997,8 +997,10 @@ def today_tasks_view(db, day, cfg, now=None, state=None, *, query='', course_id=
         return item
 
     active = []
+    reserved_now = []
     attention = []
     scheduled = []
+    not_started = []
     earlier = []
     active_or_scheduled_work_ids = set()
 
@@ -1013,6 +1015,7 @@ def today_tasks_view(db, day, cfg, now=None, state=None, *, query='', course_id=
         # Completed, archived and trashed work cannot appear as actionable items.
         if kind == 'focus' and work and (work.get('archived') or work.get('trashed_at') or work.get('outcome') == 'Done'):
             continue
+        timing = pr.get('timing')
         if kind == 'live':
             row_key = f"live:{event.get('session_start') or 'current'}"
             group = 'active'
@@ -1023,17 +1026,25 @@ def today_tasks_view(db, day, cfg, now=None, state=None, *, query='', course_id=
             group = 'earlier'
         else:
             row_key = f"event:{pr['id']}"
-            if pr['needs_review']:
+            raw_s = pr.get('raw_start', pr['start'])
+            is_cur = (timing == 'current') if timing else (raw_s <= now < pr.get('until', pr['end']))
+            is_elapsed = (timing == 'elapsed') if timing else (pr.get('until', pr['end']) <= now)
+            if is_cur:
+                # Current bookings stay pinned in reserved_now even when held/missed.
+                group = 'reserved_now'
+                if wid is not None:
+                    active_or_scheduled_work_ids.add(wid)
+            elif pr['needs_review']:
                 group = 'attention'
                 if wid is not None:
                     active_or_scheduled_work_ids.add(wid)
-            elif pr['end'] > now:
+            elif not is_elapsed:
                 group = 'scheduled'
                 if wid is not None:
                     active_or_scheduled_work_ids.add(wid)
             else:
-                group = 'earlier'
-        is_future = bool(kind == 'focus' and pr['start'] > now and not pr['continued'])
+                group = 'not_started'
+        is_future = bool(kind == 'focus' and pr.get('raw_start', pr['start']) > now and not pr['continued'])
         row = dict(
             pr,
             key=row_key,
@@ -1052,10 +1063,14 @@ def today_tasks_view(db, day, cfg, now=None, state=None, *, query='', course_id=
         )
         if group == 'active':
             active.append(row)
+        elif group == 'reserved_now':
+            reserved_now.append(row)
         elif group == 'attention':
             attention.append(row)
         elif group == 'scheduled':
             scheduled.append(row)
+        elif group == 'not_started':
+            not_started.append(row)
         else:
             earlier.append(row)
 
@@ -1141,11 +1156,15 @@ def today_tasks_view(db, day, cfg, now=None, state=None, *, query='', course_id=
             return False
         return _task_matches_query(row, query_cf, task_id_query)
 
+    total_reserved_before_filter = len(reserved_now)
     active = sorted((r for r in active if keep(r)), key=lambda r: (r['start'], r['key']))
+    reserved_now = sorted((r for r in reserved_now if keep(r)), key=lambda r: (r.get('raw_start', r['start']), r['key']))
     attention = sorted((r for r in attention if keep(r)), key=lambda r: (r['start'], r['key']))
     scheduled = sorted((r for r in scheduled if keep(r)), key=lambda r: (r['start'], r['key']))
     due_today = sorted((r for r in due_today if keep(r)), key=lambda r: (r['effective_due'], r['work_id']))
+    not_started = sorted((r for r in not_started if keep(r)), key=lambda r: (r['start'], r['key']))
     earlier = sorted((r for r in earlier if keep(r)), key=lambda r: (r['start'], r['key']))
+    hidden_current_count = max(0, total_reserved_before_filter - len(reserved_now))
 
     overdue_count = 0
     for item in overdue_candidates:
@@ -1156,21 +1175,27 @@ def today_tasks_view(db, day, cfg, now=None, state=None, *, query='', course_id=
 
     counts = dict(
         active=len(active),
+        reserved_now=len(reserved_now),
         attention=len(attention),
         scheduled=len(scheduled),
         due_today=len(due_today),
+        not_started=len(not_started),
         earlier=len(earlier),
-        main_total=len(active) + len(attention) + len(scheduled) + len(due_today),
-        total=len(active) + len(attention) + len(scheduled) + len(due_today) + len(earlier),
+        hidden_current_count=hidden_current_count,
+        main_total=len(active) + len(reserved_now) + len(attention) + len(scheduled) + len(due_today),
+        total=len(active) + len(reserved_now) + len(attention) + len(scheduled) + len(due_today) + len(not_started) + len(earlier),
     )
     return dict(
         day=day,
         now=now,
         active=active,
+        reserved_now=reserved_now,
         attention=attention,
         scheduled=scheduled,
         due_today=due_today,
+        not_started=not_started,
         earlier=earlier,
+        hidden_current_count=hidden_current_count,
         counts=counts,
         overdue_count=overdue_count,
         totals=view['totals'],

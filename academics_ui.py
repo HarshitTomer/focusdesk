@@ -1583,6 +1583,7 @@ class TasksPage(Gtk.ScrolledWindow):
         self.filter_status = 'today'
         self._page_limit = 40
         self._earlier_expanded = False
+        self._not_started_expanded = False
         self._previous_view = None
         self._rendered_tasks = None
         self._rendered_mode = None
@@ -1653,8 +1654,25 @@ class TasksPage(Gtk.ScrolledWindow):
         filter_bar.pack_end(self.course_filter, False, False, 0)
         content.add(filter_bar)
 
+        self.hidden_current_bar = Gtk.Box(spacing=8)
+        self.hidden_current_bar.get_style_context().add_class('fd-focus-alert')
+        self.hidden_current_bar.set_no_show_all(True)
+        self.hidden_current_label = label('', 'fd-goal-line')
+        self.hidden_current_bar.pack_start(self.hidden_current_label, True, True, 0)
+        clear_hidden_btn = button('Clear filters', self._clear_filters, 'fd-mini')
+        self.hidden_current_bar.pack_end(clear_hidden_btn, False, False, 0)
+        content.add(self.hidden_current_bar)
+
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         content.add(self.box)
+
+        self.not_started_expander = Gtk.Expander(label='Not started · 0')
+        self.not_started_expander.set_expanded(False)
+        self.not_started_expander.set_no_show_all(True)
+        self.not_started_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.not_started_expander.add(self.not_started_box)
+        self.not_started_expander.connect('notify::expanded', self._on_not_started_toggled)
+        content.add(self.not_started_expander)
 
         self.earlier_expander = Gtk.Expander(label='Earlier today · 0')
         self.earlier_expander.set_expanded(False)
@@ -1688,6 +1706,10 @@ class TasksPage(Gtk.ScrolledWindow):
         self._today_rows = {}
         self._previous_view = None
         self._earlier_expanded = False
+        self._not_started_expanded = False
+        self.not_started_expander.set_expanded(False)
+        self.not_started_expander.hide()
+        self.hidden_current_bar.hide()
         self.earlier_expander.set_expanded(False)
 
     def _on_search_changed(self, *_):
@@ -1702,6 +1724,12 @@ class TasksPage(Gtk.ScrolledWindow):
         expanded = widget.get_expanded()
         if expanded != self._earlier_expanded:
             self._earlier_expanded = expanded
+            self.refresh()
+
+    def _on_not_started_toggled(self, widget, *_):
+        expanded = widget.get_expanded()
+        if expanded != self._not_started_expanded:
+            self._not_started_expanded = expanded
             self.refresh()
 
     def _open_overdue(self):
@@ -1811,6 +1839,8 @@ class TasksPage(Gtk.ScrolledWindow):
         self._today_rows = {}
         for child in self.box.get_children():
             child.destroy()
+        for child in self.not_started_box.get_children():
+            child.destroy()
         for child in self.earlier_box.get_children():
             child.destroy()
 
@@ -1835,6 +1865,8 @@ class TasksPage(Gtk.ScrolledWindow):
             self._clear_box()
         self._rendered_mode = 'list'
         self.new_task_btn.show()
+        self.hidden_current_bar.hide()
+        self.not_started_expander.hide()
         self.earlier_expander.hide()
         self.today_footer.hide()
 
@@ -1977,35 +2009,58 @@ class TasksPage(Gtk.ScrolledWindow):
             self.app.state.get('work_id'),
         )
         counts = data['counts']
-        snapshot = ('today', self.filter_course, query.casefold(), mode, self._page_limit, self._earlier_expanded, data)
+        hidden_cur = data.get('hidden_current_count', 0)
+        if hidden_cur > 0:
+            noun = 'current booking' if hidden_cur == 1 else 'current bookings'
+            self.hidden_current_label.set_text(f'{hidden_cur} {noun} hidden')
+            self.hidden_current_bar.show_all()
+        else:
+            self.hidden_current_bar.hide()
+
+        snapshot = ('today', self.filter_course, query.casefold(), mode, self._page_limit,
+                    self._not_started_expanded, self._earlier_expanded, data)
         if snapshot == self._rendered_tasks:
             return
         focus = self.win.get_focus()
         focused = getattr(focus, '_task_control', None)
         replacement = None
 
+        # Active and reserved_now rows are always pinned outside the 40-row page budget.
         budget = self._page_limit
-        section_specs = [
+        pinned_specs = [
             ('active', 'Active now', data['active']),
+            ('reserved_now', 'Reserved now', data.get('reserved_now') or []),
+        ]
+        paged_specs = [
             ('attention', 'Needs attention', data['attention']),
             ('scheduled', 'Scheduled today', data['scheduled']),
             ('due_today', 'Due today · no time booked', data['due_today']),
         ]
         paged_sections = []
-        shown_main = 0
-        for key, heading, full_rows in section_specs:
+        shown_paged = 0
+        for key, heading, full_rows in pinned_specs:
+            paged_sections.append((key, heading, full_rows, len(full_rows)))
+        for key, heading, full_rows in paged_specs:
             if not full_rows or budget <= 0:
                 paged_sections.append((key, heading, [], len(full_rows)))
                 continue
             sliced = full_rows[:budget]
             budget -= len(sliced)
-            shown_main += len(sliced)
+            shown_paged += len(sliced)
             paged_sections.append((key, heading, sliced, len(full_rows)))
 
-        remaining_main = counts['main_total'] - shown_main
+        paged_total = counts['attention'] + counts['scheduled'] + counts['due_today']
+        remaining_main = paged_total - shown_paged
         self.load_more.set_visible(remaining_main > 0)
         if remaining_main > 0:
             self.load_more.set_label(f'Show {min(40, remaining_main)} more · {remaining_main} remaining')
+
+        if counts.get('not_started'):
+            self.not_started_expander.set_label(f"Not started · {counts['not_started']}")
+            self.not_started_expander.set_expanded(self._not_started_expanded)
+            self.not_started_expander.show()
+        else:
+            self.not_started_expander.hide()
 
         if counts['earlier']:
             self.earlier_expander.set_label(f"Earlier today · {counts['earlier']}")
@@ -2050,6 +2105,8 @@ class TasksPage(Gtk.ScrolledWindow):
                     row_data['is_future'],
                     row_data['can_start'],
                     row_data['needs_review'],
+                    row_data.get('timing'),
+                    (row_data.get('seconds_left') or 0) // 60,
                     row_data['label'],
                     row_data['mode_label'],
                     row_data['title'],
@@ -2129,6 +2186,13 @@ class TasksPage(Gtk.ScrolledWindow):
                 caption.set_text(f'{heading} · {full_count}')
                 sync_group_rows(card, sliced, header_offset=1)
 
+        if counts.get('not_started') and self._not_started_expanded:
+            sync_group_rows(self.not_started_box, data['not_started'][:self._page_limit], header_offset=0)
+            self.not_started_box.show_all()
+        else:
+            for child in self.not_started_box.get_children():
+                child.destroy()
+
         if counts['earlier'] and self._earlier_expanded:
             sync_group_rows(self.earlier_box, data['earlier'][:self._page_limit], header_offset=0)
             self.earlier_box.show_all()
@@ -2150,6 +2214,55 @@ class TasksPage(Gtk.ScrolledWindow):
         if day is not None and self.win.day_page.day != day:
             self.win.day_page.navigate((day - self.win.day_page.day).days)
         self.win.notebook.set_current_page(9)
+
+    def _review_occurrence(self, row_data):
+        """Open an anchored review dialog for one specific occurrence key (never the general log)."""
+        event = row_data.get('event')
+        row_day = row_data['day']
+        appt = (event or {}).get('appointment')
+        if not event or not appt:
+            return
+        decision = appt.get('decision', '')
+        status_text = 'Reminder held' if decision == 'held' else ('Reminder missed' if decision == 'missed' else 'Needs review')
+        secs_left = max(0, int(row_data.get('seconds_left') or 0))
+        mins_left = secs_left // 60
+        is_current = row_data.get('timing') == 'current' or row_data.get('is_current')
+        dialog = Gtk.Dialog(title='Review booking', transient_for=self.win, flags=Gtk.DialogFlags.MODAL)
+        dialog.add_button('Close', Gtk.ResponseType.CANCEL)
+        body = dialog.get_content_area()
+        body.set_spacing(10)
+        body.set_margin_start(16)
+        body.set_margin_end(16)
+        body.set_margin_top(14)
+        body.set_margin_bottom(10)
+        body.add(label(row_data['title'], 'fd-section'))
+        body.add(label(f"{row_data['start_text']}–{row_data['end_text']} · {status_text}", 'fd-muted'))
+        actions = Gtk.Box(spacing=8)
+        if is_current and mins_left >= 1 and not row_data.get('continued') and not self.app.state:
+            start_btn = button(f'Start remaining ({mins_left} min)', None, 'suggested-action')
+            def do_start(_b):
+                dialog.response(Gtk.ResponseType.CLOSE)
+                self._start_booked_event(event, row_day)
+            start_btn.connect('clicked', do_start)
+            actions.pack_start(start_btn, False, False, 0)
+        if row_data.get('movable') and not row_data.get('continued'):
+            move_btn = button('Move…', None)
+            def do_move(_b):
+                dialog.response(Gtk.ResponseType.CLOSE)
+                self._move_event(event, row_day)
+            move_btn.connect('clicked', do_move)
+            actions.pack_start(move_btn, False, False, 0)
+        if not row_data.get('continued'):
+            skip_btn = button('Skip occurrence', None)
+            def do_skip(_b):
+                dialog.response(Gtk.ResponseType.CLOSE)
+                self._skip_event(event, row_day)
+            skip_btn.connect('clicked', do_skip)
+            actions.pack_start(skip_btn, False, False, 0)
+        body.add(actions)
+        dialog.show_all()
+        dialog.run()
+        dialog.destroy()
 
     def _open_review(self):
         if hasattr(self.win, 'day_page') and hasattr(self.win.day_page, '_open_review'):
@@ -2194,7 +2307,7 @@ class TasksPage(Gtk.ScrolledWindow):
         row = Gtk.Box(spacing=12)
         ctx = row.get_style_context()
         ctx.add_class('fd-task-row')
-        if group == 'active' or row_data.get('is_current'):
+        if group in ('active', 'reserved_now') or row_data.get('is_current'):
             ctx.add_class('fd-task-current')
         elif group == 'attention' or row_data.get('conflict'):
             ctx.add_class('fd-task-warn')
@@ -2237,7 +2350,11 @@ class TasksPage(Gtk.ScrolledWindow):
             if not appt:
                 meta.append(row_data['mode_label'])
             elif row_data['needs_review']:
-                meta.append('In log' if appt['decision'] == 'held' else 'Missed')
+                meta.append('Reminder held' if appt['decision'] == 'held' else 'Reminder missed')
+                if group == 'reserved_now':
+                    meta.append('Not started')
+            elif group in ('reserved_now', 'not_started'):
+                meta.append('Not started')
             elif appt['decision'] == 'snoozed':
                 meta.append('Snoozed')
             meta.append('Closed work' if prof == 'closed' else 'Research')
@@ -2288,8 +2405,41 @@ class TasksPage(Gtk.ScrolledWindow):
 
         if group == 'active':
             primary_btn = button('Open timer', lambda: self.win.notebook.set_current_page(0), 'fd-pill-active')
+        elif group == 'reserved_now':
+            mins = max(0, int((row_data.get('seconds_left') or 0) // 60))
+            if row_data.get('needs_review'):
+                primary_btn = button('Review', lambda rd=row_data: self._review_occurrence(rd), 'fd-pill-active')
+            elif row_data['can_start'] and not self.app.state and mins >= 1:
+                primary_btn = button(
+                    f'Start {mins} min',
+                    lambda e=event, d=row_day: self._start_booked_event(e, d),
+                    'fd-pill-active',
+                )
+            elif row_data['continued']:
+                orig = (row_data.get('raw_start') or (row_data['start'] - dt.timedelta(days=1))).date()
+                primary_btn = button('Open original day', lambda d=orig: self._open_day(d), 'fd-mini')
+            elif movable:
+                primary_btn = button('Move…', lambda e=event, d=row_day: self._move_event(e, d), 'fd-pill')
+            if item and wid and not row_data['continued'] and not self.app.state and not item.get('waiting_on'):
+                more.append((
+                    f'Quick start · {self.win.selected_minutes} min',
+                    lambda i=item: self.win.start_course_work(
+                        i['task'], work_id=i['id'], minutes=self.win.selected_minutes
+                    ),
+                ))
+            if movable and not row_data['continued'] and (primary_btn is None or primary_btn.get_label() != 'Move…'):
+                more.append(('Move…', lambda e=event, d=row_day: self._move_event(e, d)))
+            if event and not row_data['continued']:
+                more.append(('Skip occurrence', lambda e=event, d=row_day: self._skip_event(e, d)))
+        elif group == 'not_started':
+            if movable and not row_data['continued']:
+                primary_btn = button('Move…', lambda e=event, d=row_day: self._move_event(e, d), 'fd-pill')
+            elif item:
+                primary_btn = button('Schedule…', lambda i=item: self.win._work_dialog(i, plan=True), 'fd-pill')
+            if event and not row_data['continued']:
+                more.append(('Skip occurrence', lambda e=event, d=row_day: self._skip_event(e, d)))
         elif group == 'attention':
-            primary_btn = button('Review', self._open_review, 'fd-pill-active')
+            primary_btn = button('Review', lambda rd=row_data: self._review_occurrence(rd), 'fd-pill-active')
             if movable and not row_data['continued']:
                 more.append(('Move…', lambda e=event, d=row_day: self._move_event(e, d)))
             if event and not row_data['continued']:
