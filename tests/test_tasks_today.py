@@ -61,10 +61,10 @@ class TasksTodayDataTests(unittest.TestCase):
         data = agenda.today_tasks_view(self.db, self.day, self.cfg, self.now, {})
         self.assertEqual(self.db.total_changes, before)
 
-        self.assertEqual(data['counts']['scheduled'], 1)
+        self.assertEqual(data['counts']['reserved_now'], 1)
         self.assertEqual(data['counts']['due_today'], 0)
         self.assertEqual(data['overdue_count'], 80)
-        row = data['scheduled'][0]
+        row = data['reserved_now'][0]
         self.assertEqual(row['key'], f'event:{key}')
         self.assertEqual(row['work_id'], booked)
         self.assertEqual(row['duration_minutes'], 90)
@@ -180,7 +180,8 @@ class TasksTodayDataTests(unittest.TestCase):
 
         # Earlier today includes both logged slice and elapsed reminder.
         earlier_kinds = [r['kind'] for r in data['earlier']]
-        self.assertIn('focus', earlier_kinds)
+        self.assertNotIn('focus', earlier_kinds)
+        self.assertEqual([r['kind'] for r in data['not_started']], ['focus'])
         self.assertIn('logged', earlier_kinds)
 
         # Course filter excludes undetermined courses (routine preview, held, waiting, schedule task).
@@ -299,7 +300,7 @@ class TasksTodayDataTests(unittest.TestCase):
                     self.assertIn(other, suggested_work_ids)
 
                 # Today tasks view matches Day exactly; at 11:11 Paper moves to Earlier today.
-                all_today = sorted(tview['scheduled'] + tview['earlier'], key=lambda r: (r['start'], r['key']))
+                all_today = sorted(tview['scheduled'] + tview['reserved_now'] + tview['not_started'], key=lambda r: (r['start'], r['key']))
                 self.assertEqual(
                     [(r['work_id'], r['start_text'], r['end_text']) for r in all_today if r['kind'] == 'focus'],
                     [
@@ -310,7 +311,7 @@ class TasksTodayDataTests(unittest.TestCase):
                     ],
                 )
                 if now == dt.datetime(2024, 4, 1, 11, 11):
-                    self.assertEqual([r['work_id'] for r in tview['earlier']], [paper])
+                    self.assertEqual([r['work_id'] for r in tview['not_started']], [paper])
                     self.assertEqual([r['id'] for r in tview['scheduled']], [
                         no_dl_key,
                         '2024-04-01/' + core.slot_identifier(auto_slot),
@@ -318,7 +319,7 @@ class TasksTodayDataTests(unittest.TestCase):
                     ])
                 else:
                     self.assertEqual(tview['earlier'], [])
-                    self.assertEqual([r['id'] for r in tview['scheduled']], [
+                    self.assertEqual([r['id'] for r in tview['reserved_now'] + tview['scheduled']], [
                         paper_key,
                         no_dl_key,
                         '2024-04-01/' + core.slot_identifier(auto_slot),

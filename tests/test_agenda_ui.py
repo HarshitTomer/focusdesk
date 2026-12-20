@@ -86,8 +86,8 @@ class AgendaUiTests(unittest.TestCase):
 
         summary = page.summary.get_text()
         self.assertIn('Logged today 15m', summary)
-        # Remaining: 45m (09:00–09:45) + 35m (15:00) + 45m (16:00) + 20m (23:40–24:00) = 2h 25m.
-        self.assertIn('Remaining 2h 25m', summary)
+        # Remaining: 45m (09:00–09:45) + 35m (15:00) + 45m (16:00) + 20m (23:40–24:00) + 30m held = 2h 55m.
+        self.assertIn('Remaining 2h 55m', summary)
         self.assertIn('Open ', summary)
         self.assertIn('Target ', summary)
         self.assertIn('Overlaps', summary)
@@ -101,7 +101,7 @@ class AgendaUiTests(unittest.TestCase):
         self.assertIn('Break', all_text)
         self.assertIn('Routine · Reminder · 35 min', all_text)
         self.assertIn('Auto-start · 45 min', all_text)
-        self.assertIn('Needs review · In log · 30 min', all_text)
+        self.assertIn('Needs review · Reminder held · 30 min', all_text)
         self.assertIn('Until 00:30 tomorrow', all_text)
         self.assertIn('23:40', all_text)
         self.assertIn('24:00', all_text)
@@ -112,17 +112,17 @@ class AgendaUiTests(unittest.TestCase):
         btns = _buttons(page.flow)
         self.assertIn('Review', btns)
         # Current eligible reminder gets Start N min; future movable ones get Move….
-        self.assertIn('Start 60 min', btns)
+        self.assertIn('Start 45 min', btns)
         self.assertIn('Move…', btns)
         self.assertNotIn('Start 35 min', btns)
-        self.assertNotIn('Start 45 min', btns)
+        self.assertEqual(btns.count('Start 45 min'), 1)
         self.assertNotIn('Start 30 min', btns)
 
         # Next day shows continuation with From yesterday and no second Start button.
         page.navigate(1)
         cont_text = ' | '.join(_labels(page.flow))
         self.assertIn('From yesterday', cont_text)
-        self.assertIn('Previous day', _buttons(page.flow))
+        self.assertIn('Open original day', _buttons(page.flow))
         self.assertNotIn('Start 50 min', _buttons(page.flow))
 
     def test_day_page_preview_to_appointment_keeps_key_and_avoids_per_row_goal_sql(self):

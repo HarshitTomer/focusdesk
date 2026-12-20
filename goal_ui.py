@@ -195,30 +195,34 @@ class GoalsPage(Gtk.ScrolledWindow):
     def card(self, g, next_task=None):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.get_style_context().add_class('fd-card')
-        top = Gtk.Box(spacing=6)
+        top = Gtk.Box(spacing=8)
+        buttons = Gtk.Box(spacing=8)
         top.pack_start(label(g['name'], 'fd-section'), True, True, 0)
         if g['current']:
             actions = [
                 ('Edit goal', lambda: self.edit(g)),
             ]
-            top.pack_end(action_menu('…', actions, description=f"Actions for {g['name']}"), False, False, 0)
+            buttons.pack_end(action_menu('…', actions, description=f"Actions for {g['name']}"), False, False, 0)
             log_btn = button('Log work', lambda: self.win._work_dialog(goal=g), 'fd-mini')
             log_btn.get_accessible().set_name(f"Log work for {g['name']}")
-            top.pack_end(log_btn, False, False, 0)
+            buttons.pack_end(log_btn, False, False, 0)
             if not self.app.state:
                 can_finish = g['unit'] == 'results' and not g['met']
                 if can_finish:
                     done_btn = button('Mark done', lambda: self.check_in(g), 'fd-pill-active')
                     done_btn.get_accessible().set_name(f"Mark goal {g['name']} done")
-                    top.pack_end(done_btn, False, False, 0)
+                    buttons.pack_end(done_btn, False, False, 0)
                 start_btn = button('Start 10 min', lambda: self.win.start_goal(g),
                                    'fd-plain' if can_finish else 'fd-pill-active')
                 start_btn.get_accessible().set_name(f"Start 10 min for {g['name']}")
-                top.pack_end(start_btn, False, False, 0)
+                buttons.pack_end(start_btn, False, False, 0)
         else:
             edit_btn = button('Edit', lambda: self.edit(g))
             edit_btn.get_accessible().set_name(f"Edit goal {g['name']}")
-            top.pack_end(edit_btn, False, False, 0)
+            buttons.pack_end(edit_btn, False, False, 0)
+        top.add(buttons)
+        top.connect('size-allocate', lambda w, a: w.set_orientation(
+            Gtk.Orientation.VERTICAL if a.width < 760 else Gtk.Orientation.HORIZONTAL))
         box.pack_start(top, False, False, 0)
         daily = g['period'] == 'daily'
         result_unit = 'result' if g['target'] == 1 else 'results'

@@ -211,7 +211,7 @@ class TasksTodayUiTests(unittest.TestCase):
         page.search.set_text('nonexistent-xyz')
         page.refresh()
         self.assertIn('No matching tasks today', _labels(page.box))
-        self.assertIn('Clear filters', _buttons(page.box))
+        self.assertEqual((_buttons(page.box) + _buttons(page.hidden_current_bar)).count('Clear filters'), 1)
         page._clear_filters()
         self.assertIsNone(page.filter_course)
         self.assertEqual(page.search.get_text(), '')
@@ -307,7 +307,7 @@ class TasksTodayUiTests(unittest.TestCase):
             tomorrow_dt,
         )
 
-    def test_d5_manual_quick_start_under_more_preserves_restore_reminder(self):
+    def test_d5_manual_quick_start_under_more_preserves_future_reminder(self):
         wid = self.task('Booked task')
         key = worklog.book(self.db, wid, int(dt.datetime(2024, 4, 1, 14, 0).timestamp()), False, minutes=90)
         win = self.window()
@@ -325,8 +325,7 @@ class TasksTodayUiTests(unittest.TestCase):
 
         self.assertEqual(self.app.state['work_id'], wid)
         self.assertEqual(self.app.state['end'] - self.app.state['start'], 10 * 60)
-        self.assertEqual(win.undo_button.get_label(), 'Restore reminder')
-        win.undo_button.clicked()
+        self.assertNotEqual(win.undo_button.get_label(), 'Restore reminder')
         self.assertEqual(worklog.pending_for(self.db, wid)['key'], key)
 
     def test_ad_reproduction_ui_exact_keys_times_and_actions(self):
@@ -381,7 +380,7 @@ class TasksTodayUiTests(unittest.TestCase):
         win = self.window()
         win.notebook.set_current_page(8)
         page = win.tasks_page
-        page._earlier_expanded = True
+        page._not_started_expanded = True
 
         for check_dt in (
             dt.datetime(2024, 4, 1, 9, 39),
@@ -400,13 +399,14 @@ class TasksTodayUiTests(unittest.TestCase):
                 self.assertIn('Start early · 30 min', _buttons(page._today_rows[f'event:{slot_key}'][1]))
                 self.assertIn('Start early · 30 min', _buttons(page._today_rows[f'event:{moved_key}'][1]))
             elif check_dt in (dt.datetime(2024, 4, 1, 9, 40), dt.datetime(2024, 4, 1, 9, 41)):
-                self.assertIn('Start 90 min', _buttons(page._today_rows[f'event:{paper_key}'][1]))
+                self.assertIn(f'Start {130 - check_dt.minute} min', _buttons(page._today_rows[f'event:{paper_key}'][1]))
                 self.assertIn('Start early · 45 min', _buttons(page._today_rows[f'event:{no_dl_key}'][1]))
                 self.assertIn('Start early · 30 min', _buttons(page._today_rows[f'event:{slot_key}'][1]))
                 self.assertIn('Start early · 30 min', _buttons(page._today_rows[f'event:{moved_key}'][1]))
             else:
                 paper_row = page._today_rows[f'event:{paper_key}'][1]
-                self.assertIs(paper_row.get_parent(), page.earlier_box)
+                self.assertIs(paper_row.get_parent(), page.not_started_box)
+                self.assertIn(f'Start now · {win.selected_minutes} min', _buttons(paper_row))
                 self.assertNotIn('Start 90 min', _buttons(paper_row))
                 self.assertIn('Start early · 45 min', _buttons(page._today_rows[f'event:{no_dl_key}'][1]))
                 self.assertIn('Start early · 30 min', _buttons(page._today_rows[f'event:{slot_key}'][1]))

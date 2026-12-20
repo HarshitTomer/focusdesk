@@ -169,7 +169,8 @@ button.fd-pill, button.fd-mini, button.fd-plain, button.fd-nav-item {
     font-size: 13px;
 }
 button.fd-mini { padding: 3px 8px; color: @fd_accent; }
-button.fd-nav-item { padding: 4px 5px; font-size: 13px; border-radius: 8px; }
+button.fd-emergency { padding: 4px 6px; }
+button.fd-nav-item { padding: 4px 2px; min-width: 0; font-size: 13px; border-radius: 8px; }
 button.fd-options { background: @fd_soft; border-color: @fd_edge; color: @fd_accent; }
 button.fd-options:hover, button.fd-options:checked { background: @fd_tint; border-color: @fd_edge; }
 .fd-dayline { background: @fd_soft; border-radius: 8px; padding: 2px 8px; margin-bottom: 4px; }
@@ -756,6 +757,7 @@ class DashboardWindow(Gtk.Window):
         self.more_nav = more
         titlebar.set_custom_title(nav)
         self.emergency_btn = make_button('Emergency stop', self.app.stop, 'destructive-action')
+        self.emergency_btn.get_style_context().add_class('fd-emergency')
         self.emergency_btn.set_tooltip_text('Alt+E to focus this button · Activate to release protection immediately')
         titlebar.pack_end(self.emergency_btn)
         self.palette_btn = make_button('', self.open_palette, 'fd-version')
@@ -998,29 +1000,35 @@ class DashboardWindow(Gtk.Window):
         self.focus_scroll = scroll
 
         def center_content(_, allocation):
-            wide = allocation.width >= 880
+            wide = allocation.width > 1000
             max_w = 1080 if wide else 850
             gutter = max(0, (allocation.width - max_w) // 2)
             if box.get_margin_start() != gutter:
                 box.set_margin_start(gutter)
                 box.set_margin_end(gutter)
-            desired = Gtk.Orientation.HORIZONTAL if wide else Gtk.Orientation.VERTICAL
-            if self.focus_split.get_orientation() != desired:
-                self.focus_split.set_orientation(desired)
-                self.focus_split.set_spacing(12 if wide else 10)
-                if wide:
-                    self.focus_later_box.set_size_request(320, -1)
-                    self.focus_later_box.set_hexpand(False)
-                    self.focus_primary_box.set_hexpand(True)
-                else:
-                    self.focus_later_box.set_size_request(-1, -1)
-                    self.focus_later_box.set_hexpand(True)
-                    self.focus_primary_box.set_hexpand(True)
+            paired = wide and self.focus_booking_box.get_visible()
+            self.focus_split.set_orientation(Gtk.Orientation.HORIZONTAL if wide else Gtk.Orientation.VERTICAL)
+            parent = self.focus_split if paired else self.focus_dashboard_box
+            later = self.focus_later_box
+            if later.get_parent() != parent:
+                focused = self.get_focus()
+                restore = focused and focused.is_ancestor(later)
+                later.get_parent().remove(later)
+                parent.pack_start(later, False, True, 0)
+                if restore:
+                    focused.grab_focus()
+            later.set_size_request(320 if paired else -1, -1)
+            later.set_hexpand(not paired)
+            for group, limit in responsive:
+                horizontal = allocation.width > limit
+                group.set_orientation(Gtk.Orientation.HORIZONTAL if horizontal else Gtk.Orientation.VERTICAL)
+
+        responsive = []
         scroll.connect('size-allocate', center_content)
 
         # Keep secondary controls together below the start composer.
         self.focus_tools = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), 'fd-tools')
-        self.ready_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.ready_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.ready_box.get_style_context().add_class('fd-hero-ready')
 
         self.finish_row = styled(Gtk.Box(spacing=5), 'fd-note-box')
@@ -1028,17 +1036,22 @@ class DashboardWindow(Gtk.Window):
         box.reorder_child(self.finish_row, 0)
 
         # Idle overview and persistent immediate-start composer.
-        self.focus_dashboard_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.focus_summary_row = styled(Gtk.Box(spacing=10), 'fd-focus-summary')
+        self.focus_dashboard_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        self.focus_summary_row = styled(Gtk.Box(spacing=8), 'fd-focus-summary')
+        responsive.append((self.focus_summary_row, 760))
+        summary = Gtk.Box(spacing=8)
+        header_actions = Gtk.Box(spacing=8)
+        self.focus_summary_row.pack_start(summary, True, True, 0)
+        self.focus_summary_row.add(header_actions)
         self.focus_date_label = styled(Gtk.Label(label='Today', xalign=0), 'fd-section')
         self.focus_clock_label = styled(Gtk.Label(label='--:--', xalign=0.5), 'fd-focus-clock')
         self.focus_summary_label = styled(Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR), 'fd-muted')
-        self.focus_summary_row.pack_start(self.focus_date_label, False, False, 0)
-        self.focus_summary_row.pack_start(self.focus_clock_label, False, False, 0)
-        self.focus_summary_row.pack_start(self.focus_summary_label, True, True, 6)
+        summary.pack_start(self.focus_date_label, False, False, 0)
+        summary.pack_start(self.focus_clock_label, False, False, 0)
+        summary.pack_start(self.focus_summary_label, True, True, 6)
         self.focus_dashboard_box.pack_start(self.focus_summary_row, False, False, 0)
 
-        self.focus_alert_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.focus_alert_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.focus_alert_box.set_no_show_all(True)
         self.focus_dashboard_box.pack_start(self.focus_alert_box, False, False, 0)
 
@@ -1046,7 +1059,9 @@ class DashboardWindow(Gtk.Window):
         self.focus_booking_box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), 'fd-card')
         self.focus_booking_box.get_style_context().add_class('fd-focus-primary')
         self.focus_booking_box.set_no_show_all(True)
-        self.focus_dashboard_box.pack_start(self.focus_booking_box, False, False, 0)
+        self.focus_split = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        self.focus_split.pack_start(self.focus_booking_box, True, True, 0)
+        self.focus_dashboard_box.add(self.focus_split)
 
         # Persistent start composer: never inside an expander, never below Later today.
         self.focus_dashboard_box.pack_start(self.ready_box, False, False, 0)
@@ -1059,24 +1074,21 @@ class DashboardWindow(Gtk.Window):
         self.draft_row.set_no_show_all(True)
         self.focus_dashboard_box.pack_start(self.draft_row, False, False, 0)
 
-        self.focus_split = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.focus_primary_box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), 'fd-card')
-        self.focus_primary_box.get_style_context().add_class('fd-focus-primary')
-        self.focus_primary_box.set_valign(Gtk.Align.START)
-        self.focus_split.pack_start(self.focus_primary_box, True, True, 0)
+        self.focus_primary_box = styled(Gtk.Box(spacing=8), 'fd-dayline')
+        self.focus_primary_box.set_no_show_all(True)
+        self.focus_dashboard_box.add(self.focus_primary_box)
 
-        self.focus_later_box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 'fd-card')
+        self.focus_later_box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), 'fd-card')
         self.focus_later_box.get_style_context().add_class('fd-compact')
         self.focus_later_box.set_valign(Gtk.Align.START)
-        self.focus_split.pack_start(self.focus_later_box, False, True, 0)
-        self.focus_dashboard_box.pack_start(self.focus_split, False, False, 0)
-
+        self.focus_dashboard_box.add(self.focus_later_box)
+        header_actions.add(make_button('Plan time', lambda: self.day_page.edit(), 'fd-pill'))
         self.focus_new_btn = make_button('+ New task…', self._capture_task, 'fd-pill')
         self.focus_new_btn.set_tooltip_text('Save a new task · Ctrl+N')
         self.focus_log_btn = make_button('Log work', lambda: self._work_dialog(), 'fd-pill')
         self.focus_log_btn.set_tooltip_text('Record offline work')
-        self.focus_summary_row.pack_end(self.focus_new_btn, False, False, 0)
-        self.focus_summary_row.pack_end(self.focus_log_btn, False, False, 0)
+        header_actions.pack_end(self.focus_new_btn, False, False, 0)
+        header_actions.pack_end(self.focus_log_btn, False, False, 0)
         self._focus_controls = {}
         box.pack_start(self.focus_dashboard_box, False, False, 0)
         box.reorder_child(self.focus_dashboard_box, 1)
@@ -1092,7 +1104,8 @@ class DashboardWindow(Gtk.Window):
         self.task_conflict_row.set_no_show_all(True)
         self.task_conflict_label = styled(Gtk.Label(label='Task changed · Review', xalign=0, wrap=True), 'fd-goal-line')
         self.task_conflict_row.pack_start(self.task_conflict_label, True, True, 0)
-        self.task_conflict_row.pack_end(make_button('Review', self._review_selected_conflict, 'fd-mini'), False, False, 0)
+        self.task_review = make_button('Review', self._review_selected_conflict, 'fd-mini')
+        self.task_conflict_row.add(self.task_review)
         form.add(self.task_conflict_row)
         self.booking_conflict_row = styled(Gtk.Box(spacing=8), 'fd-focus-alert')
         self.booking_conflict_row.set_no_show_all(True)
@@ -1111,15 +1124,18 @@ class DashboardWindow(Gtk.Window):
         self.goal_entry.connect('activate', lambda *_: self._submit_ready_form())
         self.goal_entry.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, 'document-edit-symbolic')
         title_row = Gtk.Box(spacing=8)
+        responsive.append((title_row, 700))
+        title_actions = Gtk.Box(spacing=8)
         title_row.pack_start(self.goal_entry, True, True, 0)
         self.new_result = make_button('New task', self._new_result, 'fd-plain')
         self.new_result.set_tooltip_text('Clear the bound task and start a fresh timer')
         self.new_result.set_no_show_all(True)
-        title_row.pack_start(self.new_result, False, False, 0)
+        title_actions.pack_start(self.new_result, False, False, 0)
         self.start_btn = make_button('Start · 25 min', lambda: self._submit_ready_form(), 'suggested-action')
         self.start_btn.set_size_request(-1, 38)
         self.start_btn.set_tooltip_text('Start the visible timer · Enter / Ctrl+Enter')
-        title_row.pack_end(self.start_btn, False, False, 0)
+        title_row.add(title_actions)
+        title_actions.pack_end(self.start_btn, False, False, 0)
         form.pack_start(title_row, False, False, 0)
 
         self.plan_details = Gtk.MenuButton()
@@ -1150,6 +1166,7 @@ class DashboardWindow(Gtk.Window):
         self.minutes_spin.connect('value-changed', self._on_minutes_spin)
         self.minutes_spin.get_accessible().set_name('Focus minutes')
         dur_group.pack_start(self.minutes_spin, False, False, 0)
+        dur_group.add(Gtk.Label(label='min'))
 
         # Long presets, default duration save, break, goal, and Closed work options in popover.
         options.add(styled(Gtk.Label(label='Longer presets', xalign=0), 'fd-section'))
@@ -1179,8 +1196,7 @@ class DashboardWindow(Gtk.Window):
         self.prof_btns = {}
         self._syncing_mode = False
         for key, label in (('research', 'Research'), ('closed', 'Closed work')):
-            btn = Gtk.RadioButton.new_with_label_from_widget(self.prof_btns.get('research'), label)
-            btn.set_mode(False)
+            btn = Gtk.ToggleButton(label=label)
             btn.get_style_context().add_class('fd-pill')
             btn.connect('toggled', self._mode_changed, key)
             self.prof_btns[key] = btn
@@ -1188,18 +1204,15 @@ class DashboardWindow(Gtk.Window):
         mode_group.pack_start(modes, False, False, 0)
         mode_group.pack_start(self.plan_details, False, False, 0)
 
-        controls_flow = styled(Gtk.FlowBox(), 'fd-ready-controls')
-        controls_flow.set_selection_mode(Gtk.SelectionMode.NONE)
-        controls_flow.set_homogeneous(False)
-        controls_flow.set_row_spacing(6)
-        controls_flow.set_column_spacing(8)
-        controls_flow.set_max_children_per_line(2)
-        controls_flow.add(dur_group)
-        controls_flow.add(mode_group)
-        form.pack_start(controls_flow, False, False, 0)
+        controls = styled(Gtk.Box(spacing=8), 'fd-ready-controls')
+        controls.add(dur_group)
+        controls.add(mode_group)
+        responsive.append((controls, 880))
+        form.add(controls)
 
         hint_row = Gtk.Box(spacing=8)
         self.mode_hint = styled(Gtk.Label(xalign=0, wrap=True, max_width_chars=44), 'fd-muted')
+        self.mode_hint.set_no_show_all(True)
         hint_row.pack_start(self.mode_hint, True, True, 0)
         self.mode_setup = make_button('Set up', self.app._open_setup, 'fd-mini')
         self.mode_setup.set_no_show_all(True)
@@ -1211,6 +1224,10 @@ class DashboardWindow(Gtk.Window):
         self.first_entry.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, 'go-next-symbolic')
         self.first_entry.get_accessible().set_name('First step (optional)')
         self.first_entry.connect('activate', lambda *_: self._submit_ready_form())
+        self._preedit = {}
+        for entry in (self.goal_entry, self.first_entry):
+            entry.connect('preedit-changed', lambda w, text: self._preedit.update({w: bool(text)}))
+        self.first_entry.connect('changed', lambda *_: self._sync_ready_pills())
         step_row.pack_start(self.first_entry, True, True, 0)
         step_row.pack_end(make_button('Set reminder', self._plan_ready, 'fd-plain'), False, False, 0)
         form.pack_start(step_row, False, False, 0)
@@ -1223,14 +1240,17 @@ class DashboardWindow(Gtk.Window):
         self.min_browsers_toggle.set_active(self.app.cfg.get('minimize_browsers_in_closed', core.BASE['minimize_browsers_in_closed']))
         self.min_browsers_toggle.connect('toggled', self._on_focus_min_browsers_toggled)
         options.add(self.min_browsers_toggle)
+        self._goal_name = ''
         self.goal_choice = Gtk.ComboBoxText()
+        self.goal_choice.connect('changed', self._cache_goal_name)
+        self._initial_break = self.app.cfg['break_minutes']
         self.goal_choice.get_accessible().set_name('Linked goal')
         self.goal_choice.set_tooltip_text('Count this work toward a long-term goal')
         options.pack_start(self.goal_choice, False, False, 0)
         options_scroll.show_all()
         if not self.app.settings.get('dismissed_tab_tip'):
             tip = Gtk.Box(spacing=4)
-            tip.pack_start(goal_ui.label('Blocked tabs redirect when focus starts. Save edits or paste text into the Companion toolbar draft first.'),
+            tip.pack_start(goal_ui.label('Save edits before starting. Blocked tabs will redirect.'),
                            True, True, 0)
             def dismiss_tip():
                 self.app.settings['dismissed_tab_tip'] = True
@@ -1238,7 +1258,7 @@ class DashboardWindow(Gtk.Window):
                 tip.destroy()
             close = make_button('Got it', dismiss_tip, 'fd-mini')
             tip.add(close)
-            form.add(tip)
+            self.ready_box.add(tip)
 
         # 2. Active Focus Hero Box
         self.active_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
@@ -1256,7 +1276,11 @@ class DashboardWindow(Gtk.Window):
         self.active_task_label.set_lines(2)
         self.active_task_label.set_ellipsize(Pango.EllipsizeMode.END)
         self.active_task_label.get_style_context().add_class('fd-muted')
-        context.pack_start(self.active_task_label, False, False, 0)
+        task_line = Gtk.Box(spacing=8)
+        task_line.pack_start(self.active_task_label, True, True, 0)
+        self.name_task_btn = make_button('Name task', self._name_task, 'fd-mini')
+        task_line.add(self.name_task_btn)
+        context.add(task_line)
         self.active_carry_label = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=46)
         self.active_carry_label.set_lines(2)
         self.active_carry_label.set_ellipsize(Pango.EllipsizeMode.END)
@@ -1282,10 +1306,15 @@ class DashboardWindow(Gtk.Window):
             step_actions.pack_start(btn, False, False, 0)
         self.checkpoint_btn = make_button('Checkpoint', self._save_checkpoint, 'fd-mini')
         self.checkpoint_btn.set_tooltip_text('Record a finding and where to resume without ending the timer')
-        step_actions.pack_end(self.waiting_btn, False, False, 0)
-        step_actions.pack_end(self.stuck_btn, False, False, 0)
-        step_actions.pack_end(self.checkpoint_btn, False, False, 0)
-        self.active_box.pack_start(step_actions, False, False, 0)
+        step_actions_extra = Gtk.Box(spacing=8)
+        step_actions_wrap = Gtk.Box(spacing=8)
+        step_actions_wrap.pack_start(step_actions, True, True, 0)
+        step_actions_wrap.add(step_actions_extra)
+        responsive.append((step_actions_wrap, 760))
+        step_actions_extra.pack_end(self.waiting_btn, False, False, 0)
+        step_actions_extra.pack_end(self.stuck_btn, False, False, 0)
+        step_actions_extra.pack_end(self.checkpoint_btn, False, False, 0)
+        self.active_box.pack_start(step_actions_wrap, False, False, 0)
         self.note_row = Gtk.Box(spacing=6)
         note_row = self.note_row
         self.active_note_entry = Gtk.Entry(placeholder_text='e.g. Run one failed trial')
@@ -1310,12 +1339,20 @@ class DashboardWindow(Gtk.Window):
         self.finish_btn = make_button('Finish', self.app.finish_early, 'suggested-action')
         self.finish_btn.set_tooltip_text(
             f'Save elapsed time. Under {core.BREAK_THRESHOLD_MINUTES} active minutes returns directly to Focus without a break.')
-        active_btns.pack_end(self.finish_btn, False, False, 0)
+        active_btns_extra = Gtk.Box(spacing=8)
+        active_btns_wrap = Gtk.Box(spacing=8)
+        active_btns_wrap.pack_start(active_btns, True, True, 0)
+        active_btns_wrap.add(active_btns_extra)
+        responsive.append((active_btns_wrap, 760))
+        active_btns_extra.pack_end(self.finish_btn, False, False, 0)
         self.stop_btn = make_button('Stop', self._request_stop, 'fd-plain')
         self.stop_btn.set_tooltip_text('Stop without a break (uses cooldown if enabled). Elapsed time stays in history.')
-        active_btns.pack_end(self.stop_btn, False, False, 0)
+        active_btns_extra.pack_end(self.stop_btn, False, False, 0)
         active_btns.get_style_context().add_class('fd-action-row')
-        self.active_box.pack_start(active_btns, False, False, 0)
+        self.active_box.pack_start(active_btns_wrap, False, False, 0)
+        self.active_box.add(goal_ui.label(
+            f'Finish saves time and gives a break after {core.BREAK_THRESHOLD_MINUTES} active minutes. '
+            'Stop skips the break and uses cooldown if enabled.', 'fd-muted'))
         context.add(self.active_rules_label)
 
         self.stop_cooldown_box = Gtk.Box(spacing=8)
@@ -1413,8 +1450,7 @@ class DashboardWindow(Gtk.Window):
         self.break_extend_btn = make_button('+5 min focus', self.app.extend, 'fd-plain')
         self.break_extend_btn.set_tooltip_text('Opt-in extension of the just-finished session')
         break_btns.pack_start(self.break_extend_btn, False, False, 0)
-        self.continue_btn = make_button('Continue work', lambda: self.app.start_after_break(
-            minutes=self.selected_minutes), 'suggested-action')
+        self.continue_btn = make_button('Continue work', self._break_handoff, 'suggested-action')
         self.break_next_btn = make_button('Choose another', self.open_palette, 'fd-plain')
         self.break_next_btn.set_tooltip_text('Pick another task without leaving rest notes unsaved · Ctrl+K')
         break_btns.pack_start(self.continue_btn, False, False, 0)
@@ -1441,6 +1477,7 @@ class DashboardWindow(Gtk.Window):
         steps_card.pack_start(step_add_row, False, False, 0)
         self.steps_expand = Gtk.Expander(label='Steps')
         self.steps_expand.add(steps_card)
+        self.steps_expand.connect('notify::expanded', lambda w, *_: self._refresh_steps() if w.get_expanded() else None)
 
         # Quick capture
         self.park_expand = Gtk.Expander(label='Save a thought')
@@ -1597,6 +1634,7 @@ class DashboardWindow(Gtk.Window):
         self.drift_chk.set_active(self.app.cfg.get('drift_alerts', core.BASE['drift_alerts']))
         for chk in (self.halfway_chk, self.winddown_chk, self.drift_chk):
             nudge_row.add(chk)
+            chk.get_parent().set_can_focus(False)
         behavior.add(nudge_row)
         self.overlay_chk = Gtk.CheckButton(label='Center timer transitions, invitations and drift alerts')
         behavior.add(self.overlay_chk)
@@ -1881,6 +1919,10 @@ class DashboardWindow(Gtk.Window):
                 self._dirty_pages.update((0, 2, 3, 5, 6, 7, 8, 9))
             elif self.day_page.is_stale(now_dt):
                 self._dirty_pages.add(9)
+        owner = self.tasks_page if page_num == 8 else self if page_num == 0 else None
+        boundary = getattr(owner, '_next_change_at', None)
+        if boundary and dt.datetime.fromtimestamp(time.time()) >= boundary:
+            self._dirty_pages.add(page_num)
         if page_num in self._dirty_pages:
             self._refresh_page(page_num)
         elif page_num == 0:
@@ -1915,33 +1957,48 @@ class DashboardWindow(Gtk.Window):
             refresh[page - 1]()
         self._dirty_pages.discard(page)
 
+    def _menu_open(self, widget):
+        if isinstance(widget, Gtk.MenuButton):
+            return widget.get_active()
+        return isinstance(widget, Gtk.Container) and any(self._menu_open(c) for c in widget.get_children())
+
     def tick_update(self):
         page = self.notebook.get_current_page()
         now = time.time()
         now_dt = dt.datetime.fromtimestamp(now)
+        if self._day != now_dt.date() and (Gtk.grab_get_current() or self._menu_open(self.notebook.get_nth_page(page))):
+            self._refresh_hero_dynamic()
+            return
         if self._day != now_dt.date():
             self._day = now_dt.date()
             self._next_change_at = None
             self.refresh_all()
             return
-        boundary_crossed = self._next_change_at is not None and now_dt >= self._next_change_at
-        if boundary_crossed:
-            self._next_change_at = None
-            self._dirty_pages.update((0, 8, 9))
-            if page in (0, 8, 9) and not self.app.state:
-                self._refresh_page(page)
-        if int(now // 60) != self._display_minute:
+        owner = {0: self, 8: self.tasks_page, 9: self.day_page}.get(page)
+        boundary = getattr(owner, '_next_change_at', None)
+        changed = boundary is not None and now_dt >= boundary
+        minute = int(now // 60) != self._display_minute
+        if minute:
             self._display_minute = int(now // 60)
             self._dirty_pages.update((0, 2, 3, 5, 6, 7, 8, 9))
-            if page in (2, 3, 6, 8, 9) or (page == 0 and self.app.state.get('phase') == 'break'):
-                self._refresh_page(page)
-            elif page == 0 and not self.app.state:
-                self._refresh_today_card()
+        refresh = (changed or minute or getattr(self, '_deferred_page', None) == page)
+        if refresh and page in (0, 2, 3, 6, 8, 9):
+            if self.app.state.get('phase') in ('focus', 'paused') and page == 0:
+                self._next_change_at = None
+            elif Gtk.grab_get_current() or self.plan_details.get_active() or self._menu_open(self.notebook.get_nth_page(page)):
+                self._deferred_page = page
+            else:
+                self._deferred_page = None
+                if page == 0 and not self.app.state:
+                    self._refresh_today_card()
+                else:
+                    self._refresh_page(page)
         if page == 1:
             self._refresh_open_apps()
-        if page == 5 and now - self.goals_page.last_update >= 15 and self.app.state:
+        if (page == 5 and now - self.goals_page.last_update >= 15 and self.app.state
+                and not Gtk.grab_get_current() and not self._menu_open(self.goals_page)):
             self.goals_page.refresh()
-        if page == 2 and self._next_deadline and self._next_deadline <= now:
+        if page == 2 and self._next_deadline and self._next_deadline <= now and not refresh:
             self._refresh_study()
         if time.monotonic() >= self._clients_due:
             self._tick_clients = self.app.clients()
@@ -2003,6 +2060,32 @@ class DashboardWindow(Gtk.Window):
         paused = self.app.settings.get('paused', False)
         self.pause_btn.set_label('Resume tracking' if paused else 'Pause tracking')
 
+    def _name_task(self):
+        wid = self.app.state.get('work_id')
+        dlg = Gtk.Dialog(title='Name task', transient_for=self, modal=True)
+        dlg.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Save', Gtk.ResponseType.OK)
+        entry = Gtk.Entry(margin=16, activates_default=True)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        dlg.get_content_area().add(entry)
+        dlg.show_all()
+        accepted = dlg.run() == Gtk.ResponseType.OK
+        name = entry.get_text().strip()
+        dlg.destroy()
+        if accepted and name and wid and wid == self.app.state.get('work_id'):
+            self.app.update_work(wid, task=name)
+
+    def _break_handoff(self):
+        if self.app.state.get('phase') != 'break':
+            return
+        row = self._break_booking
+        if row:
+            ok, _ = self.app.act_on_event(row['event'], row['start'].date(), 'requested',
+                                          replace_break=True, minutes=row['remaining_minutes'])
+            if not ok:
+                self._refresh_hero_static()
+        else:
+            self.app.start_after_break(minutes=self.selected_minutes)
+
     def _refresh_hero_static(self):
         phase = self.app.state.get('phase', 'ready')
         self.focus_dashboard_box.set_visible(phase == 'ready')
@@ -2018,7 +2101,7 @@ class DashboardWindow(Gtk.Window):
 
         self.today_card.set_visible(phase == 'ready')
         self.steps_expand.set_visible(phase != 'break')
-        self.park_expand.set_visible(not in_session)
+        self.park_expand.set_visible(phase == 'ready')
         # Keep capture visible while working and fold it into Saved otherwise.
         target = self.capture_row.get_parent()
         if in_session and target == self.saved_box:
@@ -2036,19 +2119,7 @@ class DashboardWindow(Gtk.Window):
             self.park_expand.set_expanded(False)
         item = worklog.get(self.app.db, self.app.state.get('work_id'))
         if phase == 'ready':
-            clear_children(self.recovery_row)
-            recovered = worklog.get(self.app.db, self.app.recovered_id)
-            if recovered and not recovered['archived'] and recovered['outcome'] != 'Done' and not recovered['waiting_on']:
-                steps = list_subtasks(self.app.db, recovered['task'], True, recovered['id'])
-                cue = recovered['action'] or (steps[0]['title'] if steps else '')
-                message = 'Interrupted · ' + recovered['task'] + ('\n' + cue if cue else '')
-                self.recovery_row.pack_start(goal_ui.label(message, 'fd-goal-line'), True, True, 0)
-                self.recovery_row.add(make_button('Resume', lambda: self.app.start(
-                    overrides={'work_id': recovered['id'], 'minutes': self.selected_minutes}), 'suggested-action'))
-                self.recovery_row.add(make_button('Dismiss', self.app.dismiss_recovery, 'fd-mini'))
-                self.recovery_row.show_all()
-            else:
-                self.recovery_row.hide()
+            self.recovery_row.hide()
             if (self._last_mode != 'ready' and not self._keep_draft
                     and not (self._last_mode == 'hidden' and self._has_ready_draft())):
                 self._select_work(None)
@@ -2110,6 +2181,7 @@ class DashboardWindow(Gtk.Window):
             context = [goal['name']] if goal else []
             if task != cue and task not in context:
                 context.append(task)
+            self.name_task_btn.set_visible(bool(item and task == 'Focus session'))
             self.active_task_label.set_text('   ·   '.join(context))
             self.active_task_label.set_tooltip_text(' · '.join(context) or None)
             self.active_carry_label.set_text(cue)
@@ -2161,6 +2233,17 @@ class DashboardWindow(Gtk.Window):
             can_continue = bool(can_continue and self.app._continuable(item['id'], now.timestamp()))
             self.continue_btn.set_visible(bool(minutes and can_continue))
             self.continue_btn.set_label(f'Continue · {minutes} min')
+            view = agenda.day_view(self.app.db, now.date(), self.app.cfg, now)
+            snap = agenda.snapshot_from_view(view, now, cfg=self.app.cfg)
+            self._next_change_at = snap['next_change_at']
+            bookings = snap['current_bookings']
+            self._break_booking = None
+            if len(bookings) == 1:
+                row = bookings[0]
+                if row['remaining_minutes'] and not row['needs_review'] and not row['continued']:
+                    self._break_booking = row
+                    self.continue_btn.set_label(f"Start booking · {row['remaining_minutes']} min")
+                    self.continue_btn.set_visible(True)
             # Suppress repeated next-up suggestions during rest; offer a quiet picker instead.
             self._break_candidate = None
             show_next = False
@@ -2291,7 +2374,7 @@ class DashboardWindow(Gtk.Window):
     def _queue_draft(self, *_):
         if self._filling_form or self._applying_fit or self.app.state or not hasattr(self, '_original_form'):
             return
-        self._form_touched = True
+        self._has_active_user_draft()
         title, action = self.goal_entry.get_text(), self.first_entry.get_text()
         gid = goal_ui.goal_id(self.goal_choice)
         self.new_result.set_visible(bool(self.selected_work or title or action or gid))
@@ -2333,8 +2416,9 @@ class DashboardWindow(Gtk.Window):
         self.goal_entry.grab_focus()
 
     def _goal_changed(self, *_):
-        # A selected draft remains attached to its ID until New task is used.
-        self._refresh_steps()
+        key = self.selected_work, self._current_task_name()
+        if self.steps_expand.get_expanded() and key != getattr(self, '_steps_key', None):
+            self._refresh_steps()
         self._sync_ready_pills()
 
     def _ordinary_minutes(self):
@@ -2536,15 +2620,31 @@ class DashboardWindow(Gtk.Window):
             and feat
             and feat.get('kind') == 'due_booking'
             and self._has_active_user_draft()
-            and self.selected_work != feat.get('work_id')
+            and (not self.selected_work or self.selected_work != feat.get('work_id'))
         )
         if show:
             end_dt = feat['event'].get('until', feat['event']['end'])
             end_text = '24:00' if end_dt.date() > dash.get('day', dt.date.today()) and end_dt.time() == dt.time(0, 0) else f'{end_dt:%H:%M}'
-            self.booking_conflict_label.set_text(f"Reserved for {feat['title']} until {end_text}")
-            self.booking_conflict_row.show_all()
+            rows = dash['current_bookings']
+            multiple = len(rows) > 1
+            caption = (f'{len(rows)} overlapping bookings' if multiple else
+                       f"Reserved for {feat['title']} until {end_text}")
+            self.booking_conflict_label.set_text(caption)
+            self.booking_conflict_label.set_ellipsize(Pango.EllipsizeMode.END)
+            self.booking_conflict_label.set_tooltip_text(caption)
+            self.booking_conflict_row.set_visible(True)
+            for child in self.booking_conflict_row.get_children():
+                child.show_all()
+            self.booking_move_btn.set_visible(not multiple and rows[0]['movable'])
         else:
             self.booking_conflict_row.hide()
+
+    def _cache_goal_name(self, combo):
+        gid = goal_ui.goal_id(combo)
+        goal = goals.get(self.app.db, gid) if gid else None
+        self._goal_name = goal['name'] if goal else ''
+        if not self._filling_form:
+            self._sync_ready_pills()
 
     def _sync_ready_pills(self):
         self._sync_suggestion_buttons()
@@ -2564,7 +2664,7 @@ class DashboardWindow(Gtk.Window):
             else:
                 s_ctx.remove_class('fd-options')
                 s_ctx.add_class('suggested-action')
-            if feat and feat['kind'] == 'due_booking':
+            if feat and feat['kind'] == 'due_booking' and len(dash['current_bookings']) == 1:
                 pbtn = self._focus_controls.get(('primary_start', feat['key']))
                 if pbtn:
                     p_ctx = pbtn.get_style_context()
@@ -2580,6 +2680,8 @@ class DashboardWindow(Gtk.Window):
         self.new_result.set_visible(bool(self.selected_work or title_txt or action_txt or gid))
         changed = bool(self.selected_work and title_txt != self._selected_title)
         self.task_conflict_row.set_visible(bool(self._task_conflict and self.selected_work))
+        self.task_review.show()
+        self.task_conflict_label.show()
         if self._task_conflict and self.selected_work:
             self.ready_heading.set_text('Task changed · Review')
             self.ready_heading.set_visible(True)
@@ -2590,8 +2692,7 @@ class DashboardWindow(Gtk.Window):
             self.ready_heading.set_text('Bound task')
             self.ready_heading.set_visible(True)
         elif gid and not title_txt:
-            goal = goals.get(self.app.db, gid)
-            gname = goal['name'] if goal else 'goal'
+            gname = self._goal_name or 'goal'
             self.ready_heading.set_text(f'Goal · {gname}')
             self.ready_heading.set_visible(True)
         else:
@@ -2601,8 +2702,8 @@ class DashboardWindow(Gtk.Window):
         elif self.selected_work:
             verb = 'Continue'
         elif gid and not title_txt:
-            goal = goals.get(self.app.db, gid)
-            verb = f"Start {goal['name']}" if goal else 'Start'
+            name = self._goal_name
+            verb = 'Start ' + (name[:12] + '…' if len(name) > 13 else name)
         elif not title_txt:
             verb = 'Start untitled'
         else:
@@ -2615,7 +2716,16 @@ class DashboardWindow(Gtk.Window):
             self.start_btn.set_tooltip_text('Start the visible timer · Enter / Ctrl+Enter')
         mode = 'Research' if self.selected_profile == 'research' else 'Closed work'
         rest = self.break_spin.get_value_as_int()
-        self.plan_details.set_label('Options ▾')
+        full = f'Start {self._goal_name}' if gid and not title_txt else verb
+        self.start_btn.get_accessible().set_name(f'{full} · {self.selected_minutes} min')
+        if gid and not title_txt:
+            self.start_btn.set_tooltip_text(full)
+        overrides = []
+        if rest != self._initial_break:
+            overrides.append(f'{rest}m break')
+        if gid:
+            overrides.append(self._goal_name[:10] + ('…' if len(self._goal_name) > 10 else ''))
+        self.plan_details.set_label(' · '.join(['Options'] + overrides) + ' ▾')
         self.plan_details.get_accessible().set_name(
             f'Options, {self.selected_minutes} minutes, {mode}, {rest} minute break')
         for mins, btn in self.preset_btns.items():
@@ -2625,7 +2735,8 @@ class DashboardWindow(Gtk.Window):
             else:
                 ctx.remove_class('fd-pill-active')
         self._syncing_mode = True
-        self.prof_btns[self.selected_profile].set_active(True)
+        for key, button in self.prof_btns.items():
+            button.set_active(key == self.selected_profile)
         self._syncing_mode = False
         for key, label in (('research', 'Research'), ('closed', 'Closed work')):
             self.prof_btns[key].set_label(('✓ ' if key == self.selected_profile else '') + label)
@@ -2659,12 +2770,13 @@ class DashboardWindow(Gtk.Window):
         self._sync_ready_pills()
 
     def _on_break_spin(self, spin):
+        self._sync_ready_pills()
         val = spin.get_value_as_int()
         if val != self.app.cfg['break_minutes']:
             self.app.update_config(lambda d: d.update(break_minutes=val))
 
     def _mode_changed(self, button, profile):
-        if button.get_active() and not self._syncing_mode:
+        if not self._syncing_mode:
             self._set_profile(profile, remember=True)
 
     def _sync_mode_hint(self):
@@ -2672,6 +2784,7 @@ class DashboardWindow(Gtk.Window):
         closed = self.selected_profile == 'closed'
         needs_setup = closed and not self.app._closed_ready()
         self.mode_setup.set_visible(needs_setup)
+        self.mode_hint.set_visible(needs_setup)
         if needs_setup:
             hint = 'Connect your browser and desktop first.'
         elif closed:
@@ -2727,6 +2840,7 @@ class DashboardWindow(Gtk.Window):
 
     def _refresh_steps(self):
         task = self._current_task_name()
+        self._steps_key = self.selected_work, task
         items = list_subtasks(self.app.db, task=task, work_id=self._work_id())
         done_cnt = sum(1 for x in items if x['done'])
         self.steps_heading.set_text(task)
@@ -2827,7 +2941,7 @@ class DashboardWindow(Gtk.Window):
         self.app.toggle_park(item['id'])
 
     def _submit_ready_form(self, minutes=None, *, override_booking=False):
-        if self.app.state or self.app.starting:
+        if self.app.state or self.app.starting or any(self._preedit.values()):
             return
         if self.selected_profile == 'closed' and not self.app._closed_ready():
             self._sync_mode_hint()
@@ -2837,7 +2951,7 @@ class DashboardWindow(Gtk.Window):
         feat = dash.get('featured')
         if (not override_booking and feat and feat.get('kind') == 'due_booking'
                 and self._has_active_user_draft()
-                and self.selected_work != feat.get('work_id')):
+                and (not self.selected_work or self.selected_work != feat.get('work_id'))):
             self._sync_booking_conflict_row()
             self.booking_override_btn.grab_focus()
             return
@@ -2904,23 +3018,21 @@ class DashboardWindow(Gtk.Window):
         if minutes is not None:
             self._submit_ready_form(minutes=minutes)
             return
-        # Ctrl+Enter on ready Focus: typed/explicitly selected form always wins.
-        # With untouched blank input, start a single current eligible booking
-        # or focus conflict choices; never implicitly start a future booking or suggestion.
-        if not self._has_active_user_draft():
-            dash = getattr(self, '_focus_dashboard', None) or {}
-            sim_due = dash.get('simultaneous_due') or []
-            if len(sim_due) > 1:
-                btn = self._focus_controls.get(('alert_view_all', None))
-                if btn and btn.get_visible():
-                    btn.grab_focus()
-                    return
-            feat = dash.get('featured')
-            if feat and feat['kind'] == 'due_booking':
-                primary = self._focus_controls.get(('primary_start', feat['key']))
-                if primary and primary.get_sensitive():
-                    primary.clicked()
-                    return
+        if self._task_conflict:
+            self.task_review.grab_focus()
+            return
+        rows = (self._focus_dashboard or {}).get('current_bookings', [])
+        if rows and not self._has_active_user_draft():
+            for row in rows:
+                for action in ('primary_start', 'review', 'primary_move', 'original'):
+                    button = self._focus_controls.get((action, row['id']))
+                    if button and button.get_sensitive():
+                        if len(rows) == 1 and action == 'primary_start':
+                            button.clicked()
+                        else:
+                            button.grab_focus()
+                        return
+            return
         self._submit_ready_form()
 
     def start_goal(self, goal, minutes=10, profile=None):
@@ -3027,6 +3139,13 @@ class DashboardWindow(Gtk.Window):
         focus = self.get_focus()
         in_text = isinstance(focus, (Gtk.Entry, Gtk.TextView, Gtk.SpinButton))
 
+        if any(self._preedit.values()):
+            return False
+        if ctrl and keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            if (Gtk.grab_get_current() or self.plan_details.get_active()
+                    or (focus and focus not in (self.goal_entry, self.first_entry, self.start_btn))
+                    or any(w.get_visible() and w.get_modal() for w in Gtk.Window.list_toplevels() if w != self)):
+                return False
         if ctrl and keyval == Gdk.KEY_z and not in_text:
             if self._undo:
                 return self.undo_edit()
@@ -3116,21 +3235,12 @@ class DashboardWindow(Gtk.Window):
         if not key:
             return False
         on_break = self.app.state.get('phase') == 'break'
-        if item.get('reminder_decision') in ('held', 'missed'):
-            if on_break:
-                self.notebook.set_current_page(0)
-                self.feedback('Reminder held', 'End your break to review this reminder in today’s log.')
-                return True
-            self.notebook.set_current_page(0)
-            if hasattr(self, 'log_expand'):
-                self.log_expand.set_expanded(True)
-                self.log_expand.grab_focus()
-            return True
         now = dt.datetime.now()
         rem_day = (dt.date.fromisoformat(item['reminder_day'])
                    if item.get('reminder_day')
                    else dt.datetime.fromtimestamp(item['reminder_due']).date())
-        events = agenda.day_events(self.app.db, rem_day, self.app.cfg, now, self.app.state)
+        view = agenda.day_view(self.app.db, rem_day, self.app.cfg, now, {} if on_break else self.app.state)
+        events = view['events']
         event = next((e for e in events if e['kind'] == 'focus' and agenda.event_key(e) == key), None)
         appt = (event or {}).get('appointment') or {}
         minutes = agenda.appointment_minutes(self.app.db, appt, self.app.cfg['minutes']) if appt else 0
@@ -3141,12 +3251,15 @@ class DashboardWindow(Gtk.Window):
                 or bool(appt.get('automatic')) != bool(item.get('reminder_automatic'))):
             self.feedback('Booking changed', 'This booking changed. Review the new time.')
             return True
+        if appt['decision'] in ('held', 'missed') or item.get('reminder_decision') in ('held', 'missed'):
+            self.day_page.review_occurrence(next(row for row in view['rows'] if row['event'] is event))
+            return True
         raw_start = event.get('raw_start', event['start'])
         until = event.get('until', event['end'])
         if now >= until:
             self.feedback('Booking ended', 'This booking has ended. Move it or start a fresh timer.')
             return True
-        run_mins = agenda.remaining_booking_minutes(event, now, cfg_minutes=self.app.cfg['minutes'])
+        run_mins = agenda.remaining_booking_minutes(event, now, view=view, cfg_minutes=self.app.cfg['minutes'])
         if raw_start <= now < until and run_mins < 1:
             self.feedback('Less than 1 minute left', 'Move this booking or start a fresh timer.')
             return True
@@ -3537,6 +3650,7 @@ class DashboardWindow(Gtk.Window):
                 f"{topic['title']} · {academics.TOPIC_LABELS.get(topic['status'], topic['status'])} (click to advance)"
             )
             flow.add(btn)
+            btn.get_parent().set_can_focus(False)
         self.break_topics_box.pack_start(flow, False, False, 0)
         self.break_topics_box.set_visible(True)
         self.break_topics_box.show_all()
@@ -3592,6 +3706,8 @@ class DashboardWindow(Gtk.Window):
                                 note=note if note != self._saved_note else None,
                                 result=result if result != self._saved_result else None)
         self._saved_note, self._saved_result = note, result
+        if outcome == 'Blocked':
+            self.break_details_expand.set_expanded(True)
         if not outcome:
             self.break_feedback.set_text('Notes saved')
 
@@ -3957,8 +4073,10 @@ class DashboardWindow(Gtk.Window):
             break
         dlg.destroy()
 
-    def _render_work(self, box, items, history=False):
+    def _render_work(self, box, items, history=False, *, view=None):
         clear_children(box)
+        views = {view['day']: view} if view else {}
+        now = view['now'] if view else dt.datetime.now()
         if history and not items:
             box.add(goal_ui.label('No work logged in this period.'))
         for item in items:
@@ -4029,9 +4147,29 @@ class DashboardWindow(Gtk.Window):
                     tomorrow.set_tooltip_text('Set the first action and a reminder for tomorrow')
                     row.pack_end(tomorrow, False, False, 0)
                 if item['decision'] in worklog.PENDING_DECISIONS:
-                    minutes = item['reminder_minutes'] or (10 if '/goal-' in item['appointment'] else self.app.cfg['minutes'])
-                    row.pack_end(make_button(f'Start · {minutes} min', lambda k=item['appointment']:
-                                 self.app.schedule_action(k, 'requested'), 'fd-pill'), False, False, 0)
+                    key = item['appointment']
+                    day = dt.datetime.fromtimestamp(item['reminder_due'] or item['planned']).date()
+                    if day not in views:
+                        views[day] = agenda.day_view(self.app.db, day, self.app.cfg, now)
+                    source = views[day]
+                    booked = next((r for r in source['rows'] if r['kind'] == 'focus'
+                                   and agenda.event_key(r['event']) == key), None)
+                    if booked:
+                        ev = booked['event']
+                        mins = booked['remaining_minutes']
+                        if booked['movable']:
+                            row.add(make_button('Move…', lambda e=ev, d=day: self.day_page.move(e, day=d), 'fd-mini'))
+                        if self.app.is_starting_key(key):
+                            btn = make_button('Starting…', lambda: None)
+                            btn.set_sensitive(False)
+                            row.add(btn)
+                        elif booked['needs_review']:
+                            row.add(make_button('Review', lambda rd=booked: self.day_page.review_occurrence(rd)))
+                        elif mins and day == now.date():
+                            row.add(make_button(f'Start · {mins} min', lambda e=ev, d=day, m=mins:
+                                                self._act_on_focus_event(e, d, 'requested', minutes=m), 'fd-pill'))
+                        elif not mins and now < booked['until']:
+                            text.add(goal_ui.label('Under 1 min left'))
                 else:
                     row.pack_end(make_button('Continue', lambda w=item: self._resume(w), 'fd-pill'), False, False, 0)
             box.pack_start(row, False, False, 0)
@@ -4256,13 +4394,10 @@ class DashboardWindow(Gtk.Window):
     def _has_active_user_draft(self):
         if not hasattr(self, '_original_form'):
             return False
-        if self._explicit_selection or self._form_touched:
-            return True
-        if (self.goal_entry.get_text(), self.first_entry.get_text()) != self._original_form:
-            return True
-        if goal_ui.goal_id(self.goal_choice) != self._original_goal_id:
-            return True
-        return False
+        fields = self.goal_entry.get_text(), self.first_entry.get_text()
+        self._form_touched = (fields != self._original_form or
+                              goal_ui.goal_id(self.goal_choice) != self._original_goal_id)
+        return self._explicit_selection or self._form_touched
 
     def _render_focus_dashboard(self, dash, fw, notice, *, focus_key=None):
         self._featured_minutes = self.selected_minutes
@@ -4277,48 +4412,9 @@ class DashboardWindow(Gtk.Window):
         has_draft = self._has_active_user_draft()
         feat = dash.get('featured')
         due_rows = dash.get('due_rows') or []
-        sim_due = dash.get('simultaneous_due') or []
-
-        self.focus_new_btn.set_visible(feat is not None)
-        if feat and feat['kind'] == 'recovery':
-            self.recovery_row.hide()
-        if has_draft and due_rows:
-            first_due = due_rows[0]
-            mode_txt = 'Auto-start' if first_due['automatic'] else 'Reminder'
-            bar = styled(Gtk.Box(spacing=8), 'fd-focus-alert')
-            lbl = styled(Gtk.Label(
-                label=f"{mode_txt} due · {first_due['range_text']} · {first_due['title']} (draft kept)",
-                xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=46,
-            ), 'fd-goal-line')
-            bar.pack_start(lbl, True, True, 0)
-            rem_mins = agenda.remaining_booking_minutes(
-                first_due['event'], dash['now'], view=dash.get('view'), cfg_minutes=self.app.cfg['minutes']
-            )
-            if rem_mins >= 1:
-                start_btn = make_button(
-                    f'Start {rem_mins} min',
-                    lambda e=first_due['event'], d=dash['day'], m=rem_mins: self._act_on_focus_event(e, d, 'requested', minutes=m),
-                    'fd-mini',
-                )
-                start_btn.get_accessible().set_name(f"Start {first_due['title']}, {rem_mins} minutes")
-                controls[('alert_start', first_due['id'])] = start_btn
-                bar.pack_end(start_btn, False, False, 0)
-            alert_items.append(bar)
-
-        if len(sim_due) > 1:
-            bar = styled(Gtk.Box(spacing=8), 'fd-focus-alert')
-            lbl = styled(Gtk.Label(
-                label=f'{len(sim_due)} reminders due now · choose which to start',
-                xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
-            ), 'fd-goal-line')
-            bar.pack_start(lbl, True, True, 0)
-            view_btn = make_button('View all', self._open_today_tasks, 'fd-mini')
-            controls[('alert_view_all', None)] = view_btn
-            bar.pack_end(view_btn, False, False, 0)
-            alert_items.append(bar)
-
-        if dash.get('needs_review'):
-            review_rows = dash['needs_review']
+        self.focus_new_btn.show()
+        review_rows = [r for r in dash['needs_review'] if r not in due_rows]
+        if review_rows:
             count = len(review_rows)
             noun = 'reminder needs' if count == 1 else 'reminders need'
             bar = styled(Gtk.Box(spacing=8), 'fd-focus-alert')
@@ -4339,9 +4435,10 @@ class DashboardWindow(Gtk.Window):
             alert_items.append(bar)
 
         prot = dash.get('protected_now')
-        if prot:
+        if prot and not due_rows:
             bar = styled(Gtk.Box(spacing=8), 'fd-dayline')
-            description = ' · '.join(dict.fromkeys((prot['label'], prot['title'])))
+            description = (prot['label'] if prot['kind'] == 'travel' else
+                           ' · '.join(dict.fromkeys((prot['label'], prot['title']))))
             bar.pack_start(
                 styled(Gtk.Label(
                     label=f"Now · {description} until {prot['end_text']}",
@@ -4359,156 +4456,99 @@ class DashboardWindow(Gtk.Window):
             self.focus_alert_box.pack_start(bar, False, False, 0)
         self.focus_alert_box.set_visible(bool(alert_items))
 
-        # Current booking sits above the composer; other featured cards sit inside focus_split.
-        clear_children(self.focus_booking_box)
-        clear_children(self.focus_primary_box)
-        is_current_booking = bool(feat and feat['kind'] == 'due_booking')
-        target_box = self.focus_booking_box if is_current_booking else self.focus_primary_box
-        self.focus_booking_box.set_visible(is_current_booking)
-        self.focus_primary_box.set_visible(not is_current_booking)
-        if feat is None:
-            title = 'Nothing scheduled today' if dash['empty_day'] and not prot else 'No focus task selected'
-            target_box.pack_start(
-                styled(Gtk.Label(label=title, xalign=0, wrap=True), 'fd-focus-title'), False, False, 0)
+        card = self.focus_booking_box
+        strip = self.focus_primary_box
+        clear_children(card)
+        clear_children(strip)
+        is_current_booking = bool(due_rows)
+        card.set_visible(is_current_booking)
+        self.focus_split.set_visible(is_current_booking)
+        self.focus_split.queue_resize()
+        if due_rows and prot:
+            name = prot['label'] if prot['kind'] == 'travel' else prot['title']
+            card.add(goal_ui.label(f"Overlaps {name} · {prot['range_text']} · Move to start later"))
+        day = dash['day']
+        for row in due_rows:
+            event, ident = row['event'], row['id']
+            mins = row['remaining_minutes']
+            key = agenda.event_key(event)
+            status = 'Booked'
+            if row['continued']:
+                status = 'From yesterday'
+            elif row['needs_review']:
+                status = 'Reminder ' + event['appointment']['decision']
+            time_left = f'{mins} min left' if mins else 'Under 1 min left'
+            card.add(goal_ui.label(f"{status} {row['range_text']} · {time_left}", 'fd-muted'))
+            title = styled(Gtk.Label(label=row['title'], xalign=0, wrap=True, max_width_chars=32, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                                     lines=2, ellipsize=Pango.EllipsizeMode.END), 'fd-focus-title')
+            title.set_tooltip_text(row['title'])
+            card.add(title)
+            action = (row.get('work') or {}).get('action')
+            if action:
+                card.add(goal_ui.label('Next · ' + action))
+            if row.get('work') and row['work']['profile'] == 'closed':
+                title.set_tooltip_text(row['title'] + ' · Closed work')
             actions = Gtk.Box(spacing=8)
-            add_btn = make_button('+ New task…', self._capture_task, 'fd-plain')
-            tasks_btn = make_button("All today's tasks", self._open_today_tasks)
-            controls[('primary_new', None)] = add_btn
-            controls[('primary_tasks', None)] = tasks_btn
-            actions.pack_end(add_btn, False, False, 0)
-            actions.pack_end(tasks_btn, False, False, 0)
-            target_box.pack_start(actions, False, False, 0)
-        else:
-            top = Gtk.Box(spacing=8)
-            top.pack_start(styled(Gtk.Label(label=feat['eyebrow'], xalign=0), 'fd-eyebrow'), True, True, 0)
-            window = feat.get('window_text')
-            if window:
-                top.pack_end(styled(Gtk.Label(label=window, xalign=1), 'fd-focus-clock'), False, False, 0)
-            target_box.pack_start(top, False, False, 0)
-
-            title_lbl = styled(Gtk.Label(
-                label=feat['title'], xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=48,
-            ), 'fd-focus-title')
-            title_lbl.set_lines(2)
-            title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            title_lbl.set_tooltip_text(feat['title'])
-            target_box.pack_start(title_lbl, False, False, 0)
-
-            if feat.get('action'):
-                target_box.pack_start(
-                    styled(Gtk.Label(
-                        label=f"Next · {feat['action']}", xalign=0, wrap=True,
-                        wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=54,
-                    ), 'fd-goal-line'),
-                    False, False, 0,
-                )
-            if feat.get('checkpoint'):
-                target_box.pack_start(
-                    styled(Gtk.Label(
-                        label=f"Checkpoint · {feat['checkpoint']}", xalign=0, wrap=True,
-                        wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=54,
-                    ), 'fd-muted'),
-                    False, False, 0,
-                )
-
-            bottom = Gtk.Box(spacing=8)
-            prof_name = 'Closed work' if feat.get('profile') == 'closed' else 'Research'
-            meta_parts = [p for p in (feat.get('course_label'), prof_name) if p]
-            if feat['kind'] == 'future_booking':
-                meta_parts.append('Auto-start' if feat.get('automatic') else 'Reminder')
-            elif feat['kind'] == 'due_booking':
-                meta_parts.append('Auto-start' if feat.get('automatic') else 'Reminder')
-            bottom.pack_start(
-                styled(Gtk.Label(label=' · '.join(meta_parts), xalign=0, wrap=True), 'fd-muted'),
-                True, True, 0,
-            )
-
-            kind = feat['kind']
-            if kind in ('due_booking', 'future_booking'):
-                ev, ev_day = feat['event'], feat['day']
-                mins = (
-                    feat.get('remaining_minutes')
-                    if kind == 'due_booking' and type(feat.get('remaining_minutes')) is int
-                    else (agenda.remaining_booking_minutes(ev, dash['now'], view=dash.get('view'),
-                                                           cfg_minutes=self.app.cfg['minutes'])
-                          if kind == 'due_booking' else feat['duration_minutes'])
-                )
-                more_items = [
-                    ('Skip this occurrence', lambda e=ev, d=ev_day: self._act_on_focus_event(e, d, 'skipped')),
-                    ('Open Day', self._open_today_in_day),
-                ]
-                if feat.get('work_id'):
-                    more_items.append(('Task details', lambda w=feat['work_id']: self._open_focus_work_details(w)))
-                more_btn = academics_ui.action_menu('More', more_items, description=f"More actions for {feat['title']}")
-                move_btn = make_button('Move…', lambda e=ev, d=ev_day: self.day_page.move(e, day=d) if hasattr(self, 'day_page') else None)
-                controls[('primary_move', feat['key'])] = move_btn
-                controls[('primary_more', feat['key'])] = more_btn
-                bottom.pack_end(more_btn, False, False, 0)
-                bottom.pack_end(move_btn, False, False, 0)
-                if kind == 'due_booking' and mins < 1:
-                    move_btn.get_style_context().add_class('suggested-action')
-                else:
-                    start_label = f'Start {mins} min' if kind == 'due_booking' else f'Start early · {mins} min'
-                    start_cls = 'suggested-action' if kind == 'due_booking' and not has_draft else 'fd-options'
-                    start_btn = make_button(
-                        start_label,
-                        lambda e=ev, d=ev_day, m=mins: self._act_on_focus_event(e, d, 'requested', minutes=m),
-                        start_cls,
-                    )
-                    start_btn.set_tooltip_text(
-                        'Start this booked reminder now (remaining time)' if kind == 'due_booking'
-                        else 'Start this upcoming reminder early and update its appointment'
-                    )
-                    start_btn.get_accessible().set_name(f"{start_label}, {feat['title']}, {prof_name}")
-                    controls[('primary_start', feat['key'])] = start_btn
-                    bottom.pack_end(start_btn, False, False, 0)
-            elif kind == 'recovery':
+            card.add(actions)
+            if row['continued']:
+                original = row['raw_start'].date()
+                btn = make_button('Open original day', lambda d=original: self.day_page._jump_to_day(d))
+                controls['original', ident] = btn
+                actions.add(btn)
+                continue
+            starting = self.app.is_starting_key(key)
+            if row['needs_review'] and not starting:
+                btn = make_button('Review', lambda rd=row: self.day_page.review_occurrence(rd))
+                controls['review', ident] = btn
+                actions.add(btn)
+            elif mins or starting:
+                primary = len(due_rows) == 1 and not has_draft
+                btn = make_button('Starting…' if starting else f'Start · {mins} min',
+                                  lambda e=event, m=mins: self._act_on_focus_event(e, day, 'requested', minutes=m),
+                                  'suggested-action' if primary else 'fd-options')
+                btn.get_accessible().set_name(f"{btn.get_label()}, {row['title']}")
+                btn.set_sensitive(not starting)
+                controls['primary_start', ident] = btn
+                actions.add(btn)
+            move = make_button('Move…', lambda e=event: self.day_page.move(e, day=day), 'fd-mini')
+            controls['primary_move', ident] = move
+            actions.add(move)
+            actions.add(make_button('Skip', lambda e=event: self._act_on_focus_event(e, day, 'skipped'), 'fd-mini'))
+            if mins and not row['needs_review'] and len(due_rows) == 1:
+                options = [('Open Day', self._open_today_in_day)]
+                if row.get('work_id'):
+                    options.append(('Task details', lambda w=row['work_id']: self._open_focus_work_details(w)))
+                more = academics_ui.action_menu('More', options, description=f"More actions for {row['title']}")
+                controls['primary_more', ident] = more
+                actions.add(more)
+            actions.set_sensitive(not starting)
+        if not due_rows and not prot and feat and feat['kind'] in ('ready_next', 'recovery'):
+            cand = feat.get('candidate')
+            if cand:
+                mins, _ = worklog.suggestion_fit(cand, fw, self.selected_minutes, dash['now'])
+                verb = 'Next Up'
+                callback = lambda: self.app.start_next(candidate=cand, minutes=self.selected_minutes)
+            else:
                 wid = feat['work_id']
                 mins = self.selected_minutes
-                def dismiss():
-                    # Keep the CLI resume target while removing this card.
-                    self._dismissed_resume = wid
-                    self.app.dismiss_recovery()
-
-                dismiss_btn = make_button('Dismiss', dismiss, 'fd-plain')
-                resume_btn = make_button(
-                    f'Resume · {mins} min',
-                    lambda w=wid, m=mins: self.app.start(overrides={'work_id': w, 'minutes': m}),
-                    'fd-options',
-                )
-                controls[('primary_start', feat['key'])] = resume_btn
-                controls[('primary_dismiss', feat['key'])] = dismiss_btn
-                bottom.pack_end(dismiss_btn, False, False, 0)
-                bottom.pack_end(resume_btn, False, False, 0)
-            elif kind == 'ready_next':
-                cand = feat['candidate']
-                fit_mins, reason = worklog.suggestion_fit(cand, fw, self.selected_minutes, dash['now'])
-                if reason:
-                    target_box.pack_start(
-                        styled(Gtk.Label(label=reason, xalign=0, wrap=True), 'fd-muted'),
-                        False, False, 0,
-                    )
-                if cand.get('resource'):
-                    open_btn = make_button('Open', lambda r=cand['resource']: self._open_uri(r), 'fd-plain')
-                    controls[('primary_open', feat['key'])] = open_btn
-                    bottom.pack_end(open_btn, False, False, 0)
-                if fit_mins:
-                    verb = 'Start anyway' if notice else 'Start'
-                    start_btn = make_button(
-                        f'{verb} · {fit_mins} min',
-                        lambda it=cand: self.app.start_next(candidate=it, minutes=self.selected_minutes),
-                        'fd-options',
-                    )
-                    start_btn.get_accessible().set_name(f"{verb} {fit_mins} minutes, {feat['title']}, {prof_name}")
-                    controls[('primary_start', feat['key'])] = start_btn
-                    bottom.pack_end(start_btn, False, False, 0)
-                else:
-                    tasks_btn = make_button("All today's tasks", self._open_today_tasks)
-                    controls[('primary_tasks', None)] = tasks_btn
-                    bottom.pack_end(tasks_btn, False, False, 0)
-
-            target_box.pack_start(bottom, False, False, 0)
-        for child in target_box.get_children():
+                verb = 'Resume' if self.app.recovered_id == wid else 'Continue'
+                callback = lambda: self.app.start(overrides={'work_id': wid, 'minutes': mins})
+            if mins:
+                label = Gtk.Label(label=f"{verb} · {feat['title']}", xalign=0, ellipsize=Pango.EllipsizeMode.END)
+                label.set_tooltip_text(feat['title'])
+                strip.pack_start(label, True, True, 0)
+                btn = make_button(f'Start · {mins} min', callback, 'fd-mini')
+                controls['primary_start', feat['key']] = btn
+                strip.add(btn)
+                if not cand:
+                    def dismiss():
+                        self._dismissed_resume = wid
+                        self.app.dismiss_recovery()
+                    dismiss_btn = make_button('Dismiss', dismiss, 'fd-plain')
+                    controls['primary_dismiss', feat['key']] = dismiss_btn
+                    strip.add(dismiss_btn)
+        strip.set_visible(bool(strip.get_children()))
+        for child in card.get_children() + strip.get_children():
             child.show_all()
         # One filled primary button: current booking if eligible and form untouched, otherwise manual Start.
         booking_is_primary = bool(is_current_booking and not has_draft)
@@ -4567,11 +4607,15 @@ class DashboardWindow(Gtk.Window):
         later_foot.pack_end(all_tasks_btn, False, False, 0)
         self.focus_later_box.pack_start(later_foot, False, False, 0)
         self.focus_later_box.show_all()
-        full_day_btn.set_visible(not prot)
+        full_day_btn.set_visible(not prot or bool(due_rows))
         all_tasks_btn.set_visible(('primary_tasks', None) not in controls)
         later_foot.set_visible(bool(dash.get('more_count') or all_tasks_btn.get_visible()))
 
         self._focus_controls = controls
+        if focus_key and focus_key not in controls:
+            move_key = ('primary_move', focus_key[1])
+            if move_key in controls:
+                focus_key = move_key
         if focus_key is not None and focus_key in controls:
             btn = controls[focus_key]
             if btn.get_visible() and btn.get_sensitive():
@@ -4618,18 +4662,15 @@ class DashboardWindow(Gtk.Window):
             parts = [notice] if notice else []
             fit_mins = None
             open_info = dash.get('open_until')
-            if fw and fw.get('in_booking'):
-                # Booking card displays the reservation; suppress competing open-window/fit banners.
+            if dash['protected_now'] or dash['current_bookings']:
                 parts = []
-            elif fw and fw['in_class']:
-                parts.append(f"In class · {fw['label']} until {fw['ends_at']}")
-            elif fw and fw.get('in_meal'):
-                parts.append(f"{fw['label']} until {fw['ends_at']}")
             elif open_info and not notice:
                 boundary = open_info.get('boundary')
                 if boundary:
                     b_label = boundary.get('label') or boundary.get('title') or 'Next commitment'
-                    if open_info['minutes'] >= 10:
+                    if b_label == 'Leave for class':
+                        parts.append(f"Class travel in {open_info['minutes']} min")
+                    elif open_info['minutes'] >= 10:
                         parts.append(f"Open until {open_info['end_text']} · {b_label}")
                         if fw and 10 <= fw['suggested_minutes'] < core.MAX_FOCUS_MINUTES:
                             fit_mins = fw['suggested_minutes']
@@ -4757,43 +4798,17 @@ class DashboardWindow(Gtk.Window):
         pending_items = [i for i in items if i['decision'] in worklog.PENDING_DECISIONS]
         logged_items = [i for i in items if i['decision'] not in worklog.PENDING_DECISIONS]
         clear_children(self.today_slot_box)
-        if pending_items and logged_items:
-            self.today_slot_box.pack_start(styled(Gtk.Label(label='Unresolved plans', xalign=0), 'fd-section'), False, False, 0)
-            pend_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            self._render_work(pend_box, pending_items)
-            self.today_slot_box.pack_start(pend_box, False, False, 0)
-            self.today_slot_box.pack_start(styled(Gtk.Label(label='Actual work', xalign=0), 'fd-section'), False, False, 0)
-            log_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            self._render_work(log_box, logged_items)
-            self.today_slot_box.pack_start(log_box, False, False, 0)
+        if items:
+            for heading, group in [('Unresolved plans', pending_items), ('Actual work', logged_items)]:
+                self.today_slot_box.add(styled(Gtk.Label(label=heading, xalign=0), 'fd-section'))
+                rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                self._render_work(rows, group, view=view if day_items is not None else None)
+                self.today_slot_box.add(rows)
         else:
-            self._render_work(self.today_slot_box, items)
-        now = dt.datetime.now()
-        upcoming = []
-        for slot in self.app.cfg['schedule'] + agenda.focus_slots(self.app.db, now.date()):
-            if not slot.get('enabled', True) or now.weekday() not in slot['days']:
-                continue
-            key = self.app.slot_key(now.date(), slot)
-            if worklog.appointment(self.app.db, key):
-                continue
-            if slot['time'] > now.strftime('%H:%M') and not self.app.db.execute(
-                    'SELECT 1 FROM slots WHERE key=?', (key,)).fetchone():
-                upcoming.append((slot['time'], key, slot))
-        if upcoming:
-            clock, key, slot = min(upcoming, key=lambda v: v[0])
-            row = Gtk.Box(spacing=6)
-            mode = 'Auto' if slot.get('automatic', True) else 'Remind'
-            label = f"{clock} · {mode} · {slot.get('task') or self.app.cfg['task']}"
-            row.pack_start(Gtk.Label(label=label, xalign=0, wrap=True), True, True, 0)
-            for caption, action in [('Skip today', 'skipped'), ('Start now', 'requested')]:
-                row.pack_end(make_button(caption, lambda a=action: self.app.schedule_action(key, a, slot), 'fd-mini'),
-                             False, False, 0)
-            self.today_slot_box.pack_start(row, False, False, 0)
-        if not items and not upcoming:
             empty = styled(Gtk.Label(label='Your first result will appear here.', xalign=0), 'fd-muted')
             self.today_slot_box.pack_start(empty, False, False, 0)
         self.today_slot_box.show_all()
-        if upcoming or any(w['decision'] in worklog.PENDING_DECISIONS for w in items):
+        if pending_items:
             held = any(w['decision'] == 'held' for w in items)
             self.log_expand.set_label('Today’s log · Held reminders' if held else 'Today’s log · Reminders')
 
@@ -4992,6 +5007,7 @@ class DashboardWindow(Gtk.Window):
             rm.set_tooltip_text(f'Remove {item}')
             chip.pack_end(rm, False, False, 0)
             flow.add(chip)
+            chip.get_parent().set_can_focus(False)
         if not items:
             none_lbl = Gtk.Label(label='None configured', xalign=0)
             none_lbl.get_style_context().add_class('fd-muted')

@@ -52,13 +52,13 @@ def _seed(app):
                                   'Absent' if i % 9 == 0 else 'Present', slot_id=o['slot_id'],
                                   override_id=o['override_id'], now=ts - 3600)
     wids = []
-    for i in range(40):
+    for i in range(300):
         due_at = (ts - 600 if i == 0 else ts + (3 + (i - 1) * 2) * 3600 if i < 10
                   else ts + (i - 7) * 86400 if i < 24 else None)
         wid = worklog.create(db, f'Task {i + 1}', 'research', 'course', f'Step {i + 1}', now=ts - (i + 1) * 3600,
                              course_id=cids[i % len(cids)], kind='assignment' if i % 2 else 'study',
                              due_at=due_at, estimate_minutes=30)
-        if i >= 35:
+        if i >= 295:
             worklog.update(db, wid, outcome='Done')
         elif i < 5:
             core.add_subtask(db, f'Task {i + 1}', f'Check {i + 1}', now_ts=ts, work_id=wid)

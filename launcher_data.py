@@ -105,11 +105,14 @@ def _selection_recency(item):
     return _RECENT_SELECTIONS.get(key, 0)
 
 
-def _format_reminder_meta(appt, now_dt, default_minutes):
+class _Catalog(list):
+    next_change_at = None
+
+
+def _format_reminder_meta(appt, now_dt, default_minutes, studies=None, view=None):
     """Format a pending appointment into concise time-first metadata without SQL."""
     start = dt.datetime.fromtimestamp(appt['due'])
-    is_goal = '/goal-' in (appt.get('key') or '')
-    minutes = appt.get('minutes') or (10 if is_goal else default_minutes)
+    minutes = agenda.resolve_occurrence_minutes(default_minutes, appt=appt, study_minutes_by_work=studies)
     end = start + dt.timedelta(minutes=minutes)
     today = now_dt.date()
     clock = agenda.format_clock_range(start, end, today=today, include_day=False)
@@ -131,7 +134,7 @@ def _format_reminder_meta(appt, now_dt, default_minutes):
         remaining_minutes = minutes
     elif now_dt < end:
         timing = 'current'
-        remaining_minutes = max(0, int((end - now_dt).total_seconds() // 60))
+        remaining_minutes = agenda.remaining_booking_minutes(dict(start=start, end=end), now_dt, view=view)
     else:
         timing = 'elapsed'
         remaining_minutes = 0
@@ -334,6 +337,9 @@ def palette_items(db, query='', phase=None, extended=False, *, cfg=None, now=Non
     assessments = academics.list_assessments(db)
     prep_by_id = {a['work_id']: a for a in assessments if a.get('work_id')}
     pending_by_work = _batch_pending_appointments(db)
+    studies = agenda._study_minutes_map(db, [wid for wid, a in pending_by_work.items() if not a.get('minutes')])
+    config = dict(dict(schedule=[], task='', minutes=default_minutes), **(cfg or {}))
+    view = agenda.day_view(db, now_dt.date(), config, now_dt) if pending_by_work else None
     listed_work = set()
     for w in worklog.list_work(db):
         if w['archived']:
@@ -358,7 +364,7 @@ def palette_items(db, query='', phase=None, extended=False, *, cfg=None, now=Non
         label = ' · '.join(p for p in (course_tag, goal_name) if p and p != w['task'])
         profile_text = 'Closed work' if w['profile'] == 'closed' else 'Research'
         appt = pending_by_work.get(w['id'])
-        rem_meta = _format_reminder_meta(appt, now_dt, default_minutes) if appt else _empty_reminder_meta()
+        rem_meta = _format_reminder_meta(appt, now_dt, default_minutes, studies, view) if appt else _empty_reminder_meta()
         reminder_label = rem_meta['reminder_label']
         deadline = academics.effective_deadline(w, prep_by_id.get(w['id']))
         due_label = due_text(deadline, now=now_ts) if deadline else ''
@@ -542,7 +548,10 @@ def palette_items(db, query='', phase=None, extended=False, *, cfg=None, now=Non
         items.append(item)
 
     _disambiguate_duplicates(items, work_meta)
-    return _filter_palette(items, query)
+    catalog = _Catalog(_filter_palette(items, query))
+    if view:
+        catalog.next_change_at = agenda.snapshot_from_view(view, now_dt, cfg=config)['next_change_at']
+    return catalog
 
 
 def _filter_palette(items, query):

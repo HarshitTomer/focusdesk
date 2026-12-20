@@ -97,7 +97,7 @@ def remaining_booking_minutes(event, now=None, *, view=None, cfg_minutes=25):
 
     - Future booking: returns resolved full duration.
     - Current booking: returns floor((until - now) / 60), clamped to any harder
-      boundary (class leave_by, fixed, meal, sleep, break) starting inside (now, until).
+      boundary (class leave_by, fixed, meal, sleep, break) intersecting [now, until).
     - Elapsed booking: returns 0 (never passes 0 or negative to the guard).
     """
     if not event:
@@ -118,6 +118,8 @@ def remaining_booking_minutes(event, now=None, *, view=None, cfg_minutes=25):
             if row['kind'] not in ('class', 'fixed', 'meal', 'sleep', 'break'):
                 continue
             b_start = row.get('leave_by') or row.get('raw_start', row['start'])
+            if b_start <= now < row.get('until', row['end']):
+                return 0
             if now < b_start < end_limit:
                 end_limit = b_start
     return max(0, int((end_limit - now).total_seconds() // 60))
@@ -828,7 +830,11 @@ def day_view(db, day, cfg, now=None, state=None, *, events=None, reserve_goals=F
     _attach_conflicts(rows)
     totals = day_totals(db, day, cfg, now, state, events=events, gaps=gaps)
     deadlines = deadline_rows(db, day, now) if include_deadlines else []
-    return dict(day=day, now=now, events=events, rows=rows, gaps=gaps, totals=totals, deadlines=deadlines)
+    view = dict(day=day, now=now, events=events, rows=rows, gaps=gaps, totals=totals, deadlines=deadlines)
+    for row in rows:
+        if row['kind'] == 'focus':
+            row['remaining_minutes'] = remaining_booking_minutes(row['event'], now, view=view)
+    return view
 
 
 def validate_live_event(db, event, day, cfg, now=None, state=None, *, reserve_goals=False):
@@ -1227,6 +1233,7 @@ def today_tasks_view(db, day, cfg, now=None, state=None, *, query='', course_id=
         not_started=not_started,
         earlier=earlier,
         hidden_current_count=hidden_current_count,
+        next_change_at=snapshot_from_view(view, now, cfg=cfg)['next_change_at'],
         counts=counts,
         overdue_count=overdue_count,
         totals=view['totals'],
@@ -1427,7 +1434,7 @@ def focus_dashboard_view(db, cfg, now=None, state=None, *, recovered_id=None, re
     """GTK-free projection for the idle Focus dashboard (Ticket E).
 
     Reuses C's `day_view` with zero writes and never invokes the 7-day planner.
-    Excludes the featured event from `later_rows` by stable row ID, never title.
+    Keep future events in `later_rows` even when they are the only plans.
     """
     now = now or dt.datetime.now()
     day = now.date()
@@ -1443,20 +1450,23 @@ def focus_dashboard_view(db, cfg, now=None, state=None, *, recovered_id=None, re
     due_rows = []
     future_focus_rows = []
     for r in focus_rows:
-        if r.get('needs_review') or r.get('continued'):
-            continue
         work = r.get('work')
         if work is not None and not _eligible_work_row(work):
             continue
         if r['start'] <= now < r['end']:
             due_rows.append(r)
-        elif r['start'] > now:
+        elif r['start'] > now and not r.get('needs_review') and not r.get('continued'):
             future_focus_rows.append(r)
     due_rows.sort(key=lambda r: (r['start'], not r['automatic'], r['id']))
     future_focus_rows.sort(key=lambda r: (r['start'], r['id']))
 
     protected_now = None
     for r in view['rows']:
+        if r['kind'] == 'class' and r.get('leave_by') and r['leave_by'] <= now < r['start']:
+            protected_now = dict(r, kind='travel', label='Leave for class', start=r['leave_by'],
+                                 end=r['start'], end_text=r['start_text'],
+                                 range_text=f"{r['leave_by']:%H:%M}–{r['start_text']}")
+            break
         if r['kind'] in ('class', 'fixed', 'meal', 'sleep', 'break') and r['start'] <= now < r['end']:
             protected_now = dict(
                 id=r['id'],
@@ -1509,7 +1519,8 @@ def focus_dashboard_view(db, cfg, now=None, state=None, *, recovered_id=None, re
             duration_minutes=row['duration_minutes'],
             window_text=f"{row['range_text']} · {_format_minutes_label(row['duration_minutes'])}",
             automatic=row['automatic'],
-            needs_review=False,
+            needs_review=row['needs_review'],
+            continued=row['continued'],
             is_future=False,
             work_id=row.get('work_id'),
             work=row.get('work'),
@@ -1540,7 +1551,7 @@ def focus_dashboard_view(db, cfg, now=None, state=None, *, recovered_id=None, re
             candidate=None,
             day=day,
         )
-    elif ready_queue:
+    elif ready_queue and not resume_item:
         cand = ready_queue[0]
         featured = dict(
             kind='ready_next',
@@ -1611,7 +1622,7 @@ def focus_dashboard_view(db, cfg, now=None, state=None, *, recovered_id=None, re
             day=day,
         )
 
-    featured_key = featured['key'] if featured and featured['kind'] in ('due_booking', 'future_booking') else None
+    current_ids = {r['id'] for r in due_rows}
     protected_key = protected_now['id'] if protected_now else None
 
     upcoming_all = [
@@ -1619,7 +1630,7 @@ def focus_dashboard_view(db, cfg, now=None, state=None, *, recovered_id=None, re
         if r['kind'] in ('focus', 'class', 'fixed', 'meal', 'sleep', 'break')
         and not r.get('needs_review')
         and r['end'] > now
-        and r['id'] != featured_key
+        and r['id'] not in current_ids
         and r['id'] != protected_key
         and not (r['kind'] == 'focus' and r.get('work') is not None and not _eligible_work_row(r.get('work')))
     ]
@@ -1636,6 +1647,7 @@ def focus_dashboard_view(db, cfg, now=None, state=None, *, recovered_id=None, re
         totals=view['totals'],
         summary_label=_dashboard_summary_label(view['totals']),
         featured=featured,
+        current_bookings=due_rows,
         due_rows=due_rows,
         simultaneous_due=due_rows if len(due_rows) > 1 else [],
         needs_review=needs_review,
