@@ -51,6 +51,7 @@ class TasksTodayUiTests(unittest.TestCase):
         self._set_fixed_now(self.now)
 
     def _set_fixed_now(self, when):
+        self._stop_dt_patches()
         self.clock.return_value = int(when.timestamp())
 
         class FixedDateTime(dt.datetime):
@@ -69,21 +70,16 @@ class TasksTodayUiTests(unittest.TestCase):
             def fromtimestamp(cls, ts):
                 return orig_date.fromtimestamp(ts)
 
-        if hasattr(self, '_dt_patches'):
-            for p in self._dt_patches:
-                p.stop()
         self._dt_patches = [
-            patch.object(agenda.dt, 'datetime', FixedDateTime),
-            patch.object(agenda_ui.dt, 'datetime', FixedDateTime),
-            patch.object(academics_ui.dt, 'datetime', FixedDateTime),
-            patch.object(academics_ui.dt, 'date', FixedDate),
+            patch.object(dt, 'datetime', FixedDateTime),
+            patch.object(dt, 'date', FixedDate),
         ]
         for p in self._dt_patches:
             p.start()
         self.addCleanup(self._stop_dt_patches)
 
     def _stop_dt_patches(self):
-        for p in getattr(self, '_dt_patches', ()):
+        for p in reversed(getattr(self, '_dt_patches', ())):
             try:
                 p.stop()
             except RuntimeError:
