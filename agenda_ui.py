@@ -12,7 +12,7 @@ import planner
 import routine_ui
 import routines
 import worklog
-from academics_ui import action_menu, short_minutes
+from academics_ui import action_menu, review_booking, short_minutes, starting
 from date_time_ui import DatePicker, TimePicker
 from goal_ui import button, label, wrap_dialog_content
 
@@ -79,7 +79,18 @@ class DayPage(Gtk.Box):
             btn.set_tooltip_text(action)
             btn.get_accessible().set_name(action)
             nav.add(btn)
-        nav.add(button('Daily routine', lambda: routine_ui.edit(win, self.day), 'fd-pill'))
+        def edit_routine():
+            routine_ui.edit(win, self.day)
+
+        routine = button('Daily routine', edit_routine, 'fd-pill')
+        overflow = action_menu('…', [('Daily routine', edit_routine)], description='Day options')
+        for control in (routine, overflow):
+            control.set_no_show_all(True)
+            nav.add(control)
+        def reflow(_, allocation):
+            routine.set_visible(allocation.width >= 760)
+            overflow.set_visible(allocation.width < 760)
+        self.connect('size-allocate', reflow)
         nav.add(button('+ Plan time', self.edit, 'suggested-action'))
         self.add(nav)
         self.suggestion = stack()
@@ -129,7 +140,16 @@ class DayPage(Gtk.Box):
         self.selected = None if day == dt.date.today() else day
         self.earlier = False
         self.refresh()
-        self.scroll.get_vadjustment().set_value(0)
+        if offset:
+            self.scroll.get_vadjustment().set_value(0)
+        else:
+            self.flow.queue_resize()
+            def scroll_now(widget, _allocation):
+                widget.disconnect(handler)
+                current = next((child for child in widget.get_children()
+                                if child.get_style_context().has_class('fd-day-current')), None)
+                self.scroll.get_vadjustment().set_value(current.get_allocation().y if current else 0)
+            handler = self.flow.connect_after('size-allocate', scroll_now)
 
     def _review_routine(self):
         self.suggestion.hide()
@@ -257,7 +277,7 @@ class DayPage(Gtk.Box):
         for index, row_data in enumerate(rows):
             current = row_data.get('is_current', row_data['start'] <= now < row_data['end'])
             mode = (bool(self.app.state), self.app.cfg['profile']) if row_data['kind'] == 'focus' else None
-            context = (now.date(), current, mode)
+            context = (now.date(), current, mode, starting(self.app, row_data.get('event')))
             key = (self.day, row_data['id'])
             row = previous[key].popleft() if previous[key] else None
             if row is not None and row._day_snapshot != (row_data, context):
@@ -287,48 +307,14 @@ class DayPage(Gtk.Box):
         if not event or not appt:
             self._open_review()
             return
-        decision = appt.get('decision', '')
-        status_text = 'Reminder held' if decision == 'held' else ('Reminder missed' if decision == 'missed' else 'Needs review')
-        secs_left = max(0, int(row_data.get('seconds_left') or 0))
-        mins_left = secs_left // 60
-        is_current = row_data.get('timing') == 'current' or row_data.get('is_current')
-        row_day = self.day
-        dialog = Gtk.Dialog(title='Review booking', transient_for=self.win, flags=Gtk.DialogFlags.MODAL)
-        dialog.add_button('Close', Gtk.ResponseType.CANCEL)
-        body = dialog.get_content_area()
-        body.set_spacing(10)
-        body.set_margin_start(16)
-        body.set_margin_end(16)
-        body.set_margin_top(14)
-        body.set_margin_bottom(10)
-        body.add(label(row_data['title'], 'fd-section'))
-        body.add(label(f"{row_data['start_text']}–{row_data['end_text']} · {status_text}", 'fd-muted'))
-        actions = Gtk.Box(spacing=8)
-        if is_current and mins_left >= 1 and not row_data.get('continued') and not self.app.state:
-            start_btn = button(f'Start remaining ({mins_left} min)', None, 'suggested-action')
-            def do_start(_b):
-                dialog.response(Gtk.ResponseType.CLOSE)
-                self.act(event, 'requested', day=row_day, allow_review=True, minutes=mins_left)
-            start_btn.connect('clicked', do_start)
-            actions.pack_start(start_btn, False, False, 0)
-        if row_data.get('movable') and not row_data.get('continued'):
-            move_btn = button('Move…', None)
-            def do_move(_b):
-                dialog.response(Gtk.ResponseType.CLOSE)
-                self.move(event, day=row_day)
-            move_btn.connect('clicked', do_move)
-            actions.pack_start(move_btn, False, False, 0)
-        if not row_data.get('continued'):
-            skip_btn = button('Skip occurrence', None)
-            def do_skip(_b):
-                dialog.response(Gtk.ResponseType.CLOSE)
-                self.act(event, 'skipped', day=row_day)
-            skip_btn.connect('clicked', do_skip)
-            actions.pack_start(skip_btn, False, False, 0)
-        body.add(actions)
-        dialog.show_all()
-        dialog.run()
-        dialog.destroy()
+        row_day = event['start'].date()
+        response, minutes = review_booking(self.win, row_data)
+        if response == 1:
+            self.act(event, 'requested', day=row_day, allow_review=True, minutes=minutes)
+        elif response == 2:
+            self.move(event, day=row_day)
+        elif response == 3:
+            self.act(event, 'skipped', day=row_day)
 
     def _open_review(self):
         self.win.notebook.set_current_page(0)
@@ -421,10 +407,14 @@ class DayPage(Gtk.Box):
                          'Closed work' if mode == 'closed' else 'Research'])
             if row_data.get('goal_name'):
                 meta.append('Goal · ' + row_data['goal_name'])
-            if row_data['needs_review']:
+            if current and not row_data.get('remaining_minutes'):
+                meta.append('Under 1 min left')
+            if starting(self.app, event):
+                row.add(Gtk.Button(label='Starting…', sensitive=False))
+            elif row_data['needs_review'] and not row_data['continued']:
                 row.add(button('Review', lambda rd=row_data: self.review_occurrence(rd), 'fd-mini'))
             elif current and row_data['can_start']:
-                rem_mins = agenda.remaining_booking_minutes(event, now, cfg_minutes=self.app.cfg['minutes'])
+                rem_mins = row_data['remaining_minutes']
                 if rem_mins >= 1:
                     row.add(button(f'Start {rem_mins} min',
                                    lambda m=rem_mins: self.act(event, 'requested', day=row_day, minutes=m),
@@ -458,7 +448,7 @@ class DayPage(Gtk.Box):
                 repeating = bool(block['weekdays'])
                 if kind == 'focus' and not current and row_data['can_start']:
                     actions.append((f"Start early · {row_data['duration_minutes']} min",
-                                    lambda: self.act(event, 'requested', day=row_day)))
+                                    lambda: self.act(event, 'requested', day=row_day, minutes=row_data['duration_minutes'])))
                 if repeating:
                     actions.append(('Edit this day only', lambda: self.edit(block=block, single=True)))
                 if movable and not has_primary_move:
@@ -471,7 +461,7 @@ class DayPage(Gtk.Box):
             elif kind == 'focus':
                 if not current and row_data['can_start']:
                     actions.append((f"Start early · {row_data['duration_minutes']} min",
-                                    lambda: self.act(event, 'requested', day=row_day)))
+                                    lambda: self.act(event, 'requested', day=row_day, minutes=row_data['duration_minutes'])))
                 if appt and '/' not in appt['key']:
                     actions.append(('Reschedule…', lambda: self.reschedule(event, day=row_day)))
                     if movable and not has_primary_move:
